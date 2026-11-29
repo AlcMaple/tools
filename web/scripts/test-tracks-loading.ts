@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { fetchApi } from '../src/request'
-import { coverImageProps, coverUrl, fetchTracks, searchAnime, searchXifan, type Track, type TracksLoadProgress } from '../src/api'
+import { coverImageProps, coverUrl, editTrackGoodEpisodes, fetchTracks, searchAnime, searchXifan, type Track, type TracksLoadProgress } from '../src/api'
 import type { SearchTrackAddStatus } from '../src/tracksSync'
 
 const originalFetch = globalThis.fetch
@@ -32,6 +32,17 @@ try {
       start(controller) { init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason)) },
     }))
     await assert.rejects(fetchApi('/api/tracks', {}, 15), /请求超时/)
+  })
+  await check('神回写入超时后只读取一次，查到已落库就确认成功', async () => {
+    const requests: string[] = []
+    const marks = { goodEpisodes: [253], goodEpisodeNotes: {} }
+    globalThis.fetch = async (url, init) => {
+      requests.push(`${init?.method ?? 'GET'} ${url}`)
+      if (init?.method !== 'PATCH') return Response.json(marks)
+      return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)))
+    }
+    assert.deepEqual(await editTrackGoodEpisodes(1, 2, { kind: 'set-mark', episode: 253, marked: true }, 15), { marks, issue: undefined })
+    assert.deepEqual(requests, ['PATCH /api/tracks/1/good-episodes', 'GET /api/tracks/1/good-episodes?ownerId=2'])
   })
   await check('取消旧请求保留 AbortError，不冒充网络错误', async () => {
     const controller = new AbortController()

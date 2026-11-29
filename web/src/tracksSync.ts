@@ -3,6 +3,7 @@
 // 旧部署、设备时钟或中途关闭页面留下的未来时间戳，会让一台设备永久停在旧状态。
 import {
   addSearchTrack,
+  editTrackGoodEpisodes,
   fetchTracks,
   fetchTracksRevision,
   SearchTrackAddHttpError,
@@ -18,6 +19,7 @@ import {
 import { auth, type AuthUser } from './auth'
 import { cacheGet, cachePeek, cacheSet } from './dataCache'
 import { toast } from './Toast'
+import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 
 const tracksKey = (username: string): string => `tracks:${username}`
 const tracksServerKey = (username: string): string => `tracksServer:${username}`
@@ -27,6 +29,7 @@ const TRACKS_STORAGE_PREFIX = 'mt_cache:'
 const REVISION_INTERVAL_MS = 3_000
 const LIFECYCLE_COALESCE_MS = 500
 const ADD_CHECK_WINDOW_MS = 120_000
+const GOOD_EPISODE_SAVE_TIMEOUT_MS = 6_000
 const addCheckKey = (ownerId: number): string => `mapletools-add-check:${ownerId}`
 
 function tracksSignature(tracks: Track[]): string {
@@ -38,6 +41,12 @@ interface TracksListener {
   onError?: (message: string | null) => void
   onProgress?: (progress: TracksLoadProgress | null) => void
   onTrackAdded?: (track: Track) => void
+  onGoodEpisodesChange?: (bgmId: number, marks: GoodEpisodeState, saving: boolean) => void
+}
+
+interface PendingGoodEpisodeEdits {
+  confirmed: GoodEpisodeState
+  edits: Set<GoodEpisodeEdit>
 }
 
 type TrackAccount = Pick<AuthUser, 'id' | 'username'>
@@ -55,9 +64,7 @@ interface TracksAccountState {
   listeners: Set<TracksListener>
   /** 已排队或正在执行的写入总数。 */
   pendingWrites: number
-  pendingTrackEdits: Set<{ bgmId: number; apply: (track: Track) => Track }>
-  // 既有编辑仍保序；只新增的搜索请求只等同一部和整批操作。
-  writeTail: Promise<void>
+  pendingGoodEpisodeEdits: Map<number, PendingGoodEpisodeEdits>
   trackWriteTails: Map<number, Promise<void>>
   bulkWriteTail: Promise<void> | null
   searchWrites: Map<number, Promise<void>>
@@ -101,8 +108,7 @@ function stateFor(username: string): TracksAccountState {
     username,
     listeners: new Set(),
     pendingWrites: 0,
-    pendingTrackEdits: new Set(),
-    writeTail: Promise.resolve(),
+    pendingGoodEpisodeEdits: new Map(),
     trackWriteTails: new Map(),
     bulkWriteTail: null,
     searchWrites: new Map(),
@@ -437,9 +443,12 @@ function queueTracksMutation<T>(
   mutate: () => Promise<T>,
   update?: (tracks: Track[], result: T) => Track[],
 ): Promise<T> {
-  const adds = bgmId === null ? [...state.searchWrites.values()] : [state.searchWrites.get(bgmId)]
+  // 同一部的点亮和删除要保序，整表导入还要等所有已经排队的单条写入。
+  const previous = bgmId === null
+    ? [state.bulkWriteTail, ...state.trackWriteTails.values(), ...state.searchWrites.values()]
+    : [state.bulkWriteTail, state.trackWriteTails.get(bgmId), state.searchWrites.get(bgmId)]
   beginWrite(state)
-  const result = Promise.all([state.writeTail, ...adds]).then(async () => {
+  const result = Promise.all(previous).then(async () => {
     const value = await mutate()
     const base = state.committedData ?? state.lastServerData
     // 只有完整快照才能合并单条成功响应，首批流式数据不能冒充完整列表。
@@ -452,7 +461,6 @@ function queueTracksMutation<T>(
     finishWrite(state)
   })
   const tail = result.then(() => undefined, () => undefined)
-  state.writeTail = tail
   if (bgmId === null) state.bulkWriteTail = tail
   else state.trackWriteTails.set(bgmId, tail)
   return result
@@ -472,19 +480,54 @@ export function runTrackMutation(
   username: string,
   bgmId: number,
   mutate: () => Promise<Track | void>,
-  applyPending?: (track: Track) => Track,
 ): Promise<Track | void> {
   const state = stateFor(username)
-  const pending = applyPending ? { bgmId, apply: applyPending } : null
-  if (pending) state.pendingTrackEdits.add(pending)
-  const result = queueTracksMutation(state, bgmId, async () => {
+  return queueTracksMutation(state, bgmId, async () => {
     const saved = await mutate()
     if (state.addedWithoutSnapshot.delete(bgmId)) notifyAdds(state)
     return saved
   }, (tracks, saved) => {
     return saved ? mergeTrack(tracks, saved) : tracks.filter(track => track.bgmId !== bgmId)
   })
-  return pending ? result.finally(() => { state.pendingTrackEdits.delete(pending) }) : result
+}
+
+function visibleGoodEpisodes(pending: PendingGoodEpisodeEdits): GoodEpisodeState {
+  let marks = pending.confirmed
+  for (const edit of pending.edits) marks = applyGoodEpisodeEdit(marks, edit)
+  return marks
+}
+
+export async function runGoodEpisodeMutation(
+  username: string, ownerId: number, track: Track, edit: GoodEpisodeEdit,
+): Promise<void> {
+  const state = stateFor(username)
+  const bgmId = track.bgmId
+  const pending = state.pendingGoodEpisodeEdits.get(bgmId) ?? { confirmed: track, edits: new Set<GoodEpisodeEdit>() }
+  const publish = (): void => {
+    const marks = visibleGoodEpisodes(pending)
+    for (const listener of state.listeners) listener.onGoodEpisodesChange?.(bgmId, marks, pending.edits.size > 0)
+  }
+  pending.edits.add(edit)
+  state.pendingGoodEpisodeEdits.set(bgmId, pending)
+  publish()
+
+  try {
+    const { issue } = await queueTracksMutation(state, bgmId, async () => {
+      const result = await editTrackGoodEpisodes(bgmId, ownerId, edit, GOOD_EPISODE_SAVE_TIMEOUT_MS)
+      pending.confirmed = result.marks
+      if (state.addedWithoutSnapshot.delete(bgmId)) notifyAdds(state)
+      return result
+    }, (tracks, { marks, track: saved }) => {
+      if (saved) return mergeTrack(tracks, saved)
+      const { goodEpisodes, goodEpisodeNotes } = marks
+      return tracks.map(t => t.bgmId === bgmId ? { ...t, goodEpisodes, goodEpisodeNotes } : t)
+    })
+    if (issue) throw new Error(issue)
+  } finally {
+    pending.edits.delete(edit)
+    if (!pending.edits.size) state.pendingGoodEpisodeEdits.delete(bgmId)
+    publish()
+  }
 }
 
 export function watchSearchTrackAdds(account: TrackAccount, onChange: AddListener): () => void {
@@ -564,27 +607,29 @@ export function loadTracks(
   onError?: (message: string | null) => void,
   onProgress?: (progress: TracksLoadProgress | null) => void,
   onTrackAdded?: (track: Track) => void,
+  onGoodEpisodesChange?: TracksListener['onGoodEpisodesChange'],
 ): () => void {
   const key = tracksKey(username)
   const state = stateFor(username)
   const account = auth.user
   if (account?.username === username) addRecoveryFor(state, account.id)
-  const listener = { onData, onError, onProgress, onTrackAdded }
+  const listener = { onData, onError, onProgress, onTrackAdded, onGoodEpisodesChange }
   state.listeners.add(listener)
   // 重启前未完成的乐观写入可能留在普通缓存里；有权威快照时优先展示它。
   const cached = state.committedData ?? (!state.needsAuthoritativeRead ? state.lastServerData : null) ?? cachePeek<Track[]>(key)
   const initial = cached ?? (onProgress ? state.partialData : null)
-  if (initial) {
-    // 切回追番时可能只有上一批回执，仍在排队的取消标记必须接在它后面显示。
-    onData(state.pendingTrackEdits.size ? initial.map(track => {
-      for (const { apply, bgmId } of state.pendingTrackEdits) {
-        if (track.bgmId === bgmId) track = apply(track)
-      }
-      return track
-    }) : initial)
-  }
+  if (initial) onData(state.pendingGoodEpisodeEdits.size ? initial.map(track => {
+    // 切回追番可能只拿到上一批回执，仍要把同番待保存的标记叠在最后确认的状态上。
+    const pending = state.pendingGoodEpisodeEdits.get(track.bgmId)
+    if (!pending) return track
+    const { goodEpisodes, goodEpisodeNotes } = visibleGoodEpisodes(pending)
+    return { ...track, goodEpisodes, goodEpisodeNotes }
+  }) : initial)
   if (!state.committedData && !state.lastServerData) {
     for (const track of state.addedWithoutSnapshot.values()) onTrackAdded?.(track)
+  }
+  if (onGoodEpisodesChange) {
+    for (const [bgmId, pending] of state.pendingGoodEpisodeEdits) onGoodEpisodesChange(bgmId, visibleGoodEpisodes(pending), true)
   }
   onProgress?.(state.progress)
   startMonitor(state)

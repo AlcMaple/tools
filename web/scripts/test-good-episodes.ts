@@ -55,6 +55,9 @@ try {
   const before = rev()
   assert.equal((await edit(102, fixture.alice, mark)).status, 401)
   assert.equal((await edit(102, fixture.bob, mark, cookie)).status, 409)
+  const verify = `${fixture.origin}/api/tracks/102/good-episodes?ownerId=`
+  assert.equal((await fixture.originalFetch(verify + fixture.bob, { headers: { Cookie: cookie } })).status, 409)
+  assert.equal((await fixture.originalFetch(verify + fixture.alice, { headers: { Cookie: cookie } })).status, 200)
   assert.equal((await edit(102, fixture.alice, { ...mark, episode: 0 }, cookie)).status, 400)
   assert.equal((await edit(999, fixture.alice, mark, cookie)).status, 404)
   assert.equal((await edit(102, fixture.alice, mark, cookie)).status, 200)

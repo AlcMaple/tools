@@ -1405,6 +1405,8 @@ tracks.get('/:bgmId/chapters', async c => {
 tracks.get('/:bgmId/good-episodes', async (c) => {
   const uid = await requireUid(c)
   if (!uid) return c.json({ error: '未登录' }, 401)
+  const ownerId = c.req.query('ownerId')
+  if (ownerId !== undefined && Number(ownerId) !== uid) return c.json({ error: '账号已变化，请重新打开这页' }, 409)
   const bgmId = Number(c.req.param('bgmId'))
   if (!Number.isInteger(bgmId) || bgmId === 0) return c.json({ error: 'bgmId 不合法' }, 400)
   c.header('Cache-Control', 'no-store')

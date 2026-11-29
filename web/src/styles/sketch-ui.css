@@ -2949,8 +2949,18 @@ body[data-auth='out'] .track-btn { display: none; }
 
 /* ── 鉴赏神回弹窗（GoodEpisodesModal）───────────────────────────────────────── */
 .ge-dlg { width: min(510px, 100%); display: flex; flex-direction: column; overflow: hidden; }
-.ge-title { display: flex; flex: none; align-items: center; gap: 6px; }
+.ge-title { position: relative; display: flex; flex: none; align-self: flex-start; align-items: center; gap: 6px; padding-right: 0; }
 .ge-star { color: var(--gold); }
+.ge-save-state {
+  position: absolute;
+  inset-inline-start: calc(100% + 10px);
+  inset-block: 0;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  color: var(--ink-sub);
+  font: 12px var(--font-body);
+}
 .ge-dlg .dlg-sub { flex: none; overflow-wrap: anywhere; }
 .ge-hint { display: block; margin-top: 4px; color: var(--ink-faint); }
 

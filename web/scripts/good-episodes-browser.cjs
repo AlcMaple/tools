@@ -187,6 +187,85 @@ async function main() {
 
   const openLong = () => open('夏目友人帐', 1200)
   const close = () => read(() => document.querySelector('.ge-dlg .dlg-close').click())
+  const saving = () => read(() => document.querySelector('.ge-save-state')?.textContent)
+  await read(() => {
+    const fetch = window.fetch.bind(window)
+    const probe = window.__goodEpisodeSaveProbe = { fetch, writes: 0, reads: 0 }
+    window.fetch = async (url, init) => {
+      if (url === '/api/tracks/102/good-episodes' && init?.method === 'PATCH') {
+        probe.writes++
+        const { edit } = JSON.parse(init.body)
+        if (edit.episode === 3) return Response.json({ error: '测试拒绝取消' }, { status: 409 })
+        if (edit.episode === 5) {
+          const response = await fetch(url, init)
+          if (!response.ok) return response
+        }
+        probe.dropRead = edit.episode === 7
+        throw new TypeError('模拟写入响应丢失')
+      }
+      if (url === '/api/tracks/101/good-episodes' && init?.method === 'PATCH') {
+        probe.writes++
+        await new Promise(resolve => { probe.release = resolve })
+      }
+      if (String(url).startsWith('/api/tracks/102/good-episodes?ownerId=')) {
+        probe.reads++
+        if (probe.dropRead) throw new TypeError('模拟回读也失败')
+      }
+      return fetch(url, init)
+    }
+  })
+  for (const [reads, expected] of [[1, [3, 5, 6]], [2, [3, 6]]]) {
+    await clickEpisodes(5)
+    await wait(n => window.__goodEpisodeSaveProbe.reads === n && !document.querySelector('.ge-save-state')?.textContent, reads)
+    assert.deepEqual(await marked(), expected)
+    assert.deepEqual((await saved()).goodEpisodes, expected)
+    assert.equal(await read(() => !!document.querySelector('#toast-root .err')), false)
+  }
+  console.log('PASS 点亮和取消都已落库但回执丢失，只回读确认，不重复写、不误报')
+
+  await clickEpisodes(7)
+  await wait(() => document.querySelector('#toast-root')?.textContent.includes('暂未确认是否保存'))
+  assert.match(await read(() => document.querySelector('#toast-root').textContent), /摇曳露营△.*第 7 集点亮/)
+  assert.deepEqual(await marked(), [3, 6])
+  assert.deepEqual((await saved()).goodEpisodes, [3, 6])
+  console.log('PASS 保存和回读都没有回执时提示暂未确认')
+
+  await close()
+  await win.setContentSize(320, 640)
+  await open('葬送的芙莉莲', 28)
+  await clickEpisodes(1)
+  await wait(() => !!window.__goodEpisodeSaveProbe.release)
+  assert.equal(await saving(), '正在保存…')
+  assert(await read(() => document.querySelector('.ge-save-state').getBoundingClientRect().right
+    <= document.querySelector('.ge-dlg .dlg-close').getBoundingClientRect().left), '窄屏保存提示不压住关闭按钮')
+  await close()
+  await open()
+  assert.equal(await saving(), '')
+  await clickEpisodes(3)
+  await wait(() => document.querySelector('#toast-root')?.textContent.includes('测试拒绝取消'))
+  assert.match(await read(() => document.querySelector('#toast-root').textContent), /摇曳露营△.*第 3 集取消点亮.*没保存/)
+  assert.deepEqual(await marked(), [3, 6], '另一部番仍在等待时，这部番取消失败应立即恢复')
+  assert.equal(await saving(), '')
+  assert.deepEqual(await read(() => [window.__goodEpisodeSaveProbe.writes, window.__goodEpisodeSaveProbe.reads]), [5, 3])
+  await close()
+  await open('葬送的芙莉莲', 28)
+  assert.equal(await saving(), '正在保存…')
+  await read(() => window.__goodEpisodeSaveProbe.release())
+  await wait(() => !document.querySelector('.ge-save-state')?.textContent)
+  assert.deepEqual((await saved(101)).goodEpisodes, [1])
+
+  await read(() => { Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }) })
+  await clickEpisodes(2)
+  await wait(() => document.querySelector('#toast-root')?.textContent.includes('网络已断开'))
+  assert.deepEqual(await marked(), [1])
+  assert.equal(await read(() => window.__goodEpisodeSaveProbe.writes), 5)
+  await read(() => {
+    delete navigator.onLine
+    window.fetch = window.__goodEpisodeSaveProbe.fetch
+    delete window.__goodEpisodeSaveProbe
+  })
+  console.log('PASS 跨番写入互不等待，服务端拒绝时立即恢复，断网立即提示且不发写请求')
+
   const burst = [233, 234, 235, 236, 237, 238]
   await close()
   await win.setContentSize(402, 684)

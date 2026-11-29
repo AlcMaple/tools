@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { fetchTrackChapters, type Track } from './api'
 import { EpisodeChapterContent, EpisodeGrid, EpisodeMarkAction } from './tracks/EpisodeGrid'
-import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit } from '../shared/good-episodes'
 import { Ic } from './SketchIcon'
 import { episodeChapter, episodeLabel, specialAt, type EpisodeDetails } from '../shared/episode-layout'
 
@@ -94,11 +94,13 @@ function ClearEpisodeMarksDialog({ count, onCancel, onConfirm }: {
 
 export function GoodEpisodesModal({
   t,
+  saving,
   onEdit,
   onClose,
 }: {
   t: Track
-  onEdit: (bgmId: number, edit: GoodEpisodeEdit) => void
+  saving: boolean
+  onEdit: (track: Track, edit: GoodEpisodeEdit) => boolean
   onClose: () => void
 }): JSX.Element {
   const [view, setView] = useState<ViewMode>('all')
@@ -142,8 +144,9 @@ export function GoodEpisodesModal({
   const notes = t.goodEpisodeNotes
   const marked = useMemo(() => new Set(episodes), [episodes])
   const [draftNotes, setDraftNotes] = useState<Record<number, string>>(notes)
-  const latest = useRef<GoodEpisodeState>({ goodEpisodes: episodes, goodEpisodeNotes: notes })
+  const latest = useRef(t)
   const pendingNotes = useRef(new Map<number, { text: string; timer: number }>())
+  useLayoutEffect(() => { latest.current = t }, [t])
 
   const takeNoteDraft = useCallback((n: number): string | undefined => {
     const draft = pendingNotes.current.get(n)
@@ -154,7 +157,6 @@ export function GoodEpisodesModal({
   }, [])
 
   useLayoutEffect(() => {
-    latest.current = { goodEpisodes: episodes, goodEpisodeNotes: notes }
     let next = notes
     // 还在防抖中的草稿不该被回读盖掉，但取消标记后它也不能跟着下一次点亮回来。
     for (const [n, draft] of pendingNotes.current) {
@@ -168,13 +170,14 @@ export function GoodEpisodesModal({
     setDraftNotes(next)
   }, [episodes, marked, notes, takeNoteDraft])
 
-  const submit = useCallback((edit: GoodEpisodeEdit): void => {
-    const next = applyGoodEpisodeEdit(latest.current, edit)
-    if (next === latest.current) return
+  const submit = useCallback((edit: GoodEpisodeEdit): boolean => {
+    const track = latest.current
+    const next = applyGoodEpisodeEdit(track, edit)
+    if (next === track || !onEdit(track, edit)) return false
     // React 还没重绘时也可能收到下一次点击，它必须基于刚刚那一笔而不是上一次渲染。
-    latest.current = next
-    onEdit(t.bgmId, edit)
-  }, [onEdit, t.bgmId])
+    latest.current = { ...track, ...next }
+    return true
+  }, [onEdit])
 
   const maxN = goodEpisodeLimit(t.totalEpisodes, t.episode, episodes)
   const layout = t.episodeLayout
@@ -211,16 +214,16 @@ export function GoodEpisodesModal({
   }
 
   const setMark = (n: number, marked: boolean): void => {
-    if (!marked) takeNoteDraft(n)
-    submit({ kind: 'set-mark', episode: n, marked })
+    if (submit({ kind: 'set-mark', episode: n, marked }) && !marked) takeNoteDraft(n)
   }
 
   const toggle = (n: number): void => setMark(n, !latest.current.goodEpisodes.includes(n))
 
   const clearAll = (): void => {
     setConfirmClear(false)
-    for (const n of pendingNotes.current.keys()) takeNoteDraft(n)
-    submit({ kind: 'clear' })
+    if (submit({ kind: 'clear' })) {
+      for (const n of pendingNotes.current.keys()) takeNoteDraft(n)
+    }
   }
 
   const flushNote = useCallback((n: number): void => {
@@ -260,6 +263,7 @@ export function GoodEpisodesModal({
         <h3 className="dlg-title ge-title">
           <Ic name="star" cls="ic ic-sm ge-star" />
           鉴赏神回
+          <span className="ge-save-state" role="status">{saving ? '正在保存…' : ''}</span>
         </h3>
         <p className="dlg-sub">
           『{title}』

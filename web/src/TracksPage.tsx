@@ -27,9 +27,10 @@ import type {
   TracksLoadProgress,
   WatchMode,
 } from './api'
-import { SOURCES, backfillTrack, deleteTrack, editTrackGoodEpisodes, importTracksFromBgm, putTrack, sourceById, uploadTrackCover } from './api'
+import { SOURCES, backfillTrack, deleteTrack, importTracksFromBgm, putTrack, sourceById, uploadTrackCover } from './api'
 import { isRecentAir } from '../shared/anime-age'
-import { applyGoodEpisodeEdit, type GoodEpisodeEdit } from '../shared/good-episodes'
+import { episodeLabel, specialAt } from '../shared/episode-layout'
+import type { GoodEpisodeEdit } from '../shared/good-episodes'
 import { auth, useAuth } from './auth'
 import { Ic, Spinner } from './SketchIcon'
 import { toast } from './Toast'
@@ -42,6 +43,7 @@ import {
   loadTracks,
   mergeTrack,
   reloadTracks,
+  runGoodEpisodeMutation,
   runTracksMutation,
   runTrackMutation,
   saveTracksCache,
@@ -127,6 +129,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const [editing, setEditing] = useState<number | null>(null)
   const [confirming, setConfirming] = useState<number | null>(null)
   const [markingGood, setMarkingGood] = useState<number | null>(null)
+  const [savingGoodEpisodes, setSavingGoodEpisodes] = useState<ReadonlySet<number>>(new Set())
   const [writingReview, setWritingReview] = useState<number | null>(null)
   const [poster, setPoster] = useState<PosterInput | null>(null)
   const [posterBusy, setPosterBusy] = useState(false)
@@ -162,6 +165,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   // **不能覆盖**同一账号在另一台设备上已经落库的新状态。
   useEffect(() => {
     if (!ready) return
+    setSavingGoodEpisodes(new Set())
     if (!user) {
       setTracks([])
       setTracksError(null)
@@ -173,6 +177,15 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     setLoadProgress(null)
     const stopTracks = loadTracks(user.username, setTracks, setTracksError, setLoadProgress, saved => {
       setTracks(prev => prev ? mergeTrack(prev, saved) : prev)
+    }, (id, { goodEpisodes, goodEpisodeNotes }, saving) => {
+      setTracks(prev => prev && prev.map(track => track.bgmId === id ? { ...track, goodEpisodes, goodEpisodeNotes } : track))
+      setSavingGoodEpisodes(prev => {
+        if (prev.has(id) === saving) return prev
+        const next = new Set(prev)
+        if (saving) next.add(id)
+        else next.delete(id)
+        return next
+      })
     })
     return () => {
       stopTracks()
@@ -272,21 +285,29 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
 
   const ownerId = user?.id
   const username = user?.username
-  const editGoodEpisode = useCallback((bgmId: number, edit: GoodEpisodeEdit): void => {
-    if (ownerId == null || !username) return
-    const updatedAt = Date.now()
-    const apply = (track: Track): Track => {
-      const next = applyGoodEpisodeEdit(track, edit)
-      return next === track ? track : { ...track, ...next, updatedAt }
+  const editGoodEpisode = useCallback((track: Track, edit: GoodEpisodeEdit): boolean => {
+    if (ownerId == null || !username || auth.user?.id !== ownerId) return false
+    const title = track.titleCn || track.title
+    const report = (reason: string): void => {
+      let subject: string
+      if (edit.kind === 'clear') subject = '清空神回标记'
+      else if (edit.kind === 'mark-range') subject = '点亮区间'
+      else {
+        const label = specialAt(track.episodeLayout, edit.episode)
+          ? episodeLabel(track.episodeLayout, edit.episode) : `第 ${edit.episode} 集`
+        const action = edit.kind === 'set-note' ? '保存备注' : edit.marked ? '点亮' : '取消点亮'
+        subject = `${label}${action}`
+      }
+      toast(`『${title}』${subject}：${reason}`, { err: true })
     }
-    setTracks(prev => prev && prev.map(track => track.bgmId === bgmId ? apply(track) : track))
-    void runTrackMutation(username, bgmId, () => editTrackGoodEpisodes(bgmId, ownerId, edit), apply).catch((error: Error) => {
-      if (auth.user?.id !== ownerId) return
-      const subject = edit.kind === 'clear' ? '鉴赏神回没清空'
-        : edit.kind === 'mark-range' ? '这一段没点亮'
-        : `第 ${edit.episode} 集${edit.kind === 'set-note' ? '备注' : ''}没保存`
-      toast(`${subject}：${error.message}`, { err: true })
+    if (navigator.onLine === false) {
+      report('没保存，网络已断开，请联网后重试')
+      return false
+    }
+    void runGoodEpisodeMutation(username, ownerId, track, edit).catch((error: Error) => {
+      if (auth.user?.id === ownerId) report(error.message)
     })
+    return true
   }, [ownerId, username])
 
   // 本地图片上传封面 —— 不走 patch()：写入的是文件而不是字段，服务端存完盘才知道最终
@@ -721,7 +742,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
       )}
 
       {markingGoodTrack && (
-        <GoodEpisodesModal key={markingGoodTrack.bgmId} t={markingGoodTrack} onEdit={editGoodEpisode} onClose={() => setMarkingGood(null)} />
+        <GoodEpisodesModal key={markingGoodTrack.bgmId} t={markingGoodTrack} saving={savingGoodEpisodes.has(markingGoodTrack.bgmId)}
+          onEdit={editGoodEpisode} onClose={() => setMarkingGood(null)} />
       )}
 
       {writingReviewTrack && (

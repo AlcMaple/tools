@@ -1,7 +1,7 @@
 import { fetchApi, readApi } from './request'
 import type { DownloadPanelData, DownloadResults, ManualDownloads } from '../shared/catalog-downloads'
 import type { CatalogPosition } from '../shared/catalog-position'
-import type { GoodEpisodeEdit } from '../shared/good-episodes'
+import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 import type { EpisodeDetails, EpisodeLayout } from '../shared/episode-layout'
 // 前端与后端 server/bgm/calendar.ts 的返回结构对应。网页版前端不共享后端代码（后端有
 // undici 等 Node 依赖，不能进浏览器包），这里独立声明一份同形状类型。
@@ -511,12 +511,41 @@ export async function fetchTrackChapters(bgmId: number, signal: AbortSignal): Pr
   return json<EpisodeDetails>(await fetchApi(`/api/tracks/${bgmId}/chapters`, { signal }, 10_000))
 }
 
-export async function editTrackGoodEpisodes(bgmId: number, ownerId: number, edit: GoodEpisodeEdit): Promise<Track> {
-  return json<Track>(await fetchApi(`/api/tracks/${bgmId}/good-episodes`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ownerId, edit }),
-  }))
+export async function editTrackGoodEpisodes(
+  bgmId: number, ownerId: number, edit: GoodEpisodeEdit, timeoutMs: number,
+): Promise<{ marks: GoodEpisodeState; track?: Track; issue?: string }> {
+  if (navigator.onLine === false) throw new Error('没保存，网络已断开，请联网后重试')
+  const url = `/api/tracks/${bgmId}/good-episodes`
+  let rejected = false
+  let failure: unknown
+  try {
+    const response = await fetchApi(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerId, edit }),
+    }, timeoutMs)
+    rejected = response.status >= 400 && response.status < 500 && response.status !== 408
+    const track = await json<Track>(response)
+    if (track?.bgmId !== bgmId || !Array.isArray(track.goodEpisodes) || !track.goodEpisodeNotes) throw new Error('保存回执不完整')
+    return { marks: track, track }
+  } catch (error) {
+    failure = error
+  }
+  const detail = failure instanceof Error ? failure.message : String(failure)
+  if (rejected) throw new Error(`没保存，${detail}`, { cause: failure })
+
+  // 响应丢失时事务可能已提交，回读实际标记才能判断，重复写会覆盖用户之后的操作。
+  let marks: GoodEpisodeState
+  try {
+    marks = await json<GoodEpisodeState>(await fetchApi(`${url}?ownerId=${ownerId}`, { cache: 'no-store' }, 2_000))
+    if (!Array.isArray(marks?.goodEpisodes) || !marks.goodEpisodeNotes) throw new Error('标记读取不完整')
+  } catch (error) {
+    throw new Error('暂未确认是否保存，请稍后刷新核对', { cause: new AggregateError([failure, error]) })
+  }
+  const matches = edit.kind === 'set-note'
+    ? marks.goodEpisodes.includes(edit.episode) && (marks.goodEpisodeNotes[edit.episode] ?? '') === edit.text.trim()
+    : applyGoodEpisodeEdit(marks, edit) === marks
+  return { marks, issue: matches ? undefined : `暂未确认保存，${detail}` }
 }
 
 // 把负数手动条目归并到用户从搜索结果选中的真实 BGM 条目；服务端会重新取权威详情。
