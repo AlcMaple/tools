@@ -275,12 +275,12 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const editGoodEpisode = useCallback((bgmId: number, edit: GoodEpisodeEdit): void => {
     if (ownerId == null || !username) return
     const updatedAt = Date.now()
-    setTracks(prev => prev && prev.map(track => {
-      if (track.bgmId !== bgmId) return track
+    const apply = (track: Track): Track => {
       const next = applyGoodEpisodeEdit(track, edit)
       return next === track ? track : { ...track, ...next, updatedAt }
-    }))
-    void runTrackMutation(username, bgmId, () => editTrackGoodEpisodes(bgmId, ownerId, edit)).catch((error: Error) => {
+    }
+    setTracks(prev => prev && prev.map(track => track.bgmId === bgmId ? apply(track) : track))
+    void runTrackMutation(username, bgmId, () => editTrackGoodEpisodes(bgmId, ownerId, edit), apply).catch((error: Error) => {
       if (auth.user?.id !== ownerId) return
       const subject = edit.kind === 'clear' ? '鉴赏神回没清空'
         : `第 ${edit.episode} 集${edit.kind === 'set-note' ? '备注' : ''}没保存`

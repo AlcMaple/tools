@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="904" height="546" viewBox="0 0 904 546"
+     font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif"
+     role="img" aria-labelledby="title desc">
+  <title id="title">鉴赏神回连续取消后，切回追番不会重新点亮</title>
+  <desc id="desc">快速取消第 233 到 238 集，保存仍在排队时切回我的追番。旧版用上一批点亮的结果显示首屏，六集暂时亮回去。新版先按顺序叠加未存完的取消，再显示首屏，写完后按服务器结果校正。只看鉴赏神回时，同一集连按取消也只会删除一次。</desc>
+  <defs>
+    <rect id="episode" width="36" height="26" rx="6" fill="#fbfafb" stroke="#c3bcc6"/>
+    <rect id="episode-lit" width="36" height="26" rx="6" fill="#fff8e8" stroke="#d9bd85"/>
+    <path id="next" d="M0 0h16m-4-4 4 4-4 4" fill="none" stroke="#756f73" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  <rect x="1" y="1" width="902" height="544" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+  <text x="28" y="39" fill="#282529" font-size="19" font-weight="700">鉴赏神回连续取消后，切回追番不会重新点亮</text>
+  <text x="28" y="63" fill="#756f73" font-size="12.5">点了取消，集号马上变灰。保存还在排队时切回，仍然看到刚取消的结果</text>
+
+  <text x="28" y="99" fill="#282529" font-size="14" font-weight="700">你怎么操作</text>
+  <rect x="28" y="113" width="264" height="67" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+  <rect x="320" y="113" width="264" height="67" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+  <rect x="612" y="113" width="264" height="67" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+  <use href="#next" x="298" y="146"/><use href="#next" x="590" y="146"/>
+  <g fill="#4a4450">
+    <text x="46" y="139" font-size="12.5" font-weight="700">点亮第 233–238 集</text>
+    <text x="46" y="162" font-size="11">六个集号都亮了</text>
+    <text x="338" y="139" font-size="12.5" font-weight="700">发现点错，连续取消</text>
+    <text x="338" y="162" font-size="11">六个集号马上变灰，保存还在排队</text>
+    <text x="630" y="139" font-size="12.5" font-weight="700">切回「我的追番」</text>
+    <text x="630" y="162" font-size="11">再次打开「鉴赏神回」</text>
+  </g>
+
+  <text x="28" y="215" fill="#282529" font-size="14" font-weight="700">重开弹窗时，你看到什么</text>
+  <rect x="28" y="229" width="412" height="91" rx="10" fill="#fdeef0" stroke="#d99aa5"/>
+  <rect x="464" y="229" width="412" height="91" rx="10" fill="#edf7f1" stroke="#7fad91"/>
+  <text x="46" y="255" fill="#96434f" font-size="12.5" font-weight="700">修复前 · 刚取消的集数亮了回来</text>
+  <text x="482" y="255" fill="#316247" font-size="12.5" font-weight="700">修复后 · 刚取消的集数仍是灰色</text>
+  <g transform="translate(46 271)" text-anchor="middle" font-size="11" font-weight="700" fill="#7a6234">
+    <use href="#episode-lit"/><use href="#episode-lit" x="43"/><use href="#episode-lit" x="86"/>
+    <use href="#episode-lit" x="129"/><use href="#episode-lit" x="172"/><use href="#episode-lit" x="215"/>
+    <text x="18" y="17">233</text><text x="61" y="17">234</text><text x="104" y="17">235</text>
+    <text x="147" y="17">236</text><text x="190" y="17">237</text><text x="233" y="17">238</text>
+  </g>
+  <g transform="translate(482 271)" text-anchor="middle" font-size="11" font-weight="700" fill="#756f73">
+    <use href="#episode"/><use href="#episode" x="43"/><use href="#episode" x="86"/>
+    <use href="#episode" x="129"/><use href="#episode" x="172"/><use href="#episode" x="215"/>
+    <text x="18" y="17">233</text><text x="61" y="17">234</text><text x="104" y="17">235</text>
+    <text x="147" y="17">236</text><text x="190" y="17">237</text><text x="233" y="17">238</text>
+  </g>
+
+  <text x="28" y="353" fill="#282529" font-size="14" font-weight="700">为什么会有这个变化</text>
+  <rect x="28" y="368" width="412" height="73" rx="10" fill="#fdeef0" stroke="#d99aa5"/>
+  <rect x="464" y="368" width="412" height="73" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+  <g fill="#96434f">
+    <text x="46" y="393" font-size="12.5" font-weight="700">切回来先显示了上一批点亮结果</text>
+    <text x="46" y="417" font-size="11">那份结果还没包含排队中的取消，旧标记就露了出来</text>
+  </g>
+  <g fill="#36566d">
+    <text x="482" y="393" font-size="12.5" font-weight="700">先把没存完的取消按顺序接上，再显示</text>
+    <text x="482" y="417" font-size="11">这批操作写完后，用服务器确认的结果校正</text>
+  </g>
+
+  <rect x="28" y="459" width="412" height="61" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+  <rect x="464" y="459" width="412" height="61" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+  <g fill="#7a6234">
+    <text x="46" y="483" font-size="12.5" font-weight="700">「只看鉴赏神回」里连按同一集</text>
+    <text x="46" y="505" font-size="11">重复按取消，只删一次，备注也随这次取消清掉</text>
+    <text x="482" y="483" font-size="12.5" font-weight="700">有一集保存失败</text>
+    <text x="482" y="505" font-size="11">提示哪一集没保存及具体原因，其余操作继续保存</text>
+  </g>
+</svg>

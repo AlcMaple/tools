@@ -98,11 +98,12 @@ export function GoodEpisodesModal({
     return Math.max(ONGOING_MIN, t.episode, highest)
   }, [t.totalEpisodes, t.episode, episodes])
 
-  const toggle = (n: number): void => {
-    const nextMarked = !latest.current.goodEpisodes.includes(n)
-    if (!nextMarked) takeNoteDraft(n)
-    submit({ kind: 'set-mark', episode: n, marked: nextMarked })
+  const setMark = (n: number, marked: boolean): void => {
+    if (!marked) takeNoteDraft(n)
+    submit({ kind: 'set-mark', episode: n, marked })
   }
+
+  const toggle = (n: number): void => setMark(n, !latest.current.goodEpisodes.includes(n))
 
   const clearAll = (): void => {
     for (const n of pendingNotes.current.keys()) takeNoteDraft(n)
@@ -191,7 +192,7 @@ export function GoodEpisodesModal({
                   <button
                     type="button"
                     className="ge-row-ep"
-                    onClick={() => toggle(n)}
+                    onClick={() => setMark(n, false)}
                     title="取消标记这一集"
                   >
                     <Ic name="star" cls="ic ic-sm" />

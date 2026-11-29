@@ -2,14 +2,14 @@ const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { app, BrowserWindow } = require('electron')
 
-const origin = process.argv[2]
+const origin = process.env.AGENT_UI_BROWSER_ORIGIN
 assert(origin && new URL(origin).hostname === 'agent-phase4.localhost')
-app.setPath('userData', process.argv[3])
+app.setPath('userData', process.argv[2])
 app.commandLine.appendSwitch('disable-gpu')
 
 async function main() {
   await app.whenReady()
-  const win = new BrowserWindow({ show: false, width: 1280, height: 900 })
+  const win = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { backgroundThrottling: false } })
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] },
     (request, done) => done({ cancel: new URL(request.url).origin !== origin }))
 
@@ -24,24 +24,24 @@ async function main() {
     }
     throw new Error('GOOD_EPISODES_WAIT: ' + fn.toString())
   }
-  const open = async () => {
+  const open = async (title = '摇曳露营△', episodeCount = 12) => {
     await wait(() => document.querySelectorAll('article').length === 3)
-    await read(() => {
-      const card = [...document.querySelectorAll('article')].find(el => el.textContent.includes('摇曳露营△'))
+    await read(title => {
+      const card = [...document.querySelectorAll('article')].find(el => el.textContent.includes(title))
       card.querySelector('.trk-actions button[title="标记鉴赏神回"], .trk-actions button[title$="集好看"]').click()
-    })
-    await wait(() => document.querySelectorAll('.ge-ep').length === 12)
+    }, title)
+    await wait(count => document.querySelectorAll('.ge-ep').length === count, episodeCount)
   }
   const clickEpisodes = (...episodes) => read(numbers => {
     const buttons = document.querySelectorAll('.ge-ep')
     for (const n of numbers) buttons[n - 1].click()
   }, episodes)
   const marked = () => read(() => [...document.querySelectorAll('.ge-ep.on')].map(el => Number(el.textContent)))
-  const saved = () => read(async () => {
-    const response = await window.__highlightFixture.fetch('/api/tracks/102/good-episodes')
+  const saved = (id = 102) => read(async id => {
+    const response = await (window.__highlightFixture?.fetch ?? window.fetch)(`/api/tracks/${id}/good-episodes`)
     if (!response.ok) throw new Error('GOOD_EPISODES_FIXTURE_READ: ' + response.status)
     return response.json()
-  })
+  }, id)
   const counts = () => read(() => [window.__highlightFixture.writes, window.__highlightFixture.freshReads])
   const settle = ([writes, reads], added) => wait((w, r) => {
     const probe = window.__highlightFixture
@@ -55,15 +55,19 @@ async function main() {
     if (remove) row.querySelector('button').click()
   }, episode, text, unmark)
 
-  await win.loadURL(origin + '/__agent-test/login/alice')
-  await open()
-  await read(() => {
+  const installProbe = (id, holdFirst = false) => read((id, holdFirst) => {
     const originalFetch = window.fetch.bind(window)
-    const probe = window.__highlightFixture = { fetch: originalFetch, writes: 0, freshReads: 0, holdRead: true, failNext: false }
+    const probe = window.__highlightFixture = {
+      fetch: originalFetch, writes: 0, freshReads: 0, holdRead: holdFirst, holdWrite: holdFirst, failNext: false,
+    }
     window.fetch = async (url, init) => {
-      if ((url === '/api/tracks/102' && init?.method === 'PUT')
-        || (url === '/api/tracks/102/good-episodes' && init?.method === 'PATCH')) {
-        if (++probe.writes === 1) await new Promise(resolve => { probe.releaseWrite = resolve })
+      if ((url === `/api/tracks/${id}` && init?.method === 'PUT')
+        || (url === `/api/tracks/${id}/good-episodes` && init?.method === 'PATCH')) {
+        probe.writes++
+        if (probe.holdWrite) {
+          probe.holdWrite = false
+          await new Promise(resolve => { probe.releaseWrite = resolve })
+        }
         if (probe.failNext) {
           probe.failNext = false
           return Response.json({ error: '测试维护中' }, { status: 503 })
@@ -83,6 +87,12 @@ async function main() {
       probe.freshReads++
       return response
     }
+  }, id, holdFirst)
+
+  await win.loadURL(origin + '/__agent-test/login/alice')
+  await open()
+  await installProbe(102, true)
+  await read(() => {
     window.dispatchEvent(new StorageEvent('storage', { key: 'mt_cache:tracks:ui_alice', newValue: '{"data":[]}' }))
   })
   await wait(() => !!window.__highlightFixture.releaseRead)
@@ -152,6 +162,52 @@ async function main() {
   await open()
   assert.deepEqual(await marked(), [3, 6])
   console.log('PASS 一次保存失败会提示，后续点击照常落库，刷新后仍正确')
+
+  const openLong = () => open('夏目友人帐', 300)
+  const close = () => read(() => document.querySelector('.ge-dlg .dlg-close').click())
+  const burst = [233, 234, 235, 236, 237, 238]
+  await close()
+  await win.setContentSize(402, 684)
+  await openLong()
+  await installProbe(103)
+  await read(() => { window.__highlightFixture.holdRead = true })
+  await clickEpisodes(...burst)
+  await wait(() => !!window.__highlightFixture.releaseRead)
+  await read(() => { window.__highlightFixture.holdWrite = true })
+  await clickEpisodes(...burst)
+  await wait(() => !!window.__highlightFixture.releaseWrite)
+  assert.deepEqual(await marked(), [232, 239])
+  await close()
+  await read(() => { location.hash = '#/' })
+  await wait(() => !document.querySelector('.trk-actions'))
+  await read(() => { location.hash = '#/tracks' })
+  await openLong()
+  assert.deepEqual(await marked(), [232, 239], '切回追番时，上一批的点亮回执不能复活正在取消的集数')
+  before = await counts()
+  await read(() => {
+    window.__highlightFixture.releaseRead()
+    window.__highlightFixture.releaseWrite()
+  })
+  await settle(before, burst.length - 1)
+  assert.deepEqual(await marked(), [232, 239])
+  assert.deepEqual((await saved(103)).goodEpisodes, [232, 239])
+  console.log('PASS 快速取消第 233–238 集，迟到的读取和切回追番都不会重新点亮')
+
+  before = await counts()
+  await read(() => document.querySelectorAll('.ge-view-btn')[1].click())
+  await read(() => {
+    const remove = document.querySelector('.ge-row-ep')
+    remove.click()
+    remove.click()
+  })
+  assert.deepEqual(await read(() => [...document.querySelectorAll('.ge-row-ep')].map(row => Number(row.textContent))), [239])
+  await settle(before, 1)
+  await win.reload()
+  await openLong()
+  assert.deepEqual(await marked(), [239])
+  assert.deepEqual(await saved(103), { goodEpisodes: [239], goodEpisodeNotes: { 239: '原有备注' } })
+  console.log('PASS 只看鉴赏神回时双击取消只删除一次，刷新后只保留第 239 集及备注')
+
   win.destroy()
 }
 

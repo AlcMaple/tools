@@ -55,6 +55,7 @@ interface TracksAccountState {
   listeners: Set<TracksListener>
   /** 已排队或正在执行的写入总数。 */
   pendingWrites: number
+  pendingTrackEdits: Set<{ bgmId: number; apply: (track: Track) => Track }>
   // 既有编辑仍保序；只新增的搜索请求只等同一部和整批操作。
   writeTail: Promise<void>
   trackWriteTails: Map<number, Promise<void>>
@@ -100,6 +101,7 @@ function stateFor(username: string): TracksAccountState {
     username,
     listeners: new Set(),
     pendingWrites: 0,
+    pendingTrackEdits: new Set(),
     writeTail: Promise.resolve(),
     trackWriteTails: new Map(),
     bulkWriteTail: null,
@@ -470,15 +472,19 @@ export function runTrackMutation(
   username: string,
   bgmId: number,
   mutate: () => Promise<Track | void>,
+  applyPending?: (track: Track) => Track,
 ): Promise<Track | void> {
   const state = stateFor(username)
-  return queueTracksMutation(state, bgmId, async () => {
+  const pending = applyPending ? { bgmId, apply: applyPending } : null
+  if (pending) state.pendingTrackEdits.add(pending)
+  const result = queueTracksMutation(state, bgmId, async () => {
     const saved = await mutate()
     if (state.addedWithoutSnapshot.delete(bgmId)) notifyAdds(state)
     return saved
   }, (tracks, saved) => {
     return saved ? mergeTrack(tracks, saved) : tracks.filter(track => track.bgmId !== bgmId)
   })
+  return pending ? result.finally(() => { state.pendingTrackEdits.delete(pending) }) : result
 }
 
 export function watchSearchTrackAdds(account: TrackAccount, onChange: AddListener): () => void {
@@ -567,8 +573,16 @@ export function loadTracks(
   state.listeners.add(listener)
   // 重启前未完成的乐观写入可能留在普通缓存里；有权威快照时优先展示它。
   const cached = state.committedData ?? (!state.needsAuthoritativeRead ? state.lastServerData : null) ?? cachePeek<Track[]>(key)
-  if (cached) onData(cached)
-  else if (onProgress && state.partialData) onData(state.partialData)
+  const initial = cached ?? (onProgress ? state.partialData : null)
+  if (initial) {
+    // 切回追番时可能只有上一批回执，仍在排队的取消标记必须接在它后面显示。
+    onData(state.pendingTrackEdits.size ? initial.map(track => {
+      for (const { apply, bgmId } of state.pendingTrackEdits) {
+        if (track.bgmId === bgmId) track = apply(track)
+      }
+      return track
+    }) : initial)
+  }
   if (!state.committedData && !state.lastServerData) {
     for (const track of state.addedWithoutSnapshot.values()) onTrackAdded?.(track)
   }

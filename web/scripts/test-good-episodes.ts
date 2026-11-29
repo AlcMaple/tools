@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createAgentUiFixture } from './agent-ui-fixture'
+import { createAgentUiFixture, fixtureBrowserEnv } from './agent-ui-fixture'
 
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
@@ -16,11 +16,13 @@ try {
   fixture.db.prepare('UPDATE tracks SET extra=? WHERE user_id=? AND bgm_id=102').run(
     JSON.stringify({ appOrder: 9, favorite: 4 }), fixture.alice,
   )
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
+  fixture.db.prepare('UPDATE tracks SET total_episodes=300, extra=? WHERE user_id=? AND bgm_id=103').run(
+    JSON.stringify({ episodeTotalMode: 'manual', goodEpisodes: [232, 239], goodEpisodeNotes: { 232: '保留到下一次取消', 239: '原有备注' } }), fixture.alice,
+  )
+  const env = fixtureBrowserEnv(fixture.browserOrigin)
   const electron = createRequire(import.meta.url)('electron') as string
   const runner = fileURLToPath(new URL('./good-episodes-browser.cjs', import.meta.url))
-  const child = spawn(electron, [runner, fixture.browserOrigin, profile], { env, stdio: 'inherit' })
+  const child = spawn(electron, [runner, profile], { env, stdio: 'inherit' })
   const timer = setTimeout(() => child.kill('SIGTERM'), 60_000)
   const code = await new Promise<number | null>((resolve, reject) => {
     child.once('error', reject)
