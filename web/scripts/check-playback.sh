@@ -8,7 +8,9 @@ ssh -p 31789 -i ~/.ssh/tryidc_web root@103.250.172.17 HOURS="$HOURS" TAILN="${3:
 PAT=$(printf %s "$PAT_B64" | base64 -d)
 since=$(date -u -d "-$HOURS hours" +%Y-%m-%dT%H:%M)
 echo "== 播放器：卡顿 / 推一把 / 有问题的 qos（$since UTC 之后）"
-cat /home/mapletools/.pm2/logs/mapletools-web-out.log* 2>/dev/null \
+pm2_home=$(getent passwd mapletools | cut -d: -f6)
+[ -n "$pm2_home" ] || { echo '找不到 mapletools 的主目录' >&2; exit 1; }
+cat "$pm2_home"/.pm2/logs/mapletools-web-out.log* 2>/dev/null \
   | grep -aE '^\[player:client\] [0-9T:.-]+Z' \
   | awk -v s="$since" '$2 >= s' \
   | grep -aE "$PAT" | cut -c1-400 | tail -${TAILN:-40}
