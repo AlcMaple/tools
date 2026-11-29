@@ -283,6 +283,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     void runTrackMutation(username, bgmId, () => editTrackGoodEpisodes(bgmId, ownerId, edit), apply).catch((error: Error) => {
       if (auth.user?.id !== ownerId) return
       const subject = edit.kind === 'clear' ? '鉴赏神回没清空'
+        : edit.kind === 'mark-range' ? '这一段没点亮'
         : `第 ${edit.episode} 集${edit.kind === 'set-note' ? '备注' : ''}没保存`
       toast(`${subject}：${error.message}`, { err: true })
     })

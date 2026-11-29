@@ -30,3 +30,13 @@ export function episodeLabel(layout: EpisodeLayout | undefined, position: number
   const special = specialAt(layout, position)
   return special && layout ? `SP ${special.sort ?? position - layout.main}` : `EP ${position}`
 }
+
+export function episodeChapter(position: number, layout?: EpisodeLayout, details?: EpisodeDetails) {
+  const special = specialAt(layout, position)
+  const index = special && layout ? position - layout.main - 1 : position - 1
+  // 周档换版时，旧手帐分组与新索引不合，不能把另一集的标题贴到这里。
+  const row = special ? details?.specials[index] : details?.main[index]
+  const detail = (!layout || details?.main.length === layout.main) && (!special || special.sort === row?.sort) ? row : undefined
+  const sort = special ? special.sort ?? index + 1 : detail?.sort ?? position
+  return { position, special, detail, sort, label: `${special ? 'SP' : 'EP'} ${sort}` }
+}

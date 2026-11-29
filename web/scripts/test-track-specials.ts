@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
 import type { Track, TracksSnapshot } from '../src/api'
 import { episodeLabel } from '../shared/episode-layout'
-import { createAgentUiFixture } from './agent-ui-fixture'
+import { createAgentUiFixture, fixtureBrowserEnv } from './agent-ui-fixture'
 
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
@@ -66,7 +66,12 @@ try {
   ]
   const subjectFile = join(temp, 'subject.jsonlines'), episodeFile = join(temp, 'episode.jsonlines')
   for (const [path, rows] of [[subjectFile, subjects], [episodeFile, chapters]] as const) writeFileSync(path, rows.map(row => JSON.stringify(row)).join('\n'))
-  const build = spawnSync('npm', ['run', 'sync:index', '--', '--file', subjectFile, '--episode-file', episodeFile], { cwd: web, encoding: 'utf8' })
+  // Windows 上同进程持有 SQLite 句柄时，夹具的新索引无法覆盖旧文件。
+  if (process.platform === 'win32') (await import('../server/bgm/anime-index')).openOfflineIndex()?.close()
+  const npmCli = process.env.npm_execpath
+  const args = ['run', 'sync:index', '--', '--file', subjectFile, '--episode-file', episodeFile]
+  const build = spawnSync(npmCli ? process.execPath : 'npm', npmCli ? [npmCli, ...args] : args, { cwd: web, encoding: 'utf8' })
+  if (build.error) throw build.error
   assert.equal(build.status, 0, build.stderr + build.stdout)
   const revision = await (await req('/revision')).json()
   assert.notEqual(revision.viewRev, before.viewRev, '旧客户端快照须发现索引更新')
@@ -129,10 +134,9 @@ try {
   await req('/11577', 'PUT', { episode: 26 })
   console.log('PASS 新加番、播放器记进度、手填正篇数及清空、桌面整包往返')
 
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
+  const env = fixtureBrowserEnv(f.browserOrigin)
   const runner = fileURLToPath(new URL('./track-specials-browser.cjs', import.meta.url))
-  const child = spawn(createRequire(import.meta.url)('electron'), [runner, f.browserOrigin, profile], { env, stdio: 'inherit' })
+  const child = spawn(createRequire(import.meta.url)('electron'), [runner, profile], { env, stdio: 'inherit' })
   const timer = setTimeout(() => child.kill('SIGTERM'), 65_000)
   const exit = await new Promise<number | null>((res, rej) => { child.once('error', rej); child.once('exit', res) }).finally(() => clearTimeout(timer))
   assert.equal(exit, 0, 'TRACK_SPECIALS_BROWSER_EXIT')

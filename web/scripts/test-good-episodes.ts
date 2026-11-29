@@ -16,7 +16,7 @@ try {
   fixture.db.prepare('UPDATE tracks SET extra=? WHERE user_id=? AND bgm_id=102').run(
     JSON.stringify({ appOrder: 9, favorite: 4 }), fixture.alice,
   )
-  fixture.db.prepare('UPDATE tracks SET total_episodes=300, extra=? WHERE user_id=? AND bgm_id=103').run(
+  fixture.db.prepare('UPDATE tracks SET total_episodes=1200, extra=? WHERE user_id=? AND bgm_id=103').run(
     JSON.stringify({ episodeTotalMode: 'manual', goodEpisodes: [232, 239], goodEpisodeNotes: { 232: '保留到下一次取消', 239: '原有备注' } }), fixture.alice,
   )
   const env = fixtureBrowserEnv(fixture.browserOrigin)
@@ -34,6 +34,10 @@ try {
   assert.deepEqual(JSON.parse(row.extra), { appOrder: 9, favorite: 4, goodEpisodes: [3, 6], goodEpisodeNotes: {} })
   assert.equal(row.episode, 12)
   assert.equal(row.status, 'done')
+  const long = fixture.db.prepare('SELECT extra FROM tracks WHERE user_id=? AND bgm_id=103').get(fixture.alice) as { extra: string }
+  assert.deepEqual(JSON.parse(long.extra), {
+    episodeTotalMode: 'manual', goodEpisodes: [239, 999, 1000, 1001, 1002], goodEpisodeNotes: { 239: '原有备注', 1001: '另一端的备注' },
+  })
   assert.equal(fixture.metrics.externalRequests, 0)
   console.log('PASS 数据库回读 [3,6]，保留原进度、最爱值和桌面端字段')
 
@@ -54,6 +58,11 @@ try {
   assert.equal((await edit(102, fixture.alice, { ...mark, episode: 0 }, cookie)).status, 400)
   assert.equal((await edit(999, fixture.alice, mark, cookie)).status, 404)
   assert.equal((await edit(102, fixture.alice, mark, cookie)).status, 200)
+  assert.equal(rev(), before)
+  for (const [start, end] of [[3, 2], [0, 2], [1, 1201], [1, Number.MAX_SAFE_INTEGER], [1.5, 2]]) {
+    assert.equal((await edit(103, fixture.alice, { kind: 'mark-range', start, end }, cookie)).status, 400)
+  }
+  assert.equal((await edit(103, fixture.alice, { kind: 'mark-range', start: 999, end: 1002 }, cookie)).status, 200)
   assert.equal(rev(), before)
   console.log('PASS 新接口保留账号校验，不复活已删条目，重复目标状态不增加版本号')
 } finally {

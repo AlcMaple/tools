@@ -8,7 +8,7 @@ import type { Context } from 'hono'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isRecentAir } from '../shared/anime-age'
-import { applyGoodEpisodeEdit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 import { chapterIndex, episodeDetailsOf, epsOf } from './bgm/anime-index'
 import type { EpisodeLayout } from '../shared/episode-layout'
 import { getCalendarMetadata, type CalendarMetadata } from './bgm/calendar'
@@ -132,8 +132,13 @@ function readGoodEpisodes(extra: Record<string, unknown>): GoodEpisodeState {
 
 function parseGoodEpisodeEdit(raw: unknown): GoodEpisodeEdit | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const { kind, episode, marked, text } = raw as Record<string, unknown>
+  const { kind, episode, marked, text, start, end } = raw as Record<string, unknown>
   if (kind === 'clear') return { kind }
+  if (kind === 'mark-range') {
+    if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+      || start < 1 || end < start || end - start >= MAX_EXTRA_BYTES / 2) return null
+    return { kind, start, end }
+  }
   if (typeof episode !== 'number' || !Number.isSafeInteger(episode) || episode < 1) return null
   if (kind === 'set-mark' && typeof marked === 'boolean') return { kind, episode, marked }
   if (kind === 'set-note' && typeof text === 'string' && text.length <= GOOD_EPISODE_NOTE_MAX_LENGTH) {
@@ -1427,6 +1432,9 @@ tracks.patch('/:bgmId/good-episodes', async (c) => {
     // 拿到写锁后再读当前标记；另一页刚保存的其他集和备注不应被本页旧快照覆盖。
     const extra = parseExtra(row.extra)
     const previous = readGoodEpisodes(extra)
+    if (edit.kind === 'mark-range' && edit.end > goodEpisodeLimit(row.total_episodes, row.episode, previous.goodEpisodes)) {
+      return { kind: 'range-out-of-bounds' } as const
+    }
     const next = applyGoodEpisodeEdit(previous, edit)
     if (next === previous) return { kind: 'saved', row } as const
     const encoded = JSON.stringify({ ...extra, ...next })
@@ -1438,6 +1446,7 @@ tracks.patch('/:bgmId/good-episodes', async (c) => {
   }).immediate()
 
   if (result.kind === 'missing') return c.json({ error: '这部番已不在手帐里' }, 404)
+  if (result.kind === 'range-out-of-bounds') return c.json({ error: '所选区间超出了可标记集数' }, 400)
   if (result.kind === 'too-large') return c.json({ error: '鉴赏神回数据过大' }, 400)
   return c.json(toJson(result.row))
 })

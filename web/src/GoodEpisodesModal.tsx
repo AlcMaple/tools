@@ -10,16 +10,87 @@
 // 备注编辑：不用悬浮气泡（试过，锚定位置在弹窗里飘、点哪都可能溢出，还挡住内容）。
 // 备注采用短 debounce 而不是只等失焦：切换集数或关闭弹窗前也要保住最后一笔，
 // 同时避免每个字符都单独发请求；跟「全部集数」的网格点亮/取消仍是两个模式。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { fetchTrackChapters, type Track } from './api'
-import { EpisodeGrid } from './tracks/EpisodeGrid'
-import { applyGoodEpisodeEdit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import { EpisodeChapterContent, EpisodeGrid, EpisodeMarkAction } from './tracks/EpisodeGrid'
+import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 import { Ic } from './SketchIcon'
-import { episodeLabel, specialAt, type EpisodeDetails } from '../shared/episode-layout'
-
-const ONGOING_MIN = 1
+import { episodeChapter, episodeLabel, specialAt, type EpisodeDetails } from '../shared/episode-layout'
 
 type ViewMode = 'all' | 'marked'
+type Chapter = ReturnType<typeof episodeChapter>
+type EpisodeTool = { kind: 'jump' } | { kind: 'range'; start?: string }
+type EpisodePanel = EpisodeTool | { kind: 'chapter'; position: number }
+
+function findChapterPosition(input: FormDataEntryValue | null, chapters: Chapter[]): number | undefined {
+  const match = typeof input === 'string' && /^(?:(EP|SP)\s*)?(\d+(?:[.,]\d+)?)$/i.exec(input.trim())
+  if (!match) return
+  const sort = Number(match[2].replace(',', '.'))
+  const special = match[1]?.toUpperCase() === 'SP'
+  const candidates = chapters.filter(chapter => Boolean(chapter.special) === special && chapter.sort === sort)
+  if (candidates.length === 1) return candidates[0].position
+}
+
+function EpisodeToolForm({ tool, chapters, onJump, onRange }: {
+  tool: EpisodeTool; chapters: Chapter[]; onJump: (position: number) => void; onRange: (start: number, end: number) => void
+}): JSX.Element {
+  const [error, setError] = useState('')
+  const isRange = tool.kind === 'range'
+  const hasSpecials = Boolean(chapters[chapters.length - 1]?.special)
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const start = findChapterPosition(fields.get('start'), chapters)
+    if (start == null) { setError(isRange ? '找不到指定的起始集' : '找不到这一集'); return }
+    if (!isRange) { onJump(start); return }
+    const end = findChapterPosition(fields.get('end'), chapters)
+    if (end == null) { setError('找不到指定的结束集'); return }
+    if (end < start) { setError('结束集要在起始集之后'); return }
+    onRange(start, end)
+  }
+  return <form className="ge-tool-form" onSubmit={submit} onInput={() => setError('')}>
+    <div className="ge-tool-fields">
+      <label>{isRange ? '起始集' : '集号'}
+        <input name="start" inputMode={hasSpecials ? 'text' : 'decimal'} autoComplete="off"
+          defaultValue={isRange ? tool.start : undefined} placeholder={hasSpecials ? '如 2 或 SP 1' : undefined} />
+      </label>
+      {isRange && <label>结束集
+        <input name="end" inputMode={hasSpecials ? 'text' : 'decimal'} autoComplete="off"
+          placeholder={hasSpecials ? '如 12 或 SP 2' : undefined} />
+      </label>}
+    </div>
+    <div className="ge-tool-actions">
+      <span className="ge-tool-error" role="status">{error}</span>
+      <button className="ge-action ge-action-primary" type="submit">{isRange ? '点亮整段' : '跳到这集'}</button>
+    </div>
+  </form>
+}
+
+function ClearEpisodeMarksDialog({ count, onCancel, onConfirm }: {
+  count: number; onCancel: () => void; onConfirm: () => void
+}): JSX.Element {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+  const descriptionId = useId()
+  useLayoutEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    cancel.current?.focus({ preventScroll: true })
+    return () => element?.close()
+  }, [])
+
+  return <dialog ref={dialog} className="dlg ge-clear-dialog" role="alertdialog" aria-modal="true"
+    aria-labelledby={titleId} aria-describedby={descriptionId}
+    onCancel={e => { e.preventDefault(); onCancel() }}>
+    <h3 className="dlg-title" id={titleId}>撕掉全部神回标记？</h3>
+    <p className="dlg-sub" id={descriptionId}>这部作品已标记的 {count} 集及其备注会一起清空</p>
+    <div className="dlg-actions">
+      <button ref={cancel} type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>取消</button>
+      <button type="button" className="btn btn-sm btn-danger" onClick={onConfirm}>确认撕掉</button>
+    </div>
+  </dialog>
+}
 
 export function GoodEpisodesModal({
   t,
@@ -31,6 +102,12 @@ export function GoodEpisodesModal({
   onClose: () => void
 }): JSX.Element {
   const [view, setView] = useState<ViewMode>('all')
+  const [panel, setPanel] = useState<EpisodePanel | null>(null)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const panelId = useId()
+  const panelNode = useRef<HTMLElement>(null)
+  const panelTrigger = useRef<HTMLButtonElement | null>(null)
+  const body = useRef<HTMLDivElement>(null)
   const dismissTip = useRef<(() => void) | null>(null)
   const [details, setDetails] = useState<EpisodeDetails>()
   const [chapterError, setChapterError] = useState('')
@@ -45,13 +122,21 @@ export function GoodEpisodesModal({
     return () => controller.abort()
   }, [t.bgmId])
 
+  const closePanel = useCallback((): void => {
+    setPanel(null)
+    panelTrigger.current?.focus({ preventScroll: true })
+    panelTrigger.current = null
+  }, [])
+
+  useLayoutEffect(() => { if (panel) panelNode.current?.focus({ preventScroll: true }) }, [panel])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') (dismissTip.current ?? onClose)()
+      if (e.key === 'Escape' && !e.isComposing && !confirmClear) (panel ? closePanel : dismissTip.current ?? onClose)()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [panel, closePanel, onClose, confirmClear])
 
   const episodes = t.goodEpisodes
   const notes = t.goodEpisodeNotes
@@ -91,12 +176,39 @@ export function GoodEpisodesModal({
     onEdit(t.bgmId, edit)
   }, [onEdit, t.bgmId])
 
-  // 网格上限：总集数已知就用它；未知则取 max(当前观看集, 已标最高集, 1)
-  const maxN = useMemo(() => {
-    if (t.totalEpisodes != null) return t.totalEpisodes
-    const highest = episodes.length > 0 ? episodes[episodes.length - 1] : 0
-    return Math.max(ONGOING_MIN, t.episode, highest)
-  }, [t.totalEpisodes, t.episode, episodes])
+  const maxN = goodEpisodeLimit(t.totalEpisodes, t.episode, episodes)
+  const layout = t.episodeLayout
+  const chapters = useMemo(() => Array.from({ length: maxN }, (_, i) => episodeChapter(i + 1, layout, details)), [maxN, layout, details])
+  const chapterStatus = chapterError || (t.bgmId > 0 && !details ? '正在读取章节…' : undefined)
+  const inspected = panel?.kind === 'chapter' ? chapters[panel.position - 1] : undefined
+
+  const switchView = (next: ViewMode): void => {
+    if (next === view) return
+    setPanel(null)
+    panelTrigger.current = null
+    setView(next)
+    if (body.current) body.current.scrollTop = 0
+  }
+
+  const openPanel = (next: EpisodePanel, trigger: HTMLButtonElement): void => {
+    if (panel?.kind === next.kind && (next.kind !== 'chapter' || inspected?.position === next.position)) {
+      closePanel()
+      return
+    }
+    panelTrigger.current = trigger
+    setPanel(next)
+  }
+
+  const jump = (position: number): void => {
+    const scroller = body.current
+    const target = scroller?.querySelector<HTMLButtonElement>(`[data-position="${position}"]`)
+    closePanel()
+    if (scroller && target) {
+      const bounds = target.getBoundingClientRect()
+      scroller.scrollTop += bounds.top - scroller.getBoundingClientRect().top - (scroller.clientHeight - bounds.height) / 2
+      target.focus({ preventScroll: true })
+    }
+  }
 
   const setMark = (n: number, marked: boolean): void => {
     if (!marked) takeNoteDraft(n)
@@ -106,6 +218,7 @@ export function GoodEpisodesModal({
   const toggle = (n: number): void => setMark(n, !latest.current.goodEpisodes.includes(n))
 
   const clearAll = (): void => {
+    setConfirmClear(false)
     for (const n of pendingNotes.current.keys()) takeNoteDraft(n)
     submit({ kind: 'clear' })
   }
@@ -131,8 +244,6 @@ export function GoodEpisodesModal({
 
   const title = t.titleCn || t.title
 
-  const layout = t.episodeLayout
-
   return (
     <div
       className="dlg-backdrop open"
@@ -152,36 +263,39 @@ export function GoodEpisodesModal({
         </h3>
         <p className="dlg-sub">
           『{title}』
-          <span className="ge-hint">轻点集号标记神回，<span className="ge-hover-hint">悬停</span><span className="ge-touch-hint">长按</span>查看章节</span>
+          {view === 'all' && <span className="ge-hint">
+            <span className="ge-hover-hint">点集号直接标记，悬停可先看标题再点亮</span>
+            <span className="ge-touch-hint">点集号标记，点 <Ic name="doc" cls="ic ic-sm" /> 看章节</span>
+          </span>}
         </p>
 
         <div className="ge-view-toggle">
           <button
             type="button"
             className={`ge-view-btn${view === 'all' ? ' on' : ''}`}
-            onClick={() => setView('all')}
+            onClick={() => switchView('all')}
           >
             全部集数 <span className="ge-view-count">{maxN}</span>
           </button>
           <button
             type="button"
             className={`ge-view-btn${view === 'marked' ? ' on' : ''}`}
-            onClick={() => setView('marked')}
+            onClick={() => switchView('marked')}
           >
             <Ic name="star" cls="ic ic-sm" /> 只看鉴赏神回 <span className="ge-view-count">{episodes.length}</span>
           </button>
         </div>
 
-        <div className="ge-body custom-scrollbar">
+        <div className="ge-body custom-scrollbar" ref={body}>
           {view === 'all' ? (
-            <EpisodeGrid count={maxN} layout={layout} details={details} dismissTip={dismissTip}
-              status={chapterError || (t.bgmId > 0 && !details ? '正在读取章节…' : undefined)}
-              marked={marked} notes={notes} onToggle={toggle} />
+            <EpisodeGrid chapters={chapters} dismissTip={dismissTip} status={chapterStatus}
+              marked={marked} notes={notes} onToggle={toggle} inspected={inspected?.position} panelId={panelId}
+              onInspect={(position, trigger) => openPanel({ kind: 'chapter', position }, trigger)} />
           ) : episodes.length === 0 ? (
             <div className="ge-empty">
               <Ic name="star" cls="ic ge-empty-star" />
-              <p>一集都还没标。不是我懒，是这部还没有让我停下来的那一集——先去「全部集数」点几下试试。</p>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setView('all')}>
+              <p>还没有标记的集数</p>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => switchView('all')}>
                 去点亮
               </button>
             </div>
@@ -216,6 +330,23 @@ export function GoodEpisodesModal({
         </div>
 
         <div className="ge-footer">
+          {panel && (panel.kind !== 'chapter' || inspected) && (
+            <section className="ge-panel custom-scrollbar" id={panelId} ref={panelNode} tabIndex={-1}
+              aria-label={panel.kind === 'chapter' ? '章节资料' : panel.kind === 'range' ? '点亮区间' : '跳到集号'}>
+              <button type="button" className="ge-panel-close" onClick={closePanel} aria-label="收起面板">
+                <Ic name="x" cls="ic ic-sm" />
+              </button>
+              {panel.kind === 'chapter' ? inspected && <>
+                <EpisodeChapterContent chapter={inspected} status={chapterStatus} note={notes[inspected.position]} />
+                <EpisodeMarkAction marked={marked.has(inspected.position)}
+                  onClick={() => { toggle(inspected.position); closePanel() }} />
+              </> : <>
+                <h4 className="ge-panel-heading">{panel.kind === 'range' ? '点亮区间' : '跳到集号'}</h4>
+                <EpisodeToolForm key={panel.kind} tool={panel} chapters={chapters} onJump={jump}
+                  onRange={(start, end) => { submit({ kind: 'mark-range', start, end }); closePanel() }} />
+              </>}
+            </section>
+          )}
           <div className="ge-count">
             {episodes.length > 0 ? (
               <>
@@ -225,10 +356,22 @@ export function GoodEpisodesModal({
               <span className="faint">还没标</span>
             )}
           </div>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={clearAll} disabled={episodes.length === 0}>
-            <Ic name="x" cls="ic ic-sm" /> 全部撕掉
-          </button>
+          <div className="ge-footer-actions">
+            {view === 'all' && maxN >= 48 && <button type="button" className="ge-action"
+              aria-expanded={panel?.kind === 'jump'} aria-controls={panel?.kind === 'jump' ? panelId : undefined}
+              onClick={e => openPanel({ kind: 'jump' }, e.currentTarget)}>跳到</button>}
+            {view === 'all' && maxN > 0 && <button type="button" className="ge-action ge-action-primary"
+              aria-expanded={panel?.kind === 'range'} aria-controls={panel?.kind === 'range' ? panelId : undefined}
+              onClick={e => openPanel({ kind: 'range', start: inspected?.label.replace(/^EP /, '') }, e.currentTarget)}>点亮区间</button>}
+            <button type="button" className="btn btn-sm btn-ghost ge-clear-all" aria-haspopup="dialog"
+              onClick={e => { dismissTip.current?.(); e.currentTarget.focus({ preventScroll: true }); setConfirmClear(true) }}
+              disabled={episodes.length === 0}>
+              全部撕掉
+            </button>
+          </div>
         </div>
+        {confirmClear && <ClearEpisodeMarksDialog count={episodes.length}
+          onCancel={() => setConfirmClear(false)} onConfirm={clearAll} />}
       </div>
     </div>
   )

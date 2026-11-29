@@ -144,13 +144,35 @@ async function main() {
   console.log('PASS 快速切换同一集，已清备注不会随重新点亮复活')
 
   before = await counts()
-  await read(() => {
-    document.querySelector('.ge-footer button').click()
-    document.querySelectorAll('.ge-ep')[2].click()
-  })
+  const requestClear = () => read(() => document.querySelector('.ge-clear-all').click())
+  await requestClear()
+  await wait(() => document.querySelector('.ge-clear-dialog')?.open)
+  assert.match(await read(() => document.querySelector('.ge-clear-dialog').textContent), /4 集及其备注/)
+  assert.equal(await read(() => document.activeElement?.textContent.trim()), '取消')
+  assert.deepEqual(await marked(), [1, 2, 3, 4])
+  await read(() => document.querySelector('.ge-clear-dialog .btn-ghost').click())
+  await wait(() => !document.querySelector('.ge-clear-dialog'))
+  assert.equal(await read(() => document.activeElement?.classList.contains('ge-clear-all')), true)
+
+  await requestClear()
+  await wait(() => document.querySelector('.ge-clear-dialog')?.open)
+  const keyboard = win.webContents.debugger
+  keyboard.attach('1.3')
+  await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+  for (const type of ['rawKeyDown', 'keyUp']) await keyboard.sendCommand('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  keyboard.detach()
+  await wait(() => !document.querySelector('.ge-clear-dialog') && !!document.querySelector('.ge-dlg'))
+  assert.equal((await counts())[0], before[0])
+  assert.deepEqual(await saved(), { goodEpisodes: [1, 2, 3, 4], goodEpisodeNotes: { 4: '来自另一页' } })
+
+  await requestClear()
+  await wait(() => document.querySelector('.ge-clear-dialog')?.open)
+  await read(() => document.querySelector('.ge-clear-dialog .btn-danger').click())
+  await wait(() => !document.querySelector('.ge-clear-dialog'))
+  await clickEpisodes(3)
   await settle(before, 2)
   assert.deepEqual(await saved(), { goodEpisodes: [3], goodEpisodeNotes: {} })
-  console.log('PASS 清空后马上点亮，第 3 集保留且旧备注全清')
+  console.log('PASS 误点全部撕掉可按取消或 Esc，确认才清空，之后立刻点亮第 3 集仍正确')
 
   before = await counts()
   await read(() => { window.__highlightFixture.failNext = true })
@@ -163,7 +185,7 @@ async function main() {
   assert.deepEqual(await marked(), [3, 6])
   console.log('PASS 一次保存失败会提示，后续点击照常落库，刷新后仍正确')
 
-  const openLong = () => open('夏目友人帐', 300)
+  const openLong = () => open('夏目友人帐', 1200)
   const close = () => read(() => document.querySelector('.ge-dlg .dlg-close').click())
   const burst = [233, 234, 235, 236, 237, 238]
   await close()
@@ -208,6 +230,105 @@ async function main() {
   assert.deepEqual(await saved(103), { goodEpisodes: [239], goodEpisodeNotes: { 239: '原有备注' } })
   console.log('PASS 只看鉴赏神回时双击取消只删除一次，刷新后只保留第 239 集及备注')
 
+  await installProbe(103)
+  const debug = win.webContents.debugger
+  debug.attach('1.3')
+  await debug.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: true })
+  const point = selector => read(selector => {
+    const control = document.querySelector(selector)
+    const r = control.getBoundingClientRect()
+    const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2)
+    if (!control.contains(document.elementFromPoint(x, y))) throw new Error(`触点超出 ${selector} 可点击区域 (${x}, ${y})`)
+    return { x, y }
+  }, selector)
+  const touch = (type, pt, timestamp) => debug.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: pt ? [pt] : [], timestamp })
+  const tap = async (selector, hold = 40) => {
+    const pt = await point(selector)
+    const at = Date.now() / 1000
+    const down = touch('touchStart', pt, at)
+    await delay(hold)
+    await Promise.all([down, touch('touchEnd', undefined, at + hold / 1000)])
+  }
+  const scrollTop = () => read(() => document.querySelector('.ge-body').scrollTop)
+  const fillTool = (...values) => read(values => {
+    const form = document.querySelector('.ge-tool-form')
+    values.forEach((value, i) => { form.querySelectorAll('input')[i].value = value })
+    form.requestSubmit()
+  }, values)
+  const ep = '[data-position="1000"]'
+  const info = `${ep} + .ge-ep-info`
+  await delay(400)
+  const dragStart = await point('.ge-body')
+  await touch('touchStart', dragStart)
+  for (const delta of [25, 50, 75]) {
+    await delay(60)
+    await touch('touchMove', { x: dragStart.x, y: dragStart.y - delta })
+  }
+  await delay(100)
+  await touch('touchEnd')
+  await wait(() => document.querySelector('.ge-body').scrollTop > 0)
+  assert.equal((await counts())[0], 0, '滑动集数不触发标记')
+  await tap('.ge-footer [aria-expanded="false"]')
+  await wait(() => document.querySelector('.ge-panel-heading')?.textContent === '跳到集号')
+  await fillTool('1000')
+  const jumpTop = await scrollTop()
+  assert(jumpTop > 4000, '跳到第 1000 集，不用滚回顶部')
+  const writeCount = (await counts())[0]
+  await tap(ep, 600)
+  assert.equal((await counts())[0], writeCount, '旧的长按动作不会误点亮')
+  await tap(info)
+  await wait(() => document.querySelector('.ge-panel .ge-tip-head')?.textContent.startsWith('EP 1000'))
+  assert.equal((await counts())[0], writeCount, '查看章节没有发写请求')
+  assert.equal(await scrollTop(), jumpTop)
+  before = await counts()
+  await tap('.ge-panel .ge-action-primary')
+  await wait(() => document.querySelector('[data-position="1000"]').getAttribute('aria-pressed') === 'true')
+  await settle(before, 1)
+  assert.equal(await scrollTop(), jumpTop)
+  assert.equal(await read(() => !!document.querySelector('.ge-panel')), false)
+
+  before = await counts()
+  await tap('[data-position="999"]')
+  await wait(() => document.querySelector('[data-position="999"]').getAttribute('aria-pressed') === 'true')
+  assert.equal(await read(() => !!document.querySelector('.ge-panel')), false)
+  await settle(before, 1)
+  await read(async () => {
+    const raw = window.__highlightFixture.fetch
+    const res = await raw('/api/tracks/103', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goodEpisodes: [239, 999, 1000, 1001], goodEpisodeNotes: { 239: '原有备注', 1001: '另一端的备注' } }),
+    })
+    if (!res.ok) throw new Error('GOOD_EPISODES_RANGE_FIXTURE_WRITE: ' + res.status)
+  })
+  before = await counts()
+  await tap('.ge-footer .ge-action-primary')
+  await wait(() => !!document.querySelector('.ge-tool-form'))
+  await fillTool('1002', '999')
+  assert.match(await read(() => document.querySelector('.ge-tool-error').textContent), /结束集/)
+  assert.equal((await counts())[0], before[0])
+  await fillTool('999', '1002')
+  await settle(before, 1)
+  assert.equal(await scrollTop(), jumpTop)
+  assert.deepEqual(await saved(103), {
+    goodEpisodes: [239, 999, 1000, 1001, 1002], goodEpisodeNotes: { 239: '原有备注', 1001: '另一端的备注' },
+  })
+  await win.setContentSize(320, 640)
+  assert(await read(() => {
+    const dialog = document.querySelector('.ge-dlg').getBoundingClientRect()
+    const grid = document.querySelector('.ge-body')
+    const controls = [...document.querySelectorAll('.ge-footer-actions button')]
+    return grid.scrollWidth <= grid.clientWidth && controls.every(button => {
+      const bounds = button.getBoundingClientRect()
+      return bounds.left >= dialog.left && bounds.right <= dialog.right
+    })
+  }), '320px 视口下集数网格和底栏都能完整显示')
+  debug.detach()
+  await win.reload()
+  await openLong()
+  // 刷新可以先展示缓存，等版本校验载入已保存的区间后再核对整组标记。
+  await wait(() => document.querySelector('[data-position="1002"]')?.getAttribute('aria-pressed') === 'true')
+  assert.deepEqual(await marked(), [239, 999, 1000, 1001, 1002])
+  console.log('PASS 触摸跳到第 1000 集，点集号一触标记，资料与长按不写入，区间一次保存且保留另一端的备注')
   win.destroy()
 }
 
