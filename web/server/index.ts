@@ -13,7 +13,7 @@ import { monitoringErrorHandler, monitoringMiddleware } from './monitoring'
 import { getCalendar } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
-import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isAdultEntry, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
+import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
 import { configuredExternalWatchIds, ExternalWatchError, readExternalWatch, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
 import { searchAnime, indexStatus } from './bgm/anime-index'
@@ -408,12 +408,15 @@ app.get('/api/catalog/:id/cover-file', async (c) => {
     c.header('Content-Type', cover.mime)
     return c.body(cover.bytes)
   }
-  if (isAdultEntry(id) && !(await getSession(c))) return c.json({ error: '没有封面' }, 404)
+  const publicCover = isPublicIndexedAnime(id)
+  if (!publicCover) {
+    c.header('Cache-Control', 'private, no-store')
+    if (!(await getSession(c))) return c.json({ error: '没有封面' }, 404)
+  }
   const cover = await readCatalogCover(id)
   if (!cover) return c.json({ error: '没有封面' }, 404)
   c.header('Content-Type', cover.mime)
-  // 地址带 ?v=<修改时间>，换图就是新地址，可以放心长缓存；private 是因为 R18 那批要登录才给
-  c.header('Cache-Control', 'private, max-age=604800')
+  if (publicCover) c.header('Cache-Control', 'private, max-age=604800')
   return c.body(new Uint8Array(cover.bytes))
 })
 

@@ -125,7 +125,8 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
   // R18 条目只给登录用户列出，索引里的标签多是露骨字眼，不展示；封面不去补，管理员手动上传的除外
   const tags = ov?.tags != null ? parseTags(ov.tags, MAX_TAGS) : row.adult ? [] : parseTags(row.tags, 6)
   const legacyUrl = ov && !isTruncatedUrl(ov.cover_url) ? ov.cover_url : ''
-  const cover = ov?.cover_mime ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}`
+  // 受限封面的旧地址可能还在浏览器缓存里，换地址后才会走新的登录检查。
+  const cover = ov?.cover_mime ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-1' : ''}`
     : legacyUrl ? legacyUrl
     : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
   const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps: Number(row.eps) || 0, tags, cover }
@@ -349,11 +350,20 @@ function existsInIndex(id: number): boolean {
   return !!h && hasAnimeTable() && !!h.prepare('SELECT 1 FROM anime WHERE bgm_id = ?').get(id)
 }
 
+function indexedAnimeAdultFlag(id: number): number | undefined {
+  const h = openOfflineIndex()
+  if (!h || !hasAnimeTable()) return undefined
+  const row = h.prepare(`SELECT NOT (${visibleSql()}) AS adult FROM anime WHERE bgm_id = ?`).get(id) as { adult: number | null } | undefined
+  return row?.adult ?? undefined
+}
+
 export function isAdultEntry(id: number): boolean {
   if (isSharedAnimeId(id)) return !!findSharedAnime(id)?.adult
-  const h = openOfflineIndex()
-  if (!h || !hasAnimeTable()) return false
-  return !!h.prepare(`SELECT 1 FROM anime WHERE bgm_id = ? AND NOT (${visibleSql()})`).get(id)
+  return indexedAnimeAdultFlag(id) === 1
+}
+
+export function isPublicIndexedAnime(id: number): boolean {
+  return indexedAnimeAdultFlag(id) === 0
 }
 
 // 同一部番的上传 / 删除按顺序来，否则先发的删除可能晚于后发的上传落盘，把刚传的图删掉

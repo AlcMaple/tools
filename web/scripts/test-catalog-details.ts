@@ -43,6 +43,7 @@ const request = async (id: string, cookie = '') => {
   const res = await fixture.originalFetch(`${fixture.origin}/api/catalog/${id}/details`, { headers: cookie ? { cookie } : {} })
   return { status: res.status, text: await res.text(), cache: res.headers.get('cache-control') }
 }
+const requestCover = (path: string, cookie = '') => fixture.originalFetch(fixture.origin + path, { headers: cookie ? { cookie } : {} })
 if (process.argv.includes('--serve')) {
   console.log(JSON.stringify({ browserUrl: fixture.browserOrigin, fixtureOnly: true, data }))
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { void fixture.close().then(() => process.exit(0)) })
@@ -71,22 +72,48 @@ if (process.argv.includes('--serve')) {
     const list = await catalog.json() as { items: object[] }
     assert(list.items.every(item => !('summary' in item) && !('aliases' in item)))
     assert.equal(syntheticSubjectReads, 0, 'DETAIL_READ_MUST_NOT_FETCH_SUBJECT')
-    const { saveCatalogText } = await import('../server/bgm/catalog')
+    const { saveCatalogCover, saveCatalogText } = await import('../server/bgm/catalog')
     saveCatalogText(8101, { nameCn: '管理员更正片名', tags: ['奇幻'] })
     const edited = JSON.parse((await request('8101')).text)
     assert.equal(edited.item.nameCn, '管理员更正片名')
     assert.deepEqual(edited.item.tags, ['奇幻'])
     saveCatalogText(8101, { nameCn: null, tags: null })
     console.log('PASS visibility, invalid IDs, authenticated/guest separation, overrides and lean list payload')
+
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhioAAAAASUVORK5CYII=', 'base64')
+    const cover = new File([image], 'cover.png', { type: 'image/png' })
+    for (const id of [8101, 8105, 8106]) await saveCatalogCover(id, cover)
+    const publicCover = JSON.parse((await request('8101')).text).item.cover as string
+    assert.equal(JSON.parse((await request('8101', cookie)).text).item.cover, publicCover)
+    for (const viewer of ['', cookie]) {
+      const response = await requestCover(publicCover, viewer)
+      assert.equal(response.status, 200)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), image)
+    }
+    const restrictedCovers = []
+    for (const id of ['8105', '8106']) {
+      const path = JSON.parse((await request(id, cookie)).text).item.cover as string
+      const editedAt = fixture.db.prepare('SELECT updated_at FROM catalog_override WHERE bgm_id = ?').get(Number(id)) as { updated_at: number }
+      assert.notEqual(path, `/api/catalog/${id}/cover-file?v=${editedAt.updated_at}`, 'RESTRICTED_COVERS_MUST_LEAVE_OLD_BROWSER_CACHE')
+      const response = await requestCover(path, cookie)
+      assert.equal(response.status, 200)
+      assert.match(response.headers.get('cache-control') ?? '', /\bno-store\b/)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), image)
+      assert.equal((await requestCover(path)).status, 404)
+      restrictedCovers.push(path)
+    }
     const index = new Database(join(data, 'bgm_index.db'))
     index.exec('ALTER TABLE anime DROP COLUMN summary'); index.close()
     assert.equal(JSON.parse((await request('8101')).text).summaryStatus, 'unavailable', 'LEGACY_SCHEMA_MUST_NOT_PRETEND_EMPTY')
     assert.equal((await request('8105')).status, 404)
     const missing = new Database(join(data, 'bgm_index.db')); missing.exec('DROP TABLE anime'); missing.close()
     assert.equal(JSON.parse((await request('8101')).text).code, 'CATALOG_NOT_READY')
+    for (const path of [publicCover, ...restrictedCovers]) assert.equal((await requestCover(path)).status, 404)
+    assert.equal((await requestCover(restrictedCovers[0], cookie)).status, 200)
     assert.equal(fixture.metrics.externalRequests, 0)
     assert.equal(fixture.metrics.modelCalls, 0)
     console.log('PASS legacy schema and unready index; zero external/model requests')
+    console.log('PASS catalog cover sharing, restricted cover cache policy and guest access with missing index')
     console.log('CATALOG_DETAILS_COMPLETE')
   } finally { await fixture.close() }
 }
