@@ -144,7 +144,6 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
       setGarden(null)
       setKeywords(words)
       setNextPage(2)
-      setEpisode('')
     }
     try {
       const result = await fetchDownloadReleases(id, 'garden', page, ctl.signal, season, words)
@@ -163,6 +162,7 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
     }
   }, [id, season])
   useEffect(() => {
+    setEpisode('')
     const ctl = new AbortController()
     controller.current = ctl
     const active = () => !ctl.signal.aborted
@@ -210,7 +210,7 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
   return <div ref={panel} className="catalog-downloads">
     <DownloadKeywordSearch key={`${id}:${season ?? ''}`} id={id} search={search} onSearch={words => void loadGarden(words)} />
     <div className="download-tools">
-      {!!all.length && <label className="download-filter field-row">按集筛选<input aria-label="按集筛选" type="number" min={1} value={episode} placeholder="全部" onChange={e => setEpisode(e.target.value)} /></label>}
+      {(all.length > 0 || episode !== '') && <label className="download-filter field-row">按集筛选<input aria-label="按集筛选" type="number" min={1} value={episode} placeholder="全部" onChange={e => setEpisode(e.target.value)} /></label>}
       {manual?.canEdit && <button type="button" className="btn btn-sm" onClick={() => edit({ id: crypto.randomUUID(), kind: 'file', url: '', title: '', group: 'other', first: null, last: null, quality: '' })}><Ic name="plus" cls="ic ic-sm" />补充链接</button>}
     </div>
     {loading && <p className="row muted small" role="status"><Spinner size={16} />正在查找下载资源…</p>}
