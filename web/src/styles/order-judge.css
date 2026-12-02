@@ -331,8 +331,15 @@
 .oj-qnote.bad { color: var(--sakura); }
 .oj-qtext { margin: 24px 0 0; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.75; color: var(--ink); background: var(--paper-2); border: 1px solid var(--line); border-radius: 3px; }
 @media (max-width: 600px) { .oj-qlabel { flex-basis: 100%; } .oj-qrow.top .oj-qlabel { padding-top: 0; } }
-.oj-qmonth { display: grid; gap: 6px; padding: 8px 0; border-bottom: 1px dashed var(--line); }
-.oj-qmonth .seg { justify-self: start; }
+.oj-month-head, .oj-month-feeling { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.oj-month-head { justify-content: space-between; }
+.oj-month-head h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.oj-qmonth { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px 11px 8px 11px; background: var(--paper-2); }
+.oj-month-fields { display: grid; grid-template-columns: minmax(0, 108px) minmax(0, 108px) auto; align-items: end; justify-content: start; gap: 8px; }
+.oj-month-fields label { display: grid; gap: 4px; min-width: 0; }
+.oj-month-fields .oj-qin, .oj-qmonth > .oj-qin { width: 100%; min-width: 0; }
+.oj-month-fields label > span, .oj-month-feeling > span { color: var(--ink-sub); font-size: 12.5px; white-space: nowrap; }
+.oj-month-rate { min-height: 1.5em; }
 .oj-qmonth .seg > button { padding: 5px 11px; font-size: 12.5px; }
 .oj-qexp > .btn { justify-self: start; }
 

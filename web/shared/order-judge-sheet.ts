@@ -605,7 +605,7 @@ export function selfText(sheet: Sheet, calib: Calibration | null = null): string
 }
 
 // ── 回填与校准（021「反馈与自动纠正」）──
-// 三件事分开算，互不混：实际小时只修小时系数；亏 / 刚好 / 值、我没接只修时间值；嫌贵时客户说的预算只给参考，不动你的价
+// 按项目统计实际小时和价格反馈，客户预算凑满独立项目才影响之后的建议
 
 export interface Calibration {
   settings: QuoteSettings
@@ -658,9 +658,9 @@ export function marketLine(b: Brief, market: MarketStat[] | undefined): string {
 export interface Calibrations { byType: Record<ClientType, Calibration>; market?: MarketStat[] }
 export const latestType = (versions: { n: number; brief: Brief }[]): ClientType => [...versions].sort((a, b) => b.n - a.n)[0]?.brief.clientType ?? '待确认'
 
-// 商单、学生单、个人单的价钱和感受不能互相影响，一个项目按最新版本的客户类型归入一组
-export function calibrateByType(projects: { title: string; versions: SheetVersion[]; maintenance?: Maintenance }[]): Record<ClientType, Calibration> {
-  return Object.fromEntries(CLIENT_TYPES.map(t => [t, calibrate(projects.filter(p => latestType(p.versions) === t))])) as Record<ClientType, Calibration>
+export function calibrateByType(projects: LearnProject[]): Record<ClientType, Calibration> {
+  const groups = projects.map(p => ({ project: p, type: calibrationType(p) }))
+  return Object.fromEntries(CLIENT_TYPES.map(t => [t, calibrate(groups.filter(p => p.type === t).map(p => p.project))])) as Record<ClientType, Calibration>
 }
 export const calibFor = (c: Calibrations, type: ClientType): Calibration => ({ ...c.byType[type], market: c.market })
 
@@ -692,67 +692,79 @@ function actualHours(q: QuoteState, lines: QuoteLine[], k: WorkKind, factor: num
   return items.reduce((a, l) => a + q.itemActual[l.itemId!], 0) + hoursBy(lines, k, factor, ['result'])
 }
 
-interface ItemFact { category: string; title: string; basis: Basis; ai: number; final: number }
-interface ProjectFacts { source: '实际' | '调整'; items: ItemFact[] }
-type LearnProject = { title: string; versions: SheetVersion[]; maintenance?: Maintenance }
+interface ItemFact { category: string; title: string; basis: Basis; ai: number; final: number; source: '实际' | '调整' }
+type LearnProject = { title: string; versions: SheetVersion[]; maintenance?: Maintenance; updatedAt?: number }
 
-const byRecent = <T extends LearnProject>(projects: T[]): T[] => [...projects].sort((a, b) => Math.max(0, ...b.versions.map(v => v.at)) - Math.max(0, ...a.versions.map(v => v.at)))
+const feedbackAt = (project: LearnProject): number => project.updatedAt ?? Math.max(0, ...project.versions.map(v => v.at))
+const byRecent = (projects: LearnProject[]): LearnProject[] => [...projects].sort((a, b) => feedbackAt(b) - feedbackAt(a))
+const hasQuoteFeedback = (q: QuoteState): boolean => q.status !== '草稿' || q.hourScale !== 1 || Object.keys(q.hourEdits).length > 0
+
+function calibrationVersion(versions: SheetVersion[]): SheetVersion | undefined {
+  const ordered = [...versions].sort((a, b) => a.n - b.n)
+  // 首笔成交对应整单，之后的版本只报变更差额
+  const deal = ordered.find(v => v.quote.status === '已成交')
+  if (deal) return deal
+  const latest = ordered.reverse()
+  return latest.find(v => v.quote.status === '已报价') ?? latest.find(v => hasQuoteFeedback(v.quote))
+}
+
+const calibrationType = (p: LearnProject): ClientType => calibrationVersion(p.versions)?.brief.clientType ?? latestType(p.versions)
 
 // 一个项目每条需求「AI 当时估的」和「最后的小时」。实际小时只分新做 / 接手改，按保存时的小时比例摊到每条；变更单只算差额，不拿来比
-function projectFacts(p: LearnProject, base: QuoteSettings): ProjectFacts | null {
-  const desc = [...p.versions].sort((a, b) => b.n - a.n)
-  const sheetOf = (v: SheetVersion): Sheet => buildSheet(p.title, p.versions, v.n, base)
-  const done = desc.find(v => v.quote.status === '已成交' && hasActual(v.quote) && !sheetOf(v).base)
-  const v = done ?? desc.find(x => x.quote.status !== '草稿' || x.quote.hourScale !== 1 || Object.keys(x.quote.hourEdits).length > 0)
-  if (!v) return null
+function projectFacts(p: LearnProject, base: QuoteSettings): ItemFact[] {
+  const v = calibrationVersion(p.versions)
+  if (!v) return []
+  const done = v.quote.status === '已成交' && hasActual(v.quote)
   const s = settingsFor(v.quote, base)
-  const chosen = done ? sheetOf(done).chosen as Tier | null : null
+  const chosen = done ? buildSheet(p.title, p.versions, v.n, base).chosen as Tier | null : null
   const kept = adjustBrief(v.brief, v.quote, s).items.filter(i => i.priority !== '不做' && (!chosen?.itemIds || chosen.itemIds.includes(i.id)))
   const shown = (i: BriefItem): number => (i.manual ? i.hours : i.hours * factorOf(i, s))
   // 按模块填过的条目直接取实际；其余条目分这一类实际小时扣掉已填部分后的余量
   const own = (i: BriefItem): number | undefined => (done ? v.quote.itemActual[i.id] : undefined)
   const byDay = done && v.quote.days.length ? dayActuals(v.quote.days, kept.map(i => ({ id: i.id, work: workOf(i), hours: shown(i) })), v.quote.dailyHours) : null
   const kindActual = (k: WorkKind): number => (v.quote.actual[k] > 0 ? v.quote.actual[k] : byDay?.[k] ?? 0)
-  const items = kept.map(i => {
+  return kept.map(i => {
     const raw = v.brief.items.find(x => x.id === i.id)!
     const mine = own(i)
     let final = shown(i)
-    if (mine != null) final = mine
+    let source: ItemFact['source'] = '调整'
+    if (mine != null) { final = mine; source = '实际' }
     else if (done) {
       const same = kept.filter(x => workOf(x) === workOf(i))
       const left = Math.max(0, kindActual(workOf(i)) - same.reduce((a, x) => a + (own(x) ?? 0), 0))
       const total = same.filter(x => own(x) == null).reduce((a, x) => a + shown(x), 0)
-      if (kindActual(workOf(i)) > 0 && total > 0) final = shown(i) * left / total
+      if (kindActual(workOf(i)) > 0 && total > 0) { final = shown(i) * left / total; source = '实际' }
     }
-    return { category: v.brief.category ?? '其他', title: i.title, basis: basisOf(raw), ai: raw.hours, final: half(final) }
+    return { category: v.brief.category ?? '其他', title: i.title, basis: basisOf(raw), ai: raw.hours, final: half(final), source }
   })
-  return { source: done ? '实际' : '调整', items }
 }
 
 // 给 AI 看的经验：改动过的条目最有用，放前面；同类单子最近的优先。AI 看到后自己判断哪些相似
 export const EXPERIENCE_LIMIT = 30
-function experienceRows(projects: LearnProject[], base: QuoteSettings): (ItemFact & { source: ProjectFacts['source'] })[] {
-  const rows = byRecent(projects).slice(0, CALIBRATION_PROJECTS).flatMap(p => { const f = projectFacts(p, base); return f ? f.items.map(i => ({ ...i, source: f.source })) : [] })
+function experienceRows(projects: LearnProject[], base: QuoteSettings): ItemFact[] {
+  const rows = byRecent(projects).filter(p => p.versions.some(v => hasQuoteFeedback(v.quote))).slice(0, CALIBRATION_PROJECTS).flatMap(p => projectFacts(p, base))
   return [...rows.filter(r => r.final !== r.ai), ...rows.filter(r => r.final === r.ai && r.ai > 0)]
 }
 
 export function experienceLines(projects: LearnProject[], type: ClientType, limit = EXPERIENCE_LIMIT): string[] {
-  return experienceRows(projects.filter(p => latestType(p.versions) === type), DEFAULT_QUOTE_SETTINGS).slice(0, limit).map(r => `${r.category}｜${r.title.slice(0, 40)}｜${BASIS_TEXT[r.basis]}：${r.ai} 小时 → ${r.final} 小时（${r.source}）`)
+  return experienceRows(projects.filter(p => calibrationType(p) === type), DEFAULT_QUOTE_SETTINGS).slice(0, limit).map(r => `${r.category}｜${r.title.slice(0, 40)}｜${BASIS_TEXT[r.basis]}：${r.ai} 小时 → ${r.final} 小时（${r.source}）`)
 }
 
 // 能不能验证「越用越准」：AI 估的和做完的差多少，报出去的单成交了多少
 function accuracyNotes(projects: LearnProject[], base: QuoteSettings): string[] {
   const out: string[] = []
-  const gaps = byRecent(projects).map(p => projectFacts(p, base)).filter(f => f?.source === '实际').slice(0, 10).map(f => {
-    const ai = f!.items.reduce((a, i) => a + i.ai, 0), final = f!.items.reduce((a, i) => a + i.final, 0)
-    return final > 0 ? Math.abs(ai - final) / final : null
-  }).filter(g => g != null)
+  const gaps = byRecent(projects).flatMap(p => {
+    const items = projectFacts(p, base).filter(i => i.ai > 0 || i.final > 0)
+    if (items.some(i => i.source !== '实际')) return []
+    const ai = items.reduce((a, i) => a + i.ai, 0), final = items.reduce((a, i) => a + i.final, 0)
+    return final > 0 ? [Math.abs(ai - final) / final] : []
+  }).slice(0, 10)
   if (gaps.length) out.push(`最近 ${gaps.length} 单，AI 估的小时和实际平均差 ${Math.round(gaps.reduce((a, g) => a + g, 0) / gaps.length * 100)}%`)
   let deals = 0, lost = 0
   for (const p of projects) {
-    const v = [...p.versions].sort((a, b) => b.n - a.n).find(x => x.quote.status !== '草稿')
-    if (v?.quote.status === '已成交') deals++
-    else if (v?.quote.outcome === '嫌贵' || v?.quote.outcome === '没回音') lost++
+    const q = calibrationVersion(p.versions)?.quote
+    if (q?.status === '已成交') deals++
+    else if (q?.status === '已报价' && (q.outcome === '嫌贵' || q.outcome === '没回音')) lost++
   }
   if (deals + lost) out.push(`有结果的 ${deals + lost} 单，成交 ${deals} 单（${Math.round(deals / (deals + lost) * 100)}%）`)
   // 只按「最近、改动过」挑，超出后可能漏掉最相似的条目；这时才值得考虑按相似度挑，到点自己提醒，不靠人记
@@ -761,72 +773,73 @@ function accuracyNotes(projects: LearnProject[], base: QuoteSettings): string[] 
   return out
 }
 
-export function calibrate(projects: { title: string; versions: SheetVersion[]; maintenance?: Maintenance }[], base: QuoteSettings = DEFAULT_QUOTE_SETTINGS): Calibration {
-  // 只用最近动过的 50 个项目，老单子的行情和感受会自然退出；项目本身不删
-  const recent = [...projects].sort((a, b) => Math.max(0, ...b.versions.map(v => v.at)) - Math.max(0, ...a.versions.map(v => v.at))).slice(0, CALIBRATION_PROJECTS)
-  const lows = { 新做: [] as number[], 接手改: [] as number[] }, highs = { 新做: [] as number[], 接手改: [] as number[] }, exact = { 新做: [] as number[], 接手改: [] as number[] }
-  const ratios = { 新做: [] as number[], 接手改: [] as number[] }
-  const rejects = { 新做: [] as number[], 接手改: [] as number[] }
+const workSamples = (): Record<WorkKind, number[]> => ({ 新做: [], 接手改: [] })
+const feedbackSamples = () => ({ lows: workSamples(), highs: workSamples(), exact: workSamples(), ratios: workSamples(), rejects: workSamples() })
+
+export function calibrate(projects: LearnProject[], base: QuoteSettings = DEFAULT_QUOTE_SETTINGS): Calibration {
+  // 草稿不该挤掉已有反馈的项目，补填的老单也要按本次更新排序
+  const recent = byRecent(projects.filter(p => p.versions.some(v => hasQuoteFeedback(v.quote))
+    || p.maintenance?.months.some(r => r.hours > 0 && r.feeling !== '待定'))).slice(0, CALIBRATION_PROJECTS)
+  const totals = feedbackSamples()
+  const { lows, highs, exact, ratios, rejects } = totals
   const budgets: Partial<Record<ClientType, number[]>> = {}
-  // 月维护：月费扣掉支出 ÷ 当月实际小时，维护的是自己的代码，算进新做
   for (const p of recent) {
+    const samples = feedbackSamples()
     const m = p.maintenance
-    if (!m || m.fee <= 0) continue
-    const net = m.fee - m.expenses.reduce((a, e) => a + e.amount, 0)
-    for (const r of m.months) {
-      if (r.hours <= 0 || r.feeling === '待定') continue
-      ;(r.feeling === '亏' ? lows : r.feeling === '值' ? highs : exact)['新做'].push(net / r.hours)
-    }
-  }
-  for (const p of recent) {
-  const measured = new Set<WorkKind>()
-  for (const v of p.versions) {
-    const q = v.quote
-    if (q.status === '已报价' && q.outcome === '嫌贵' && q.clientBudget) (budgets[v.brief.clientType] ??= []).push(q.clientBudget)
-    const worth = q.status === '已成交' && q.feeling !== '待定'
-    const refused = q.status === '已报价' && q.outcome === '我没接'
-    const timed = q.status === '已成交' && hasActual(q)
-    const rejected = q.status === '已报价' && q.outcome === '嫌贵'
-    if (!worth && !refused && !timed && !rejected) continue
-    const sheet = buildSheet(p.title, p.versions, v.n, base)
-    if (!sheet.chosen || !sheet.discount) continue
-    const f = sheet.settings.hourFactor
-    const lines = sheet.chosen.lines
-    const share = shares(lines)
-    const expense = lines.filter(l => l.kind === 'expense').reduce((a, l) => a + l.amount, 0)
-    for (const k of WORK_KINDS) {
-      if (!share[k]) continue
-      const actual = actualHours(q, lines, k, f[k])
-      const estimate = hoursBy(lines, k, f[k], ['item', 'result'])
-      // 小时系数校准的是 AI 的预估，分母一律用 AI 原始小时，开发者拖过也不影响
-      const aiEstimate = lines.filter(l => l.work === k && l.kind === 'item').reduce((a, l) => a + (v.brief.items.find(i => i.id === l.itemId)?.hours ?? 0), 0) + hoursBy(lines, k, 1, ['result'])
-      if (q.status === '已成交' && actual > 0 && aiEstimate > 0) { ratios[k].push(actual / aiEstimate); measured.add(k) }
-      const paid = received(sheet)
-      if (worth && actual > 0 && paid != null) {
-        const rate = (paid - expense) * share[k] / actual
-        ;(q.feeling === '亏' ? lows : q.feeling === '值' ? highs : exact)[k].push(rate)
+    if (m) {
+      const net = m.fee - m.expenses.reduce((a, e) => a + e.amount, 0)
+      if (net > 0) for (const r of m.months) {
+        if (r.hours <= 0 || r.feeling === '待定' || m.months.filter(month => month.month === r.month).length !== 1) continue
+        const category = r.feeling === '亏' ? 'lows' : r.feeling === '值' ? 'highs' : 'exact'
+        samples[category]['新做'].push(net / r.hours)
       }
-      // 自己不想接：按报价和预计小时（含兜底）折出的每小时都不够，时间值高于它
-      const planned = hoursBy(lines, k, 1, ['item', 'pad', 'result'])
-      if (refused && planned > 0) lows[k].push((sheet.chosen.quote - expense) * share[k] / planned)
-      // 客户嫌贵：说了预算按预算折，没说按报价折，都是「这个每小时客户不接受」
-      const asked = q.clientBudget ?? sheet.chosen.quote
-      if (rejected && planned > 0 && asked > expense) rejects[k].push((asked - expense) * share[k] / planned)
     }
-  }
-  // 每个项目一个样本：实际小时最可信；没有实际小时时，用最新一个你表过态的版本：拖过并保存，或没拖就报出去了。
-  // 没拖的条目也算认可当时显示的小时；只生成没处理的草稿不算。库里只存最后一次保存的值，反复拖不会多算
-  const edited = [...p.versions].sort((a, b) => b.n - a.n).find(v => v.quote.status !== '草稿' || v.quote.hourScale !== 1 || Object.keys(v.quote.hourEdits).length > 0)
-  if (edited) {
-    const after = adjustBrief(edited.brief, edited.quote, settingsFor(edited.quote, base)).items
-    for (const k of WORK_KINDS) {
-      if (measured.has(k)) continue
-      const kept = after.filter(i => workOf(i) === k && i.priority !== '不做')
-      const ai = kept.reduce((a, i) => a + (edited.brief.items.find(x => x.id === i.id)?.hours ?? 0), 0)
-      const shown = kept.reduce((a, i) => a + (i.manual ? i.hours : i.hours * settingsFor(edited.quote, base).hourFactor[k]), 0)
-      if (ai > 0) ratios[k].push(shown / ai)
+    const v = calibrationVersion(p.versions)
+    if (v) {
+      const q = v.quote
+      const worth = q.status === '已成交' && q.feeling !== '待定'
+      const refused = q.status === '已报价' && q.outcome === '我没接'
+      const timed = q.status === '已成交' && hasActual(q)
+      const rejected = q.status === '已报价' && q.outcome === '嫌贵'
+      if (rejected && q.clientBudget) (budgets[v.brief.clientType] ??= []).push(q.clientBudget)
+      const sheet = worth || refused || timed || rejected ? buildSheet(p.title, p.versions, v.n, base) : null
+      if (sheet?.chosen && sheet.discount) {
+        const f = sheet.settings.hourFactor
+        const lines = sheet.chosen.lines
+        const share = shares(lines)
+        const expense = lines.filter(l => l.kind === 'expense').reduce((a, l) => a + l.amount, 0)
+        const paid = received(sheet)
+        for (const k of WORK_KINDS) {
+          if (!share[k]) continue
+          const actual = actualHours(q, lines, k, f[k])
+          // 小时系数校准的是 AI 的预估，分母一律用 AI 原始小时，开发者拖过也不影响
+          const aiEstimate = lines.filter(l => l.work === k && l.kind === 'item').reduce((a, l) => a + (v.brief.items.find(i => i.id === l.itemId)?.hours ?? 0), 0) + hoursBy(lines, k, 1, ['result'])
+          if (timed && actual > 0 && aiEstimate > 0) samples.ratios[k].push(actual / aiEstimate)
+          if (worth && actual > 0 && paid != null && paid > expense) {
+            const category = q.feeling === '亏' ? 'lows' : q.feeling === '值' ? 'highs' : 'exact'
+            samples[category][k].push((paid - expense) * share[k] / actual)
+          }
+          const planned = hoursBy(lines, k, 1, ['item', 'pad', 'result'])
+          if (planned <= 0) continue
+          if (refused && sheet.chosen.quote > expense) samples.lows[k].push((sheet.chosen.quote - expense) * share[k] / planned)
+          const asked = q.clientBudget ?? sheet.chosen.quote
+          if (rejected && asked > expense) samples.rejects[k].push((asked - expense) * share[k] / planned)
+        }
+      }
+      const settings = settingsFor(q, base)
+      const after = adjustBrief(v.brief, q, settings).items
+      for (const k of WORK_KINDS) {
+        if (samples.ratios[k].length) continue
+        const kept = after.filter(i => workOf(i) === k && i.priority !== '不做')
+        const ai = kept.reduce((a, i) => a + (v.brief.items.find(x => x.id === i.id)?.hours ?? 0), 0)
+        const shown = kept.reduce((a, i) => a + (i.manual ? i.hours : i.hours * factorOf(i, settings)), 0)
+        if (ai > 0) samples.ratios[k].push(shown / ai)
+      }
     }
-  }
+    // 长期合作有多个月份，单个客户的权重不能随月份增加
+    for (const key of Object.keys(samples) as (keyof typeof samples)[]) for (const k of WORK_KINDS) {
+      if (samples[key][k].length) totals[key][k].push(median(samples[key][k]))
+    }
   }
   const notes: string[] = []
   const rates = { ...base.rates }, hourFactor = { ...base.hourFactor }
@@ -836,14 +849,17 @@ export function calibrate(projects: { title: string; versions: SheetVersion[]; m
     let rate = base.rates[k]
     const origin = '来自一单真实成交'
     let why = origin
-    if (exact[k].length) {
+    if (lo != null && hi != null && lo > hi) {
+      rate = (lo + hi) / 2
+      why = `亏的中位数 ${Math.round(lo)} 高于值的中位数 ${Math.round(hi)}，前后感受矛盾，暂取中间`
+    } else if (exact[k].length) {
       rate = median(exact[k])
       if (lo != null) rate = Math.max(rate, lo)
       if (hi != null) rate = Math.min(rate, hi)
       why = `做完觉得刚好的 ${exact[k].length} 单中位数`
     } else if (lo != null && hi != null) {
       rate = (lo + hi) / 2
-      why = lo <= hi ? `亏的中位数 ${Math.round(lo)} 与值的中位数 ${Math.round(hi)} 之间` : `亏的中位数 ${Math.round(lo)} 反而高于值的中位数 ${Math.round(hi)}，前后感受矛盾，暂取中间`
+      why = `亏的中位数 ${Math.round(lo)} 与值的中位数 ${Math.round(hi)} 之间`
     } else if (lo != null) {
       rate = Math.max(rate, lo)
       why = rate === lo ? `亏了或不想接的单每小时中位数 ${Math.round(lo)}，时间值至少到这` : `${origin}，亏了或不想接的单都低于它`
@@ -872,8 +888,10 @@ export function calibrate(projects: { title: string; versions: SheetVersion[]; m
   for (const p of recent) {
     const facts = projectFacts(p, base)
     for (const b of BASES) {
-      const items = facts?.items.filter(i => i.basis === b && i.ai > 0) ?? []
-      if (items.length) (basisRatios[b] ??= []).push(items.reduce((a, i) => a + i.final, 0) / items.reduce((a, i) => a + i.ai, 0))
+      const items = facts.filter(i => i.basis === b && i.ai > 0)
+      const measured = items.filter(i => i.source === '实际')
+      const samples = measured.length ? measured : items
+      if (samples.length) (basisRatios[b] ??= []).push(samples.reduce((a, i) => a + i.final, 0) / samples.reduce((a, i) => a + i.ai, 0))
     }
   }
   const basisFactor: QuoteSettings['basisFactor'] = {}

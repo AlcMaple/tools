@@ -11,8 +11,8 @@ import { useIsWide } from '../useMediaQuery'
 import { precheck } from '../../shared/order-judge'
 import { BASIS_TEXT, CHOOSABLE_CLIENT_TYPES, PRIORITIES, WORK_KINDS, isChoosableClientType, type Brief as BriefType, type BriefItem, type ChoosableClientType } from '../../shared/order-judge-brief'
 import { parseBudget, parseDeadline, ymd, type Expense, type QuoteSettings } from '../../shared/order-judge-quote'
-import { MAINTENANCE_STATES, MONTHLY_REPLIES, MAX_MAINT_EXPENSES, MAX_MONTHS, longTermClientText, longTermFee, maintenanceSelfText, normalizeMaintenance, projectDecision, type Maintenance, type MonthRecord } from '../../shared/order-judge-maintenance'
-import { BONUS_RESULTS, CONFIDENCE_STEPS, DISCOUNT_STEPS, FEELINGS, bonusAllowed, type BonusTerms, MAX_EXPENSES, ITEM_MAX_DAYS, ITEM_MAX_HOURS, OUTCOMES, VERSION_STATUSES, buildSheet, calibFor, calibrateByType, latestType, clientText, freeze, normalizeQuote, selfText, marketLine, HOUR_SCALE_MAX, HOUR_SCALE_MIN, hourRows, hoursLabel, scaleLabel, selfSummary, spanDays, type Calibrations, type HourRow, type QuoteState, type Sheet, type WorkSpan } from '../../shared/order-judge-sheet'
+import { MAINTENANCE_STATES, MONTHLY_REPLIES, MAX_MAINT_EXPENSES, MAX_MONTHS, hasMonthReview, isReviewMonth, longTermClientText, longTermFee, maintenanceSelfText, monthRate, normalizeMaintenance, projectDecision, type Maintenance, type MonthRecord } from '../../shared/order-judge-maintenance'
+import { BONUS_RESULTS, CONFIDENCE_STEPS, DISCOUNT_STEPS, FEELINGS, bonusAllowed, type BonusTerms, MAX_EXPENSES, ITEM_MAX_DAYS, ITEM_MAX_HOURS, OUTCOMES, VERSION_STATUSES, buildSheet, calibFor, calibrateByType, latestType, clientText, freeze, normalizeQuote, selfText, marketLine, HOUR_SCALE_MAX, HOUR_SCALE_MIN, hourRows, hoursLabel, scaleLabel, selfSummary, spanDays, type Calibrations, type Feeling, type HourRow, type QuoteState, type Sheet, type WorkSpan } from '../../shared/order-judge-sheet'
 import { imageTileCount, kindOf, prepareMaterials } from '../../shared/order-judge-prepare'
 import { expandArchive, isArchive } from './archive'
 import { DateRange } from './DateRange'
@@ -822,7 +822,28 @@ const BONUS_INPUTS: [keyof BonusTerms, string, string][] = [
   ['period', '考核期', '如上线后 3 个月'],
 ]
 
-const thisMonth = (): string => new Date().toISOString().slice(0, 7)
+const thisMonth = (): string => ymd(new Date()).slice(0, 7)
+const emptyMonth = (month: string): MonthRecord => ({ month, delivered: '', hours: 0, feeling: '待定' })
+
+function HoursInput({ label, value, onChange, placeholder, disabled }: {
+  label: string; value: number; onChange: (hours: number) => void; placeholder?: string; disabled?: boolean
+}): JSX.Element {
+  const [editing, setEditing] = useState<string | null>(null)
+  return <input className="oj-qin" aria-label={label} inputMode="decimal" value={editing ?? (value || '')} placeholder={placeholder} disabled={disabled}
+    onChange={event => {
+      const next = event.currentTarget.value
+      if (!/^\d*(?:\.\d*)?$/.test(next)) return
+      setEditing(next)
+      onChange(Number(next) || 0)
+    }} onBlur={() => setEditing(null)} />
+}
+
+function FeelingOptions({ label = '做完觉得', value, onChange }: { label?: string; value: Feeling; onChange: (feeling: Feeling) => void }): JSX.Element {
+  return <div className="seg" role="group" aria-label={label}>
+    {FEELINGS.map(feeling => <button key={feeling} type="button" className={value === feeling ? 'on' : ''} aria-pressed={value === feeling}
+      onClick={() => onChange(feeling)}>{feeling}</button>)}
+  </div>
+}
 
 function ReplyField<T extends string>({ options, value, onChange, label, locked, display = v => v }: {
   options: readonly T[]; value: T; onChange: (v: T) => void; label: string; locked?: boolean; display?: (v: T) => string
@@ -852,21 +873,31 @@ function MaintenancePanel({ project, all, onSaved, calib: calibs, reason }: { pr
   const suggestion = longTermFee(pool, project.id, pending, engagement?.monthHours ?? 0, calib.settings, scopeHours)
   const text = view === 'self' ? maintenanceSelfText(project.title, pending, suggestion, true)
     : longTermClientText(project.title, pending, suggestion.fee, engagement?.firstMonth ?? [])
-  const locked = project.maintenance.months.length > 0 && project.maintenance.fee > 0
+  const locked = project.maintenance.months.some(hasMonthReview) && project.maintenance.fee > 0
   const accepted = pending.reply === '同意'
   const sent = pending.reply !== '未报价'
-  const underway = pending.state !== '不做' || pending.months.some(r => r.hours > 0 || r.delivered || r.feeling !== '待定')
+  const underway = pending.state !== '不做'
+  const reviewed = draft.months.filter(hasMonthReview)
+  const validation = reviewed.some(row => !isReviewMonth(row.month)) ? `请填写回顾月份，如 ${thisMonth()}`
+    : new Set(reviewed.map(row => row.month)).size !== reviewed.length ? '同一个月只记一次，请核对回顾月份'
+    : draft.start && !isReviewMonth(draft.start) ? '请填写有效的开始月份' : ''
   const expenses = draft.expenses.length < MAX_MAINT_EXPENSES ? [...draft.expenses, { name: '', amount: 0 }] : draft.expenses
+  const months = draft.months.length ? draft.months : [emptyMonth(thisMonth())]
   const setExpense = (i: number, patch: Partial<Expense>): void => set({ expenses: expenses.map((e, j) => (j === i ? { ...e, ...patch } : e)).filter(e => e.name || e.amount) })
-  const setMonth = (i: number, patch: Partial<MonthRecord>): void => set({ months: draft.months.map((m, j) => (j === i ? { ...m, ...patch } : m)) })
+  const setMonth = (i: number, patch: Partial<MonthRecord>): void => set({ months: months.map((m, j) => (j === i ? { ...m, ...patch } : m)) })
+  const addMonth = (): void => {
+    const month = thisMonth()
+    set({ months: [...draft.months, emptyMonth(draft.months.some(row => row.month === month) ? '' : month)] })
+  }
 
   const save = async (): Promise<void> => {
+    if (validation) return
     setBusy(true)
     try {
       // 第一次报出时才把建议记为报价，别用今天的估算补写老项目缺失的历史金额
       const firstOffer = sent && project.maintenance.reply === '未报价'
       const saved = await saveMaintenance(project.id, firstOffer ? {
-        ...pending, fee: pending.fee || suggestion.fee, monthHours: pending.monthHours || suggestion.hours,
+        ...pending, fee: pending.fee || suggestion.fee, monthHours: pending.monthHours || suggestion.hours, estimatedMonthHours: engagement?.monthHours ?? 0,
       } : pending)
       onSaved(saved)
       setDraft(saved.maintenance)
@@ -921,13 +952,14 @@ function MaintenancePanel({ project, all, onSaved, calib: calibs, reason }: { pr
         {accepted && <div className="oj-qrow">
           <span className="oj-qlabel">合作进度</span>
           <div className="seg" role="group" aria-label="合作进度">
-            {MAINTENANCE_STATES.map(st => <button key={st} type="button" aria-pressed={draft.state === st} className={draft.state === st ? 'on' : ''} onClick={() => set({ state: st })}>{st === '不做' ? '待开始' : st}</button>)}
+            {MAINTENANCE_STATES.map(st => <button key={st} type="button" aria-pressed={pending.state === st} className={pending.state === st ? 'on' : ''}
+              disabled={st === '不做' && pending.months.some(hasMonthReview)} onClick={() => set({ state: st })}>{st === '不做' ? '待开始' : st}</button>)}
           </div>
         </div>}
         <label className="oj-qrow">
           <span className="oj-qlabel">每月投入</span>
-          <input className="oj-qin" aria-label="每月投入小时" inputMode="decimal" value={draft.monthHours || ''} placeholder={engagement?.monthHours ? `AI 估 ${engagement.monthHours}` : '小时'} disabled={locked}
-            onChange={e => set({ monthHours: Number(e.target.value.replace(/[^\d.]/g, '')) || 0 })} />
+          <HoursInput label="每月投入小时" value={draft.monthHours} placeholder={engagement?.monthHours ? `AI 估 ${engagement.monthHours}` : '小时'} disabled={locked}
+            onChange={monthHours => set({ monthHours })} />
           <span className="faint small">小时</span>
         </label>
         <label className="oj-qrow">
@@ -951,27 +983,31 @@ function MaintenancePanel({ project, all, onSaved, calib: calibs, reason }: { pr
             ))}
           </div>
         </div>
-        {accepted && (draft.state !== '不做' || draft.months.length > 0) && <div className="oj-qrow top">
-          <span className="oj-qlabel">每月记录</span>
-          <div className="oj-qexp">
-            {draft.months.map((m, i) => (
-              <div key={i} className="oj-qmonth">
-                <div className="oj-qexp-row">
-                  <input className="oj-qin" aria-label="月份" value={m.month} placeholder={thisMonth()} maxLength={7} onChange={e => setMonth(i, { month: e.target.value.replace(/[^\d-]/g, '') })} />
-                  <input className="oj-qin" aria-label="实际小时" inputMode="decimal" value={m.hours || ''} placeholder="实际小时" onChange={e => setMonth(i, { hours: Number(e.target.value.replace(/[^\d.]/g, '')) || 0 })} />
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => set({ months: draft.months.filter((_, j) => j !== i) })}><Ic name="trash" cls="ic ic-sm" />删除</button>
-                </div>
-                <input className="oj-qin wide" aria-label="交付了什么" value={m.delivered} placeholder="这个月交付的大功能" maxLength={200} onChange={e => setMonth(i, { delivered: e.target.value })} />
-                <div className="seg" role="group" aria-label={`${m.month || '这个月'}觉得`}>
-                  {FEELINGS.map(f => <button key={f} type="button" className={m.feeling === f ? 'on' : ''} onClick={() => setMonth(i, { feeling: f })}>{f}</button>)}
-                </div>
-              </div>
-            ))}
-            {draft.months.length < MAX_MONTHS && (
-              <button type="button" className="btn btn-sm" onClick={() => set({ months: [...draft.months, { month: thisMonth(), delivered: '', hours: 0, feeling: '待定' }] })}><Ic name="plus" cls="ic ic-sm" />记一个月</button>
-            )}
+        {accepted && <section className="oj-qstage oj-month-review" aria-label="每月回顾">
+          <div className="oj-month-head">
+            <h4>每月回顾</h4>
+            <button type="button" className="btn btn-sm" disabled={draft.months.length >= MAX_MONTHS || draft.months.some(row => !hasMonthReview(row))} onClick={addMonth}><Ic name="plus" cls="ic ic-sm" />记一个月</button>
           </div>
-        </div>}
+          {months.map((m, i) => {
+            const rate = monthRate(pending, m)
+            return <div key={i} className="oj-qmonth">
+              <div className="oj-month-fields">
+                <label><span>月份</span><input className="oj-qin" aria-label="月份" value={m.month} placeholder="年-月" maxLength={7}
+                  onChange={e => setMonth(i, { month: e.target.value.replace(/[^\d-]/g, '') })} /></label>
+                <label><span>实际小时</span><HoursInput label="实际小时" value={m.hours} onChange={hours => setMonth(i, { hours })} /></label>
+                <button type="button" className="btn btn-sm btn-ghost" disabled={!draft.months.length}
+                  onClick={() => set({ months: draft.months.filter((_, j) => j !== i) })}><Ic name="trash" cls="ic ic-sm" />删除</button>
+              </div>
+              <input className="oj-qin wide" aria-label="交付了什么" value={m.delivered} placeholder="这个月交付了什么" maxLength={200} onChange={e => setMonth(i, { delivered: e.target.value })} />
+              <div className="oj-month-feeling">
+                <span>做完觉得</span>
+                <FeelingOptions label={`${m.month || '这个月'}做完觉得`} value={m.feeling} onChange={feeling => setMonth(i, { feeling })} />
+              </div>
+              <span className="oj-month-rate faint small">{rate != null ? `实际到手 ¥${Math.round(rate).toLocaleString('zh-CN')} / 小时`
+                : m.feeling !== '待定' ? '填好月费和实际小时后，这次回顾会用于下次建议' : ''}</span>
+            </div>
+          })}
+        </section>}
       </div>
       <div className="oj-qbar">
         <div className="seg" role="group" aria-label="月维护说明版本">
@@ -981,8 +1017,8 @@ function MaintenancePanel({ project, all, onSaved, calib: calibs, reason }: { pr
         <div className="oj-qbtns">
           <button type="button" className="btn btn-sm" onClick={() => void copy()}><Ic name="paste" cls="ic ic-sm" />复制</button>
           <button type="button" className="btn btn-sm" onClick={download}><Ic name="doc" cls="ic ic-sm" />下载</button>
-          <button type="button" className="btn btn-sm btn-primary" disabled={!dirty || busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button>
-          {note && <span className={`oj-qnote ${note.ok ? '' : 'bad'}`} role="status">{note.text}</span>}
+          <button type="button" className="btn btn-sm btn-primary" disabled={!dirty || busy || !!validation} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</button>
+          {(validation || note) && <span className={`oj-qnote ${validation || !note?.ok ? 'bad' : ''}`} role="status">{validation || note?.text}</span>}
         </div>
       </div>
       <pre className="oj-qtext">{text}</pre>
@@ -1168,8 +1204,8 @@ function QuotePanel({ project, version, onSaved, calib: calibs, reason }: { reas
         {draft.status === '已成交' && kinds.length > 0 && <div className="oj-qpair">{kinds.map(k => (
           <label key={k} className="oj-qrow">
             <span className="oj-qlabel">{k === '接手改' ? '验证和改旧代码用时' : '从零做的部分用时'}</span>
-            <input className="oj-qin" inputMode="decimal" value={draft.actual[k] || ''} placeholder="做完再填"
-              onChange={e => set({ actual: { ...draft.actual, [k]: Number(e.target.value.replace(/[^\d.]/g, '')) || 0 } })} />
+            <HoursInput label={k === '接手改' ? '验证和改旧代码用时' : '从零做的部分用时'} value={draft.actual[k]} placeholder="做完再填"
+              onChange={hours => set({ actual: { ...draft.actual, [k]: hours } })} />
             <span className="faint small">小时</span>
           </label>
         ))}</div>}
@@ -1208,9 +1244,7 @@ function QuotePanel({ project, version, onSaved, calib: calibs, reason }: { reas
         {draft.status === '已成交' && (
           <div className="oj-qrow">
             <span className="oj-qlabel">做完觉得</span>
-            <div className="seg" role="group" aria-label="做完觉得">
-              {FEELINGS.map(f => <button key={f} type="button" className={draft.feeling === f ? 'on' : ''} onClick={() => set({ feeling: f })}>{f}</button>)}
-            </div>
+            <FeelingOptions value={draft.feeling} onChange={feeling => set({ feeling })} />
           </div>
         )}
           </div>

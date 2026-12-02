@@ -67,12 +67,12 @@ const MESSAGES: Record<string, string> = {
   SCOPE_STALE: '客户确认的不是最新一版清单，重新生成链接发给客户',
   SCOPE_CHANGED: '客户刚刚又改了一次，看过新内容后再点',
 }
-// 新版本沿用上一版的报价设置，状态回到草稿；项目里已有成交版本时新版本是变更单，支出和交付后修改已经在原单收过，从空白开始
+// 客户回复只对应报给客户的那一版；成交之后的变更单也不能重复报原单的支出和交付后修改
 function carriedQuote(projectId: string): QuoteState {
   const rows = (db.prepare('SELECT quote FROM order_judge_versions WHERE project_id=? ORDER BY n DESC').all(projectId) as { quote: string }[])
     .map(r => normalizeQuote(JSON.parse(r.quote)))
   if (!rows.length || rows.some(q => q.status === '已成交')) return EMPTY_QUOTE
-  return { ...rows[0], status: '草稿' }
+  return { ...rows[0], status: '草稿', outcome: '待定', clientBudget: null }
 }
 
 // 同一个状态码在两种来源下是两回事：服务器 Key 余额用完不该叫用户去充值

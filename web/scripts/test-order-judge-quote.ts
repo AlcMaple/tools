@@ -425,6 +425,55 @@ assert.equal(calibrate(oldest).settings.hourFactor['新做'], 1)
 assert.equal(calibrate(oldest.slice(0, 3).map((p, i) => ({ ...p, versions: [{ ...p.versions[0], quote: { ...p.versions[0].quote, actual: { 新做: i === 0 ? 100 : 30, 接手改: 0 } } }] }))).settings.hourFactor['新做'], 3)
 pass('校准只用最近 50 个项目')
 
+{
+  const refused = (n: number, clientBudget: number) => ({ ...v({ status: '已报价', outcome: '嫌贵', finalPrice: 850, clientBudget }), n })
+  const one = { title: '同一单的三版', versions: [refused(2, 200), refused(3, 300), refused(1, 100)] }
+  const two = { title: '第二单', versions: [refused(1, 300)] }, three = { title: '第三单', versions: [refused(1, 300)] }
+  assert.deepEqual(calibrate([one], atStart).budgets.商单, { median: 300, count: 1 })
+  assert.equal(calibrate([one], atStart).settings.rates['新做'], 67)
+  assert.equal(calibrate([one, two], atStart).settings.rates['新做'], 67)
+  assert.equal(calibrate([one, two, three], atStart).settings.rates['新做'], 30)
+  const pending = { ...one, versions: [...one.versions, { ...v({ status: '已报价' }), n: 4 }, { ...v({}), n: 5 }] }
+  const pendingCalib = calibrate([pending, two, three], atStart)
+  assert.deepEqual(pendingCalib.budgets.商单, { median: 300, count: 2 })
+  assert.equal(pendingCalib.settings.rates['新做'], 67)
+  pass('未成交只取最后一次正式报价，等回复时不用前一版嫌贵，调价仍须三个独立项目')
+
+  const acceptedBrief = brief([item('r1', '必须', 10, { title: '签下的范围' })])
+  const accepted = { ...v({ status: '已成交', actual: { 新做: 10, 接手改: 0 }, feeling: '刚好', finalPrice: 900 }, acceptedBrief), n: 2 }
+  const change = { ...refused(3, 100), brief: brief([...acceptedBrief.items, item('r2', '必须', 10, { title: '追加要求' })]) }
+  const draft = { ...v({ hourEdits: { r1: 40 } }, { ...change.brief, clientType: '学生单' }), n: 4 }
+  const won = { title: '谈妥的一单', versions: [draft, refused(1, 100), change, accepted] }
+  const wonCalib = calibrateByType([won, two, three])
+  assert.equal(wonCalib.商单.settings.rates['新做'], 90)
+  assert.deepEqual(wonCalib.商单.budgets.商单, { median: 300, count: 2 })
+  assert.match(wonCalib.商单.notes.join(), /有结果的 3 单，成交 1 单/)
+  assert.deepEqual(experienceLines([won], '学生单'), [])
+  assert.match(experienceLines([won], '商单').join(), /签下的范围.*10 小时 → 10 小时（实际）/)
+  assert.doesNotMatch(experienceLines([won], '商单').join(), /追加要求/)
+  pass('成交后按整单的成交价、工时和客户类型校准，旧报价和后续变更不覆盖整单结果')
+
+  const repeated = { title: '同一单的三次交付', versions: [20, 90, 100].map((hours, i) => ({ ...v({ status: '已成交', actual: { 新做: hours, 接手改: 0 } },
+    brief(Array.from({ length: i + 1 }, (_, j) => item(`r${j + 1}`, '必须', 10)))), n: i + 1 })) }
+  assert.equal(calibrate([repeated], atStart).settings.hourFactor['新做'], 1)
+  assert.equal(calibrate([repeated, { ...repeated, title: '二' }, { ...repeated, title: '三' }], atStart).settings.hourFactor['新做'], 2)
+  pass('已成交变更单的差额工时不会和整单工时混算')
+
+  const felt = (feeling: QuoteState['feeling'], finalPrice: number) => proj({ status: '已成交', actual: { 新做: 10, 接手改: 0 }, feeling, finalPrice })
+  assert.equal(calibrate([felt('亏', 1000), felt('值', 400), felt('刚好', 800)], atStart).settings.rates['新做'], 70)
+  assert.equal(calibrate([proj({ status: '已成交', actual: { 新做: 10, 接手改: 0 }, feeling: '刚好', finalPrice: 100,
+    expenses: [{ name: '支出', amount: 150 }] })], atStart).settings.rates['新做'], 67)
+  pass('互相矛盾的感受取中间，净收入为负的反馈不会拉低正常时间值')
+
+  const quiet = Array.from({ length: 50 }, (_, i) => ({ title: `已报价 ${i}`, updatedAt: i + 1, versions: [{ ...v({ status: '已报价' }), at: i + 1 }] }))
+  const earlier = { title: '回填的老项目', versions: [v({ status: '已成交', actual: { 新做: 10, 接手改: 0 }, finalPrice: 1000, feeling: '亏' })] }
+  assert.equal(calibrate([...quiet, earlier], atStart).settings.rates['新做'], 67)
+  assert.equal(calibrate([...quiet, { ...earlier, updatedAt: 100 }], atStart).settings.rates['新做'], 100)
+  const drafts = quiet.map(p => ({ ...p, versions: p.versions.map(entry => ({ ...entry, quote: EMPTY_QUOTE })) }))
+  assert.equal(calibrate([...drafts, earlier], atStart).settings.rates['新做'], 100)
+  pass('补填的旧单按更新时间进入学习，未处理的草稿不会挤掉有效反馈')
+}
+
 const fact = (hours: number, edit: number, title = '微信分账') => ({ title: 'p', versions: [{ n: 1, at: 0, brief: { ...brief([item('r1', '必须', hours, { title, basis: hours ? '验证' as const : '直接做' as const }), item('r2', '必须', 10, { basis: '确认' })]), category: '电商支付' as const }, quote: { ...EMPTY_QUOTE, hourEdits: { r1: edit } } }] })
 const learned = calibrate([fact(4, 8), fact(4, 8), fact(4, 8)]).settings
 assert.equal(learned.basisFactor['验证'], 2)
@@ -451,6 +500,10 @@ const lostProject = { title: 'p', versions: [{ n: 1, at: 0, brief: brief([item('
 const acc = calibrate([doneProject, lostProject]).notes.join()
 assert.match(acc, /最近 1 单，AI 估的小时和实际平均差 50%/)
 assert.match(acc, /有结果的 2 单，成交 1 单（50%）/)
+const incomplete = { title: '只填写一种工时', versions: [v({ status: '已成交', actual: { 新做: 20, 接手改: 0 } },
+  brief([item('r1', '必须', 10), item('r2', '必须', 10, { kind: '接手改' })]))] }
+assert.doesNotMatch(calibrate([incomplete]).notes.join(), /实际平均差/)
+assert.match(experienceLines([incomplete], '商单').join(), /条目r2.+（调整）/)
 assert.doesNotMatch(calibrate([fact(4, 8)]).notes.join(), /历史记录/)
 assert.match(calibrate(Array.from({ length: 20 }, () => fact(4, 8))).notes.join(), /历史记录 40 条，每次只能带 30 条/)
 pass('准确度：小时偏差和成交率')
@@ -613,7 +666,8 @@ pass('准确度：小时偏差和成交率')
   assert.equal(normalizeMaintenance(old).reply, '未报价')
   assert.equal(normalizeMaintenance({ ...old, months: [{ month: '2026-10' }] }).reply, '未报价')
   for (const state of ['在做', '已停']) assert.equal(normalizeMaintenance({ ...old, state }).reply, '同意')
-  assert.equal(normalizeMaintenance({ ...old, months: [{ month: '2026-10', hours: 4 }] }).reply, '同意')
+  const reviewed = normalizeMaintenance({ ...old, months: [{ month: '2026-10', hours: 4 }] })
+  assert.deepEqual([reviewed.reply, reviewed.state], ['同意', '在做'])
   const rejected = normalizeMaintenance({ ...old, reply: '嫌贵', replyNote: ' 月预算两千 ', clientBudget: 2000 })
   assert.equal(rejected.replyNote, '月预算两千'); assert.equal(rejected.clientBudget, 2000)
   assert.deepEqual(normalizeMaintenance(JSON.parse(JSON.stringify(rejected))), rejected)
@@ -647,6 +701,23 @@ pass('准确度：小时偏差和成交率')
   assert(!sug(a, b, c).notes.join('').includes('月预算两千'))
   assert.equal(calibrateByType([a, b, c]).商单.settings.rates.新做, 31)
   pass('月费校准参考实际交付、保护亏损底线，绝不把月预算当一次性项目总价')
+
+  const monthly = (id: string) => mp(id, [v({})], { ...EMPTY_MAINTENANCE, fee: 1000, monthHours: 10, reply: '同意',
+    months: [{ month: '2026-10', hours: 20, delivered: '已交付', feeling: '待定' }] })
+  const first = monthly('月一'), second = monthly('月二'), third = monthly('月三')
+  assert.equal(sug(first, second).hours, 40)
+  assert.equal(sug(first, second, third).hours, 80)
+  assert.match(sug(first, second, third).source, /3 个同类项目/)
+  assert.equal(longTermFee([cur, first, second, third], cur.id, { ...cur.maintenance, monthHours: 17.5 }, 40).hours, 17.5)
+  const duplicate = { ...third, maintenance: { ...third.maintenance, months: [...third.maintenance.months, { ...third.maintenance.months[0], hours: 30, feeling: '亏' as const }] } }
+  assert.equal(sug(first, second, duplicate).hours, 40)
+  assert.equal(sug(first, second, duplicate).rate, 31)
+  const different = { ...third, versions: [v({}, { ...one, clientType: '学生单' })] }
+  assert.equal(sug(first, second, different).hours, 40)
+  const alreadyAdjusted = [first, second, third].map(p => ({ ...p, maintenance: { ...p.maintenance, monthHours: 20, estimatedMonthHours: 10 } }))
+  assert.equal(sug(...alreadyAdjusted).hours, 80, 'using an adjusted estimate in a real quote does not erase the original AI bias')
+  assert.equal(sug(first, second, { ...third, maintenance: { ...third.maintenance, estimatedMonthHours: 0 } }).hours, 40)
+  pass('三个同类月费项目才按实际比值校正 AI 工时，手填优先，重复月份和其他客户类型不参与')
 }
 
 // ── 按模块填实际小时 ──
