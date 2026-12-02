@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createAgentUiFixture } from './agent-ui-fixture'
+import { createAgentUiFixture, fixtureBrowserEnv } from './agent-ui-fixture'
 
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
@@ -15,12 +15,10 @@ const fixture = await createAgentUiFixture()
 const profile = mkdtempSync(join(tmpdir(), 'watch-login-browser-'))
 try {
   assert(fixture.watchFixture?.password)
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
+  const env = { ...fixtureBrowserEnv(fixture.browserOrigin), WATCH_LOGIN_FIXTURE_PASSWORD: fixture.watchFixture.password }
   const electron = createRequire(import.meta.url)('electron') as string
   const runner = fileURLToPath(new URL('./watch-login-browser.cjs', import.meta.url))
-  const child = spawn(electron, [runner, fixture.browserOrigin, profile], { env, stdio: ['pipe', 'pipe', 'pipe'] })
-  child.stdin.end(JSON.stringify({ password: fixture.watchFixture.password }))
+  const child = spawn(electron, [runner, profile], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let completedOutput = ''
   child.stdout.on('data', data => { completedOutput += data.toString(); process.stdout.write(data) })
   child.stderr.on('data', data => process.stderr.write(data))
