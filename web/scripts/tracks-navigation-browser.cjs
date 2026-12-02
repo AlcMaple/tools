@@ -136,23 +136,67 @@ async function main() {
   assert.equal(await query(), '')
   assert.equal(await cards(), 3, 'clear search must restore the full list')
   console.log('PASS tracks navigation: clear search restores all three records')
+
+  const typeTrigger = "Array.from(document.querySelectorAll('.trk-toolbar .dd-trigger')).find(button => button.querySelector('.dd-val')?.textContent === '类型')"
+  const typeCount = () => read(`(() => {
+    const badge = (${typeTrigger})?.querySelector('.tagx')
+    return badge && getComputedStyle(badge).visibility === 'visible' ? Number(badge.textContent) : 0
+  })()`)
+  const chooseTypes = async (...labels) => {
+    await click(typeTrigger)
+    for (const label of labels) {
+      await click(`Array.from(document.querySelectorAll('.dd-tag-filter .dd-item')).find(button => button.textContent.trim().startsWith(${JSON.stringify(label)}))`)
+    }
+    await click(typeTrigger)
+  }
+  const visitCalendar = async () => {
+    await click("document.querySelector('a[href=\"/#/\"]')")
+    await waitFor("document.querySelector('main h1')?.textContent === '番剧周历'")
+  }
+  const waitForTracks = () => waitFor("document.querySelector('main h1')?.textContent === '我的追番' && document.querySelectorAll('main article').length > 0")
+
+  await chooseTypes('周末再看', '等更新')
+  assert.equal(await typeCount(), 2)
+  assert.equal(await cards(), 2)
+  await visitCalendar()
+  await click("document.querySelector('a[href=\"/#/tracks\"]')")
+  await waitForTracks()
+  assert.equal(await typeCount(), 2, 'returning to tracks must keep both selected types')
+  assert.equal(await cards(), 2, 'returning to tracks must keep the two matching cards')
+
+  await click(typeTrigger)
+  await click("document.querySelector('.dd-tag-filter .tag-filter-clear-all')")
+  await click(typeTrigger)
+  assert.equal(await typeCount(), 0)
+  assert.equal(await cards(), 3)
+  await visitCalendar()
+  await read('history.back()')
+  await waitForTracks()
+  assert.equal(await typeCount(), 0, 'browser back must keep an explicitly cleared filter')
+  assert.equal(await cards(), 3)
+  console.log('PASS tracks navigation: both selected types survive a round trip, clear stays clear')
+
   await click("Array.from(document.querySelectorAll('button.tabf')).find(button => button.textContent.trim().startsWith('在看'))")
   await fillQuery('芙莉莲')
   await waitFor("document.querySelector('#trkSearch')?.value === '芙莉莲' && document.querySelectorAll('main article').length === 1")
+  await chooseTypes('周末再看')
   const otherTab = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true, nodeIntegration: false } })
   await otherTab.loadURL(origin + '/__agent-test/login/bob')
   await waitFor("document.querySelector('main')?.textContent.includes('另一位用户的条目') && document.querySelectorAll('main article').length === 1")
   assert((await selected()).startsWith('全部'), 'account switch must select the new owner context')
   assert.equal(await query(), '', 'account switch must clear the previous query')
+  assert.equal(await typeCount(), 0, 'account switch must clear the previous types')
   await otherTab.loadURL(origin + '/__agent-test/login/alice')
   await waitFor("document.querySelectorAll('main article').length === 3")
   assert((await selected()).startsWith('全部'))
   assert.equal(await query(), '', 'switching back must not revive the previous owner context')
+  assert.equal(await typeCount(), 0, 'switching back must not revive the previous types')
   otherTab.destroy()
   console.log('PASS tracks navigation: cross-tab owner changes start with empty context in the original page')
   await click("Array.from(document.querySelectorAll('button.tabf')).find(button => button.textContent.trim().startsWith('在看'))")
   await fillQuery('芙莉莲')
   await waitFor("document.querySelector('#trkSearch')?.value === '芙莉莲' && document.querySelectorAll('main article').length === 1")
+  await chooseTypes('周末再看')
   await click("Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '退出登录')")
   await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent.trim() === '登录 / 注册')")
   await click("document.querySelector('a[href=\"/#/tracks\"]')")
@@ -161,6 +205,7 @@ async function main() {
   assert((await selected()).startsWith('全部'), 'logout must clear the previous account filter')
   assert.equal(await cards(), 0)
   assert.equal(await query(), '', 'logout must clear the previous account search query')
+  assert.equal(await typeCount(), 0, 'logout must clear the previous account types')
   console.log('PASS tracks navigation: logout resets the previous account filter and query')
   await window.loadURL(origin + '/u/ui_alice')
   await waitFor(`!!${cdnCardImg}`)
@@ -169,7 +214,7 @@ async function main() {
   assert.equal(publicImage.policy, 'no-referrer')
   console.log('PASS tracks cover: CDN WebP decodes in the public notebook after logout')
   console.log('TRACKS_COVER_REFERER_COMPLETE')
-  console.log('TRACKS_NAVIGATION_CASES=5')
+  console.log('TRACKS_NAVIGATION_CASES=6')
   window.destroy()
 }
 

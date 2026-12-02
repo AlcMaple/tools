@@ -107,6 +107,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const { user, ready, error: authError } = useAuth()
   const [filter, setFilter] = useState<TrackFilter>(navigation.filter)
   const [query, setQuery] = useState(navigation.query)
+  const [tags, setTags] = useState(navigation.tags)
   const onFilterChange = (next: TrackFilter): void => {
     rememberTracksNavigation(navigation, { filter: next })
     setFilter(next)
@@ -114,6 +115,10 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const onQueryChange = (next: string): void => {
     rememberTracksNavigation(navigation, { query: next })
     setQuery(next)
+  }
+  const onTagsChange = (next: ReadonlySet<string>): void => {
+    rememberTracksNavigation(navigation, { tags: next })
+    setTags(next)
   }
   const [tracks, setTracks] = useState<Track[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -125,7 +130,6 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     setSortState(next)
     try { localStorage.setItem(SORT_KEY, next) } catch { /* 无痕窗口等存不下就只在本次生效 */ }
   }
-  const [tags, setTags] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<number | null>(null)
   const [confirming, setConfirming] = useState<number | null>(null)
   const [markingGood, setMarkingGood] = useState<number | null>(null)
@@ -518,7 +522,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
             </button>
           )}
         </div>
-        <TagFilter all={allTags} selected={tags} onChange={setTags} />
+        <TagFilter all={allTags} selected={tags} onChange={onTagsChange} />
         {view !== 'timeline' && <SortPicker value={sort} onChange={setSort} />}
         <ViewModeToggle value={view} onChange={setView} />
     </div>
@@ -767,7 +771,7 @@ function TagFilter({
   onChange,
 }: {
   all: [string, number][]
-  selected: Set<string>
+  selected: ReadonlySet<string>
   onChange: (s: Set<string>) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
