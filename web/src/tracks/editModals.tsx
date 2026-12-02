@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
-import { coverImageProps, type Track, type TrackPatch } from '../api'
+import type { Track, TrackPatch } from '../api'
 import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
 import { toast } from '../Toast'
 import { TagInput } from './TagInput'
 import { SEASON_MONTHS, addedAtOf, seasonOf, seasonStamp } from './TrackTimeline'
-import { SEG_CLS, SEG_ORDER, SHORT_DAY, STATUS_META, USER_TAG_MAX, allTagsOf, tagLimitToast } from './common'
+import { SEG_CLS, SEG_ORDER, SHORT_DAY, STATUS_META, USER_TAG_MAX, allTagsOf, tagLimitToast, trackCoverImageProps } from './common'
 
 // ── 编辑弹窗 ───────────────────────────────────────────────────────────────────
 // 没有保存按钮 —— 改完即生效。
 export function EditModal({
   t,
+  ownerId,
   tagChoices = [],
   onPatch,
   onUploadCover,
@@ -19,6 +20,7 @@ export function EditModal({
   onClose,
 }: {
   t: Track
+  ownerId: number | undefined
   tagChoices?: readonly string[]
   onPatch: (bgmId: number, p: TrackPatch) => void
   onUploadCover: (bgmId: number, file: File) => Promise<void>
@@ -32,7 +34,7 @@ export function EditModal({
   const [coverUploading, setCoverUploading] = useState(false)
   const coverFileRef = useRef<HTMLInputElement>(null)
   const title = t.titleCn || t.title
-  const cover = coverImageProps(t.cover, t.bgmId)
+  const cover = trackCoverImageProps(t, ownerId)
   const sub = t.titleCn && t.title !== t.titleCn ? t.title : ''
   // 副标题行只在真有内容时才占位 —— 没有副标题也没有放送日 / 评分,就当这行容器不存在。
   const subLine = [sub, t.airWeekday ? `周${SHORT_DAY[t.airWeekday]}更新` : '', t.score > 0 ? `★ ${t.score.toFixed(1)}` : '']

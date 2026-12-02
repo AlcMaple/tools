@@ -35,6 +35,7 @@ export interface CalendarResult {
 // 公开页是 /api/community/<username>/<id>/cover-file），不是绝对 URL —— `new URL()`
 // 会直接抛，得在那之前放行。
 export function coverUrl(raw: string, bgmId?: number): string {
+  if (/^\/api\/tracks\/-?\d+\/cover-file\?v=\d+-[a-zA-Z0-9.%_~-]+$/.test(raw)) return raw
   if (
     (raw.startsWith('/api/tracks/') || raw.startsWith('/api/community/'))
     && raw.endsWith('/cover-file')
@@ -238,6 +239,7 @@ export interface Track {
   title: string
   titleCn: string
   cover: string
+  coverRevision?: string
   airWeekday: number
   airDate: string
   score: number

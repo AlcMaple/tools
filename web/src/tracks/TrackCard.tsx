@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SOURCES, coverImageProps, type SourceBinding, type SourceId, type Track, type TrackPatch, type TrackStatus, type WatchMode } from '../api'
+import { SOURCES, type SourceBinding, type SourceId, type Track, type TrackPatch, type TrackStatus, type WatchMode } from '../api'
 import { Popover } from '../Popover'
 import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadDialog } from '../CatalogDialog'
@@ -8,7 +8,7 @@ import { toast } from '../Toast'
 import { episodeLabel, specialAt, type EpisodeLayout } from '../../shared/episode-layout'
 import { SeasonStamp } from './SeasonStamp'
 import { TagInput } from './TagInput'
-import { SEG_CLS, SEG_ORDER, STAMP_CLS, STATUS_META, USER_TAG_MAX, allTagsOf, tagLimitToast, sourceEp, watchEp } from './common'
+import { SEG_CLS, SEG_ORDER, STAMP_CLS, STATUS_META, USER_TAG_MAX, allTagsOf, tagLimitToast, sourceEp, trackCoverImageProps, watchEp } from './common'
 import {
   clampEpisode,
   episodeFromDrag,
@@ -21,6 +21,7 @@ import {
 // ── 卡片（手帐内页行卡） ───────────────────────────────────────────────────────
 export function TrackCard({
   t,
+  ownerId,
   tagChoices = [],
   isToday,
   bound,
@@ -37,6 +38,7 @@ export function TrackCard({
   posterBusy,
 }: {
   t: Track
+  ownerId: number | undefined
   tagChoices?: readonly string[]
   isToday: boolean
   bound: Partial<Record<SourceId, SourceBinding>>
@@ -86,7 +88,7 @@ export function TrackCard({
   const step = (delta: number): void => commitEpisode(t.episode + delta)
 
   const considering = t.status === 'considering'
-  const cover = coverImageProps(t.cover, t.bgmId)
+  const cover = trackCoverImageProps(t, ownerId)
   // 真实 BGM 条目的看完 / 在看才有「写点评」入口；手动条目先回填，避免点到需要正数 bgmId 的接口。
   const canReview = t.bgmId > 0 && (t.status === 'done' || t.status === 'watching')
   // 0–5：翻旧的档位。次数再多也只到 5，痕迹不会无限堆下去。

@@ -360,9 +360,18 @@ db.exec(`
 ensureColumn('users', 'tracks_rev', 'tracks_rev INTEGER NOT NULL DEFAULT 0')
 ensureColumn('users', 'tracks_view_rev', 'tracks_view_rev INTEGER NOT NULL DEFAULT 0')
 
-// 本地上传封面的 MIME —— cover 列存 `local:<bgmId>` 哨兵值时，实际图片文件落在
-// data-dir.ts 的 coversDir 下，这一列记它的 Content-Type（服务端流式转发要用）。
+// 本地上传封面由 /api/tracks/<bgmId>/cover-file 哨兵路径、MIME 和 coversDir 中的文件共同表示
 ensureColumn('tracks', 'cover_mime', "cover_mime TEXT NOT NULL DEFAULT ''")
+ensureColumn('tracks', 'cover_revision', "cover_revision TEXT NOT NULL DEFAULT ''")
+// 备份恢复、同步和上传都会写封面字段；版本跟随事务变化，普通进度更新不必重新下载图片
+db.exec(`
+  CREATE TRIGGER IF NOT EXISTS tracks_local_cover_revision_update
+  AFTER UPDATE OF cover, cover_mime ON tracks
+  WHEN NEW.cover_mime != '' AND NEW.cover = '/api/tracks/' || NEW.bgm_id || '/cover-file'
+  BEGIN
+    UPDATE tracks SET cover_revision = lower(hex(randomblob(16))) WHERE id = NEW.id;
+  END;
+`)
 
 // `v0.16.0` 把观望折成 status='plan'，真状态 / 次数放在 extra；正式列上线时旧行只拿到
 // DEFAULT 0，不能靠每次启动反复猜（用户后来真改成 0 会被旧 extra 覆盖）。用一次性 marker
