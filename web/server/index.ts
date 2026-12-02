@@ -1,6 +1,7 @@
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { isCatalogPositionIds } from '../shared/catalog-position'
 import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { isAdminUid } from './admin'
 import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
@@ -10,6 +11,7 @@ import { getCalendar } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isAdultEntry, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
+import { configuredExternalWatchIds, ExternalWatchError, readExternalWatch, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
 import { searchAnime, indexStatus } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
@@ -21,7 +23,7 @@ import { DownloadEditError, readManual, saveManual } from './catalog-downloads/l
 import announcements from './announcement'
 import feedback from './feedback'
 import oauth from './oauth'
-import tracks from './tracks'
+import tracks, { currentWatchEpisode } from './tracks'
 import girigiri from './girigiri'
 import player from './player'
 import xifan from './xifan'
@@ -218,7 +220,28 @@ app.get('/api/catalog/:id/details', async (c) => {
   return c.json(result.detail)
 })
 
-async function downloadTarget(c: Context, edit = false) {
+app.get('/api/catalog/external-watch', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  if (!(await getSession(c))) return c.json({ error: '未登录' }, 401)
+  return c.json({ ids: configuredExternalWatchIds() })
+})
+
+app.get('/api/catalog/:id/external-watch/:episode', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  c.header('Referrer-Policy', 'no-referrer')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const id = Number(c.req.param('id'))
+  if (!Number.isSafeInteger(id) || id < 1) return c.json({ error: '作品编号不正确' }, 400)
+  const rawEpisode = c.req.param('episode')
+  const episode = rawEpisode === 'current' ? currentWatchEpisode(session.uid, id) : Number(rawEpisode)
+  if (!Number.isSafeInteger(episode) || episode < 1) return c.json({ error: '集数不正确' }, 400)
+  const url = resolveExternalWatch(id, episode)
+  if (!url) return c.html(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>暂时无法观看</title><h1>第 ${episode} 集暂无观看链接</h1><p>可以稍后再来，或在追番里调整集数</p><a href="/#/tracks">返回我的追番</a></html>`, 404)
+  return c.redirect(url, 302)
+})
+
+async function catalogSubjectTarget(c: Context, edit = false) {
   c.header('Cache-Control', 'no-store')
   const session = await getSession(c)
   const canEdit = !!session && isAdminUid(session.uid)
@@ -234,7 +257,7 @@ async function downloadTarget(c: Context, edit = false) {
 }
 
 app.get('/api/catalog/:id/downloads', async (c) => {
-  const target = await downloadTarget(c)
+  const target = await catalogSubjectTarget(c)
   if (target instanceof Response) return target
   const source = c.req.query('source') ?? 'manual'
   if (source === 'manual') return c.json({ ...readManual(target.id), ...target.panel })
@@ -260,8 +283,25 @@ const catalogEditFailed = (c: Context, error: unknown): Response => {
   throw error
 }
 
+app.get('/api/catalog/:id/external-watch', async (c) => {
+  const target = await catalogSubjectTarget(c, true)
+  if (target instanceof Response) return target
+  return c.json(readExternalWatch(target.id, target.subject.item.eps))
+})
+
+app.put('/api/catalog/:id/external-watch', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ error: '链接内容太多' }, 413) }), async (c) => {
+  const target = await catalogSubjectTarget(c, true)
+  if (target instanceof Response) return target
+  const body: unknown = await c.req.json().catch(() => null)
+  try { return c.json(saveExternalWatch(target.id, body)) }
+  catch (error) {
+    if (error instanceof ExternalWatchError) return c.json({ error: error.message }, error.status)
+    throw error
+  }
+})
+
 app.put('/api/catalog/:id/downloads', async (c) => {
-  const target = await downloadTarget(c, true)
+  const target = await catalogSubjectTarget(c, true)
   if (target instanceof Response) return target
   const body: unknown = await c.req.json().catch(() => null)
   try { return c.json({ ...saveManual(target.id, target.panel.episodes, body), ...target.panel }) }

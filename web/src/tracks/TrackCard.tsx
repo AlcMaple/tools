@@ -4,7 +4,9 @@ import { SOURCES, coverImageProps, type SourceBinding, type SourceId, type Track
 import { Popover } from '../Popover'
 import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadDialog } from '../CatalogDialog'
+import { CatalogExternalWatch } from '../CatalogExternalWatch'
 import { toast } from '../Toast'
+import { externalWatchHref, useExternalWatch } from '../externalWatch'
 import { episodeLabel, specialAt, type EpisodeLayout } from '../../shared/episode-layout'
 import { SeasonStamp } from './SeasonStamp'
 import { TagInput } from './TagInput'
@@ -32,6 +34,7 @@ export function TrackCard({
   onAskRemove,
   onMarkGood,
   onBackfill,
+  canEditExternalWatch,
   onWriteReview,
   onMakePoster,
   posterBusy,
@@ -48,6 +51,7 @@ export function TrackCard({
   onAskRemove: () => void
   onMarkGood: () => void
   onBackfill: () => void
+  canEditExternalWatch: boolean
   onWriteReview: () => void
   onMakePoster?: () => void
   posterBusy?: boolean
@@ -217,6 +221,7 @@ export function TrackCard({
           ) : (
             <>
               <ContinueWatchAction
+                bgmId={t.bgmId}
                 label={considering ? '试看' : '继续看'}
                 ep={ep}
                 bound={bound}
@@ -273,6 +278,7 @@ export function TrackCard({
               t={t}
               nudge={considering && t.observeCount >= NUDGE_AT}
               canReview={canReview}
+              canEditExternalWatch={canEditExternalWatch}
               onStatus={onStatus}
               onMarkGood={onMarkGood}
               onWriteReview={onWriteReview}
@@ -299,6 +305,7 @@ function TrackMenu({
   t,
   nudge,
   canReview,
+  canEditExternalWatch,
   onStatus,
   onMarkGood,
   onWriteReview,
@@ -309,6 +316,7 @@ function TrackMenu({
   t: Track
   nudge: boolean
   canReview: boolean
+  canEditExternalWatch: boolean
   onStatus: (s: TrackStatus) => void
   onMarkGood: () => void
   onWriteReview: () => void
@@ -316,12 +324,15 @@ function TrackMenu({
   posterBusy?: boolean
   onAskRemove: () => void
 }): JSX.Element {
-  const [panel, setPanel] = useState<'menu' | 'download' | null>(null)
+  const [panel, setPanel] = useState<'menu' | 'download' | 'external-watch' | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const open = panel === 'menu'
-  const run = (fn: () => void) => (): void => {
+  const closePanel = (): void => {
     trigger.current?.focus({ preventScroll: true })
     setPanel(null)
+  }
+  const run = (fn: () => void) => (): void => {
+    closePanel()
     fn()
   }
   return (
@@ -343,8 +354,7 @@ function TrackMenu({
         <div ref={focusMenu} className="trk-menu-items" role="menu" aria-label="更多操作" onKeyDown={e => {
           if (e.key === 'Escape' || e.key === 'Tab') {
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation() }
-            setPanel(null)
-            trigger.current?.focus({ preventScroll: true })
+            closePanel()
             return
           }
           if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
@@ -370,7 +380,8 @@ function TrackMenu({
             </button>
           ))}
           <div className="trk-menu-sep" />
-          {t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item trk-menu-download" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
+          {t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
+          {canEditExternalWatch && t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('external-watch')}>设置外链</button>}
           <button type="button" role="menuitem" className="trk-menu-item trk-menu-shortcut" onClick={run(onMarkGood)}>
             {t.goodEpisodes.length > 0 ? `鉴赏神回（${t.goodEpisodes.length}）` : '鉴赏神回'}
           </button>
@@ -390,9 +401,11 @@ function TrackMenu({
           </button>
         </div>
       </Popover>
-      {/* 菜单项随浮层卸载，关闭下载弹窗要把焦点交回仍在卡片上的「更多」 */}
+      {/* 菜单项随浮层卸载，关闭弹窗时把焦点交回卡片上的「更多」 */}
       {panel === 'download' && t.bgmId > 0 && trigger.current &&
         <CatalogDownloadDialog id={t.bgmId} title={t.titleCn || t.title} trigger={trigger.current} onClose={() => setPanel(null)} />}
+      {panel === 'external-watch' && canEditExternalWatch && t.bgmId > 0 &&
+        <CatalogExternalWatch bgmId={t.bgmId} title={t.titleCn || t.title} onClose={closePanel} />}
     </div>
   )
 }
@@ -854,7 +867,8 @@ export function WatchSourceDialog({ ep, layout, bound, title, onClose, onPick }:
   )
 }
 
-export function ContinueWatchAction({ label, ep, layout, bound, locating, onOpen, onPick, className = 'btn btn-sm btn-primary' }: {
+export function ContinueWatchAction({ bgmId, label, ep, layout, bound, locating, onOpen, onPick, className = 'btn btn-sm btn-primary' }: {
+  bgmId?: number
   className?: string
   label: string
   ep: number
@@ -865,10 +879,18 @@ export function ContinueWatchAction({ label, ep, layout, bound, locating, onOpen
   onPick: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
+  const external = useExternalWatch()
+  if (bgmId && bgmId > 0 && external.phase === 'ready' && external.ids.has(bgmId)) {
+    return <a className={className} href={externalWatchHref(bgmId, ep)} target="_blank" rel="noreferrer" title={`观看第 ${ep} 集`}>
+      <Ic name="play" cls="ic ic-sm" /><span>{label}</span>
+    </a>
+  }
+  const waiting = !!bgmId && external.phase === 'loading'
+  const failed = !!bgmId && external.phase === 'error'
   return <>
-    <button type="button" className={className} disabled={locating} onClick={onOpen ?? (() => setOpen(true))} title={`挑个源看${specialAt(layout, ep) ? episodeLabel(layout, ep) : `第 ${ep} 话`}`}>
-      {locating ? <Spinner size={12} /> : <Ic name="play" cls="ic ic-sm" />}
-      <span>{locating ? '找片源中…' : label}</span>
+    <button type="button" className={className} disabled={locating || waiting} onClick={failed ? () => { toast(external.error, { err: true }); external.retry() } : onOpen ?? (() => setOpen(true))} title={failed ? '读取观看链接失败，点击重新读取' : `挑个源看${specialAt(layout, ep) ? episodeLabel(layout, ep) : `第 ${ep} 话`}`}>
+      {locating || waiting ? <Spinner size={12} /> : <Ic name="play" cls="ic ic-sm" />}
+      <span>{locating ? '找片源中…' : waiting ? '读取中…' : failed ? '重新读取' : label}</span>
     </button>
     {open && <WatchSourceDialog ep={ep} layout={layout} bound={bound} onClose={() => setOpen(false)} onPick={onPick} />}
   </>

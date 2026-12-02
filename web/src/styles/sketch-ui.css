@@ -2239,9 +2239,9 @@ input[type='checkbox'] { accent-color: var(--teal-mid); width: 16px; height: 16p
 .trk-menu-item:disabled { opacity: .5; cursor: default; }
 .trk-menu-item.on { font-weight: 600; background: var(--teal-wash); border-color: var(--teal-line); color: var(--teal); }
 .trk-menu-item.danger { color: var(--sakura); }
-@media (hover: hover) { .trk-menu-item:not(:disabled, .trk-menu-download):hover { background: var(--silver-wash); } }
+@media (hover: hover) { .trk-menu-item:not(:disabled, [aria-haspopup="dialog"]):hover { background: var(--silver-wash); } }
 @media (max-width: 640px) {
-  /* 状态和神回等已有卡面快捷入口，菜单只补下载与移出，不重复列一遍 */
+  /* 窄卡可直接操作状态和神回，菜单无需重复展示 */
   .trk-menu-shortcut, .trk-menu-sep, .trk-menu-btn .nudge { display: none; }
 }
 @media (pointer: coarse) {
@@ -3734,13 +3734,24 @@ body[data-auth='out'] .track-btn { display: none; }
 .catalog-page.no-art .sketch-hero-body { padding-right: 0; }
 
 /* ---------- 全部番剧：管理员编辑卡片 ---------- */
-.catalog-edit-btn {
+.catalog-edit-btn, .external-watch-cover-btn {
   position: absolute; top: 8px; left: 8px; z-index: 2;
   width: 32px; height: 32px; display: grid; place-items: center;
   border: 2px solid var(--on-cover-line, #fff); border-radius: 50%;
   background: rgba(255, 253, 247, .92); color: var(--ink); cursor: pointer;
 }
 .catalog-edit-btn:hover { background: #fff; }
+.external-watch-cover-btn { width: 36px; height: 36px; }
+.external-watch-cover-btn:active { background: var(--teal-wash); }
+.external-watch-cover-btn:focus-visible, .external-watch-trigger:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.track-edit-resources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+@media (min-width: 641px) and (max-width: 900px) {
+  .trk-list-row:has(.external-watch-trigger) { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .external-watch-cover-btn { width: 44px; height: 44px; }
+  .btn.external-watch-trigger { min-height: 44px; }
+}
 .catalog-edit { width: min(520px, calc(100vw - 32px)); }
 .catalog-edit-body { display: flex; gap: 16px; align-items: flex-start; }
 .catalog-edit-cover { position: relative; display: flex; flex-direction: column; gap: 6px; width: 104px; flex: none; }
@@ -3751,6 +3762,33 @@ body[data-auth='out'] .track-btn { display: none; }
 .field-reset { border: 0; background: none; padding: 0; color: var(--teal); font-size: 12px; cursor: pointer; }
 .catalog-edit-err { min-height: 1.5em; margin: 8px 0 4px; }
 .catalog-edit-err.is-empty { visibility: hidden; }
+.external-watch-open { margin-top: 12px; }
+.external-watch-edit { display: flex; flex-direction: column; overflow: hidden; width: min(800px, calc(100vw - 32px)); }
+.external-watch-edit > :not(.external-watch-list) { flex-shrink: 0; }
+.external-watch-loading { display: grid; place-items: center; min-height: 120px; }
+.external-watch-toolbar, .external-watch-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.external-watch-toolbar { justify-content: space-between; }
+.external-watch-total, .external-watch-pagination label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.external-watch-total input, .external-watch-pagination input { width: 82px; }
+.external-watch-total input, .external-watch-pagination input, .external-watch-input input { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; }
+.external-watch-input input { width: 100%; }
+.external-watch-total input:focus-visible, .external-watch-pagination input:focus-visible, .external-watch-input input:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.external-watch-hint { margin: 10px 0; color: var(--ink-sub); font-size: 12px; }
+.external-watch-list { flex: 1 1 auto; min-height: 100px; max-height: min(46svh, 440px); overflow-y: auto; padding: 2px 6px 2px 2px; }
+.external-watch-list::-webkit-scrollbar-track { margin-block: 8px; }
+.external-watch-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 58px; align-items: center; gap: 8px; padding: 4px 0; }
+.external-watch-episode { display: flex; flex-direction: column; font-size: 13px; white-space: nowrap; }
+.external-watch-input { position: relative; min-width: 0; }
+.external-watch-kind { color: var(--ink-sub); font-size: 10px; }
+.external-watch-row .btn { justify-content: center; white-space: nowrap; }
+.external-watch-pagination { margin-top: 10px; font-size: 12px; }
+.external-watch-error { min-height: 1.5em; margin: 8px 0 4px; }
+.external-watch-error.is-empty { visibility: hidden; }
+@media (max-width: 520px) {
+  .external-watch-row { grid-template-columns: 50px minmax(0, 1fr) 48px; gap: 6px; }
+  .external-watch-row .btn { padding-inline: 4px; }
+  .external-watch-pagination { gap: 6px; }
+}
 @media (max-width: 480px) {
   .catalog-edit-body { flex-direction: column; align-items: stretch; }
   .catalog-edit-cover { flex-direction: row; flex-wrap: wrap; width: auto; align-items: flex-end; }

@@ -795,6 +795,7 @@ auth.get('/me', async (c) => {
   return c.json({
     id: s.uid,
     username: row.username,
+    admin: isAdminUid(s.uid),
     createdAt: row.created_at,
     // 只回显已核验的邮箱地址本身（设置页展示用）；密保仍只报「设没设」，
     // **绝不回显问题和答案** —— 问题本身也是秘密，泄露了等于告诉别人该去查什么。

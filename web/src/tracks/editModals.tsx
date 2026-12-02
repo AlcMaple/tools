@@ -3,6 +3,7 @@ import type { ChangeEvent } from 'react'
 import { coverImageProps, type Track, type TrackPatch } from '../api'
 import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
+import { ExternalWatchEditButton } from '../CatalogExternalWatch'
 import { toast } from '../Toast'
 import { TagInput } from './TagInput'
 import { SEASON_MONTHS, addedAtOf, seasonOf, seasonStamp } from './TrackTimeline'
@@ -16,6 +17,7 @@ export function EditModal({
   onPatch,
   onUploadCover,
   onBackfill,
+  canEditExternalWatch,
   onClose,
 }: {
   t: Track
@@ -23,6 +25,7 @@ export function EditModal({
   onPatch: (bgmId: number, p: TrackPatch) => void
   onUploadCover: (bgmId: number, file: File) => Promise<void>
   onBackfill: () => void
+  canEditExternalWatch: boolean
   onClose: () => void
 }): JSX.Element {
   const [totalDraft, setTotalDraft] = useState<string | null>(null)
@@ -172,7 +175,10 @@ export function EditModal({
             </div>
             {t.bgmId < 0
               ? <button className="btn btn-sm btn-ghost edit-backfill" type="button" onClick={onBackfill}><Ic name="refresh" cls="ic ic-sm" />回填 BGM</button>
-              : <CatalogDownloadButton id={t.bgmId} title={title} />}
+              : <div className="track-edit-resources">
+                  <CatalogDownloadButton id={t.bgmId} title={title} />
+                  {canEditExternalWatch && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
+                </div>}
           </div>
         </div>
 

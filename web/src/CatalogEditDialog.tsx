@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import type { CatalogItem } from './api'
 import { clearCatalogCover, coverUrl, saveCatalogCoverUrl, saveCatalogText, uploadCatalogCover } from './api'
 import { Ic, Spinner } from './SketchIcon'
+import { CatalogExternalWatch } from './CatalogExternalWatch'
 
 const splitTags = (raw: string): string[] => raw.split(/[\s,，、]+/).map((t) => t.trim()).filter(Boolean)
 
@@ -39,6 +40,7 @@ export function CatalogEditDialog({ item, onSaved, onClose }: {
   const [error, setError] = useState('')
   const [coverEditing, setCoverEditing] = useState(false)
   const [coverUrlDraft, setCoverUrlDraft] = useState('')
+  const [externalEditing, setExternalEditing] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const edited = item.edited ?? { nameCn: false, tags: false, cover: false }
 
@@ -76,6 +78,7 @@ export function CatalogEditDialog({ item, onSaved, onClose }: {
   }
 
   return (
+    <>
     <div className="dlg-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
       <div role="dialog" aria-modal="true" aria-label="编辑番剧卡片" className="dlg catalog-edit">
         <span className="tape tl teal" />
@@ -151,9 +154,12 @@ export function CatalogEditDialog({ item, onSaved, onClose }: {
           </div>
         </div>
 
+        <button type="button" className="btn btn-sm btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>设置外部观看链接</button>
         <p className={`form-note err catalog-edit-err${error ? '' : ' is-empty'}`} aria-live="polite">{error || ' '}</p>
         <button type="button" className="btn btn-primary btn-block" disabled={!!busy} onClick={save}>{busy === 'text' ? '保存中…' : '保存'}</button>
       </div>
     </div>
+    {externalEditing && <CatalogExternalWatch bgmId={item.bgmId} title={item.nameCn || item.name} onClose={() => setExternalEditing(false)} />}
+    </>
   )
 }

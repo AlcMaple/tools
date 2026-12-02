@@ -321,7 +321,7 @@ export function CatalogPage(): JSX.Element {
         key={`${details.owner}:${details.id}`} id={details.id} onClose={() => setDetails(null)}
         canTrack={track.canTrack} tracked={track.tracked.has(details.id)} trackError={track.error}
         onTrack={item => track.toggle(asCalendarItem(item), 0, 'plan')}
-        onWatch={item => { setDetails(null); requestAnimeWatch(asCalendarItem(item)) }}
+        onWatch={item => { const own = track.tracksById.get(item.bgmId); setDetails(null); requestAnimeWatch(asCalendarItem(item), own ? watchEp(own) : undefined) }}
       />}
       <header className="sketch-hero">
         <div className="sketch-hero-body">

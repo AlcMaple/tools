@@ -1,6 +1,7 @@
 import type { SourceBinding, SourceId, Track, WatchMode } from '../api'
 import { Ic } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
+import { ExternalWatchEditButton } from '../CatalogExternalWatch'
 import { ContinueWatchAction } from './TrackCard'
 import { watchEp } from './common'
 import { SeasonStamp } from './SeasonStamp'
@@ -15,6 +16,7 @@ export function TrackListRow({
   onContinue,
   onMarkGood,
   onBackfill,
+  canEditExternalWatch,
 }: {
   t: Track
   bound: Partial<Record<SourceId, SourceBinding>>
@@ -22,6 +24,7 @@ export function TrackListRow({
   onContinue: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
   onMarkGood: () => void
   onBackfill: () => void
+  canEditExternalWatch: boolean
 }): JSX.Element {
   const title = t.titleCn || t.title
   const ep = watchEp(t)
@@ -52,12 +55,14 @@ export function TrackListRow({
         ) : (
           <>
             <ContinueWatchAction
+              bgmId={t.bgmId}
               label={t.status === 'considering' ? '试看一集' : '继续看'}
               ep={ep}
               bound={bound}
               locating={locating}
               onPick={onContinue}
             />
+            {canEditExternalWatch && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
             <CatalogDownloadButton id={t.bgmId} title={title} />
             <a
               className="btn btn-sm btn-ghost"

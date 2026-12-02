@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarItem, CalendarResult, SeasonSummary, CalendarWeekday, SourceBinding, SourceId, Track, WatchMode } from './api'
 import { SOURCES, coverUrl, fetchCalendar, fetchSeasons, sourceById } from './api'
+import { useAuth } from './auth'
+import { ExternalWatchEditButton } from './CatalogExternalWatch'
 import { openFindAnime, requestAnimeWatch } from './FindAnime'
 import { ContinueWatchAction } from './tracks/TrackCard'
 import { watchEp } from './tracks/common'
@@ -788,6 +790,7 @@ export function DayFilm({
   watch?: PosterWatch
   season?: string
 }): JSX.Element {
+  const { user } = useAuth()
   if (day.items.length === 0) {
     return <div className="film-empty faint">{mineOnly ? '这一天没有你追的番' : '这一天没有排片'}</div>
   }
@@ -803,6 +806,7 @@ export function DayFilm({
           onToggle={onToggle}
           watch={watch}
           season={season}
+          coverExtra={user?.admin ? <ExternalWatchEditButton bgmId={item.id} title={item.name_cn || item.name} season={season} onCover /> : undefined}
         />
       ))}
     </>
@@ -925,6 +929,7 @@ export function Poster({
       {watch && canTrack && (
         <div className="poster-watch">
           <ContinueWatchAction
+            bgmId={watchTrack.bgmId}
             className={`btn btn-sm${on ? ' btn-primary' : ''}`}
             label={on ? '继续看' : '试看'}
             ep={watchEp(watchTrack)}

@@ -7,6 +7,8 @@
     "node": ">=20"
   },
   "scripts": {
+    "test:external-watch": "npm run build && tsx scripts/test-external-watch.ts",
+    "test:external-watch:serve": "npm run build && tsx scripts/test-external-watch.ts --serve",
     "test:catalog-downloads": "npm run build && tsx scripts/test-catalog-downloads.ts",
     "test:track-specials": "npm run build && tsx scripts/test-track-specials.ts",
     "test:tracks-add": "npm run build && tsx scripts/test-tracks-add.ts",

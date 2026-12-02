@@ -658,6 +658,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                   onContinue={onContinue}
                   onMarkGood={onMarkGood}
                   onBackfill={onBackfill}
+                  canEditExternalWatch={user.admin}
                 />
               )
             }
@@ -676,6 +677,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 onAskRemove={() => setConfirming(t.bgmId)}
                 onMarkGood={onMarkGood}
                 onBackfill={onBackfill}
+                canEditExternalWatch={user.admin}
                 onWriteReview={() => setWritingReview(t.bgmId)}
                 onMakePoster={t.publishedReviews?.length ? () => void makePoster(t) : undefined}
                 posterBusy={posterBusy}
@@ -705,6 +707,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
           onPatch={patch}
           onUploadCover={uploadCover}
           onBackfill={() => openBackfill(editingTrack)}
+          canEditExternalWatch={user?.admin === true}
           onClose={() => setEditing(null)}
         />
       )}

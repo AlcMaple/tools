@@ -238,6 +238,13 @@ export function ownsAnimeTrack(uid: number, bgmId: number): boolean {
   const row = oneStmt.get(uid, bgmId) as TrackRow | undefined
   return !!row && subjectTypeOf(parseExtra(row.extra)) === 'anime'
 }
+export function currentWatchEpisode(uid: number, bgmId: number): number {
+  const row = oneStmt.get(uid, bgmId) as TrackRow | undefined
+  if (!row) return 1
+  const extra = parseExtra(row.extra)
+  if (subjectTypeOf(extra) !== 'anime') return 1
+  return Math.max(1, row.total_episodes == null ? row.episode : Math.min(row.total_episodes, row.episode))
+}
 const adoptEpisodeTotal = db.prepare('UPDATE tracks SET total_episodes = ?, extra = ? WHERE user_id = ? AND bgm_id = ?')
 
 // 老手帐只存了正篇数，没有来源标记。只接管与归档正篇数或完整数相符的老番；

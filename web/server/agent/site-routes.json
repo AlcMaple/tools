@@ -577,7 +577,22 @@
   {
     "file": "server/index.ts",
     "method": "get",
+    "path": "/api/catalog/:id/external-watch"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "get",
+    "path": "/api/catalog/:id/external-watch/:episode"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "get",
     "path": "/api/catalog/:id/related"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "get",
+    "path": "/api/catalog/external-watch"
   },
   {
     "file": "server/index.ts",
@@ -638,6 +653,11 @@
     "file": "server/index.ts",
     "method": "put",
     "path": "/api/catalog/:id/downloads"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "put",
+    "path": "/api/catalog/:id/external-watch"
   },
   {
     "file": "server/index.ts",
