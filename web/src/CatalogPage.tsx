@@ -137,18 +137,24 @@ export function CatalogPage(): JSX.Element {
   const [relatedId, setRelatedId] = useState<number | null>(null)
   const [watchChoice, setWatchChoice] = useState<Track | null>(null)
   const [range, setRange] = useState(EMPTY_WINDOW)
-  const { items } = range
   const [total, setTotal] = useState(0)
   const [ready, setReady] = useState(true)
   const [loading, setLoading] = useState<Load['kind'] | null>('first')
-  const [error, setError] = useState<string | null>(null)
+  const [loadFailure, setLoadFailure] = useState<{ key: string; message: string } | null>(null)
+  const [watchError, setWatchError] = useState<string | null>(null)
+  const querySettled = query.trim() === q
+  const currentView = querySettled && range.key === viewKey
+  const items = currentView ? range.items : EMPTY_WINDOW.items
+  const catalogError = querySettled && loadFailure?.key === viewKey ? loadFailure.message : null
+  const error = catalogError ?? watchError
+  const showLoading = !catalogError && (!currentView || (ready && items.length === 0 && loading !== null))
   const controller = useRef<AbortController | null>(null)
   const resumedView = useRef<string | null>(null)
   const beforeRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLDivElement>(null)
 
   const track = useTrackToggle()
-  const sourceWatch = useSourceWatch(setError)
+  const sourceWatch = useSourceWatch(setWatchError)
   const watchTarget = watchChoice && (track.tracksById.get(watchChoice.bgmId) ?? watchChoice)
   const posterWatch: PosterWatch = {
     tracksById: track.tracksById,
@@ -178,12 +184,13 @@ export function CatalogPage(): JSX.Element {
     const { kind } = request
     const resume = request.kind === 'resume' ? request.bookmark : null
     const adjacent = kind === 'before' || kind === 'after'
-    if (adjacent && (controller.current || range.key !== viewKey)) return
+    if (adjacent && (controller.current || !currentView)) return
     controller.current?.abort()
     const ctl = new AbortController()
     controller.current = ctl
     setLoading(kind)
-    setError(null)
+    setLoadFailure(null)
+    setWatchError(null)
     if (!adjacent) setResumeNote('')
     const offset = kind === 'before' ? Math.max(0, range.start - PAGE) : kind === 'after' ? range.end : 0
     const limit = kind === 'before' ? range.start - offset : PAGE
@@ -244,10 +251,10 @@ export function CatalogPage(): JSX.Element {
         setTotal(r.total)
       })
       .catch((e: Error) => {
-        if (ctl.signal.aborted) return
+        if (ctl.signal.aborted || controller.current !== ctl) return
         console.warn('[catalog] 读取失败', e)
         if (resume) setResumeNote(e.message)
-        else setError(e.message)
+        else setLoadFailure({ key, message: e.message })
       })
       .finally(() => {
         if (controller.current !== ctl) return
@@ -263,8 +270,8 @@ export function CatalogPage(): JSX.Element {
   }, [viewKey])
   useEffect(() => () => controller.current?.abort(), [])
 
-  const hasBefore = range.key === viewKey && range.start > 0
-  const hasMore = range.key === viewKey && range.end < total
+  const hasBefore = currentView && range.start > 0
+  const hasMore = currentView && range.end < total
   useEffect(() => {
     const before = beforeRef.current, after = moreRef.current
     if ((!hasBefore && !hasMore) || loading || error || typeof IntersectionObserver === 'undefined') return
@@ -309,10 +316,10 @@ export function CatalogPage(): JSX.Element {
   }, [items])
 
   const summary = useMemo(() => {
-    if (!ready) return ''
+    if (!currentView || !ready) return ''
     if (q) return `搜到 ${total} 部`
     return `${year > 0 ? `${year} 年 · ` : ''}共 ${total.toLocaleString()} 部`
-  }, [ready, q, year, total])
+  }, [currentView, ready, q, year, total])
 
   return (
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
@@ -407,11 +414,11 @@ export function CatalogPage(): JSX.Element {
         {loading === 'before' ? <Spinner size={24} /> : <button type="button" className="btn btn-ghost" onClick={() => load({ kind: 'before' })}>加载前面的番剧</button>}
       </div>}
 
-      {!ready ? (
+      {showLoading ? (
+        <div className="page-state" role="status"><Spinner size={36} /><p className="faint small">纱雾正在翻目录…</p></div>
+      ) : !currentView ? null : !ready ? (
         <div className="page-state"><p className="faint small">番剧目录还没整理好，晚点再来</p></div>
-      ) : items.length === 0 && loading ? (
-        <div className="page-state"><Spinner size={36} /><p className="faint small">纱雾正在翻目录…</p></div>
-      ) : items.length === 0 && !error ? (
+      ) : items.length === 0 ? !catalogError && (
         <div className="page-state"><p className="faint small">{maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
       ) : (
         <CatalogGrid key={`${range.key}:${range.revision}`} items={items} stale={stale} restoreId={range.restoreId}
