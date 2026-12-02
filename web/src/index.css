@@ -547,7 +547,17 @@
 .poster-details-link { display: block; width: 100%; text-align: inherit; cursor: pointer; background: transparent; border: 0; }
 .poster-details-link:hover { color: var(--teal); text-decoration: underline; text-underline-offset: 4px; }
 .poster-details-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 3px; }
-body:has(.catalog-details[open]) { overflow: hidden; }
+.catalog-cover-trigger { position: absolute; inset: 0; z-index: 1; padding: 0; border: 0; background: transparent; cursor: default; }
+.catalog-cover-trigger:focus-visible { outline: 3px solid var(--teal); outline-offset: -4px; }
+body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overflow: hidden; }
+.catalog-cover-preview { position: fixed; inset: 0; width: fit-content; max-width: calc(100vw - 32px); max-height: calc(100svh - 32px); margin: auto; padding: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); color: var(--ink); box-shadow: var(--shadow-2); }
+.catalog-cover-preview::backdrop { background: var(--veil); }
+.catalog-cover-frame { position: relative; background: var(--paper-2); }
+.catalog-cover-frame img:not([hidden]) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }
+.catalog-cover-close { position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid rgba(255, 255, 255, .65); border-radius: 50%; background: rgba(25, 25, 30, .68); color: #fff; cursor: pointer; }
+.catalog-cover-close:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.catalog-cover-close:active { background: rgba(25, 25, 30, .88); }
+.catalog-cover-message { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ink-sub); font-size: 13px; text-align: center; }
 .catalog-details { position: fixed; inset: 0; margin: auto; width: min(680px, calc(100% - 32px)); max-height: min(84svh, 800px); padding: 0; color: var(--ink); }
 .catalog-details[open] { display: flex; flex-direction: column; overflow: hidden; }
 .catalog-details::backdrop { background: var(--veil); }

@@ -1,9 +1,10 @@
 // 全部番剧 —— 离线索引里的整张动画表，皮肤沿用周历的拍立得海报墙（纵向排布）。
-// 封面由服务端后台慢慢补，没补到的就是纸片占位；这一页从不让浏览触发 BGM 请求。
+// 封面由服务端后台慢慢补，没补到的就是纸片占位；打开预览时才按需读取原图。
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { isCatalogBookmark, type CatalogBookmark, type CatalogFilters } from '../shared/catalog-position'
 import type { CatalogItem, CalendarItem, Track } from './api'
-import { coverUrl, fetchCatalog, sourceById, SOURCES } from './api'
+import { coverImageProps, coverUrl, fetchCatalog, sourceById, SOURCES } from './api'
 import { Poster, type PosterWatch } from './CalendarPage'
 import { CatalogEditDialog } from './CatalogEditDialog'
 import { CatalogDetailsDialog } from './CatalogDetailsDialog'
@@ -60,6 +61,51 @@ function metaOf(item: CatalogItem): string[] {
   return fields.length ? fields : ['未定档']
 }
 
+function CatalogCoverPreview({ item, trigger, onClose }: { item: CatalogItem; trigger: HTMLButtonElement; onClose: () => void }): JSX.Element {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const { src, referrerPolicy } = coverImageProps(item.cover)
+  const original = src.replace(/^\/api\/cover\/r\/\d{2,4}\/(?=pic\/cover\/l\/)/, '/api/cover/')
+  const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>(original ? 'loading' : 'error')
+  // 以当前封面的比例固定预览框，原图的像素尺寸不会重新撑大弹窗
+  const [aspect] = useState(() => {
+    const image = trigger.querySelector('img')
+    return image?.naturalWidth && image.naturalHeight ? image.naturalWidth / image.naturalHeight : 3 / 4
+  })
+  const title = item.nameCn || item.name
+
+  useEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    return () => {
+      element.close()
+      if (trigger.isConnected) trigger.focus({ preventScroll: true })
+    }
+  }, [trigger])
+
+  return createPortal(
+    <dialog ref={dialog} className="catalog-cover-preview" aria-label={`${title}的封面`}
+      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}
+      onCancel={event => { event.preventDefault(); onClose() }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose()
+      }}>
+      <div className="catalog-cover-frame" style={{ aspectRatio: aspect, width: `min(900px, calc(100vw - 52px), calc(${aspect * 100}svh - ${aspect * 52}px))` }}>
+        {original && <img src={original} referrerPolicy={referrerPolicy} alt={`${title} 封面`} hidden={imageState !== 'ready'}
+          onLoad={event => {
+            const image = event.currentTarget
+            if (typeof image.decode !== 'function') { setImageState('ready'); return }
+            void image.decode().then(() => setImageState('ready'), () => setImageState('error'))
+          }} onError={() => setImageState('error')} />}
+        {imageState === 'loading' && <div className="catalog-cover-message" role="status"><Spinner size={24} />正在加载封面…</div>}
+        {imageState === 'error' && <p className="catalog-cover-message" role="alert">封面加载失败</p>}
+      </div>
+      <button type="button" className="catalog-cover-close" onClick={onClose} aria-label="关闭封面预览" autoFocus><Ic name="x" cls="ic" /></button>
+    </dialog>, document.body,
+  )
+}
+
 export function CatalogPage(): JSX.Element {
   const { user, ready: authReady, error: authError } = useAuth()
   const owner = user?.id ?? 0
@@ -85,7 +131,8 @@ export function CatalogPage(): JSX.Element {
   const viewKey = filterKey(owner, q, filters)
   const [admin, setAdmin] = useState(false)
   const [details, setDetails] = useState<{ id: number; owner: number } | null>(null)
-  useEffect(() => { setDetails(null) }, [user?.id])
+  const [coverPreview, setCoverPreview] = useState<{ item: CatalogItem; owner: number; trigger: HTMLButtonElement } | null>(null)
+  useEffect(() => { setDetails(null); setCoverPreview(null) }, [user?.id])
   const [editing, setEditing] = useState<CatalogItem | null>(null)
   const [relatedId, setRelatedId] = useState<number | null>(null)
   const [watchChoice, setWatchChoice] = useState<Track | null>(null)
@@ -269,6 +316,7 @@ export function CatalogPage(): JSX.Element {
 
   return (
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
+      {coverPreview && coverPreview.owner === owner && <CatalogCoverPreview item={coverPreview.item} trigger={coverPreview.trigger} onClose={() => setCoverPreview(null)} />}
       {details && details.owner === (user?.id ?? 0) && <CatalogDetailsDialog
         key={`${details.owner}:${details.id}`} id={details.id} onClose={() => setDetails(null)}
         canTrack={track.canTrack} tracked={track.tracked.has(details.id)} trackError={track.error}
@@ -378,6 +426,7 @@ export function CatalogPage(): JSX.Element {
             onToggle={(i, w) => track.toggle(i, w, 'plan')}
             watch={posterWatch}
             meta={metaOf(item)}
+            onCoverPreview={trigger => setCoverPreview({ item, owner, trigger })}
             onDetails={() => setDetails({ id: item.bgmId, owner: user?.id ?? 0 })}
             details={item.tags.length > 0 ? <div className="catalog-tags">{[...new Set(item.tags)].map(tag => <span key={tag}>{tag}</span>)}</div> : undefined}
             onRelated={() => setRelatedId(item.bgmId)}

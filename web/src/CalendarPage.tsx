@@ -842,6 +842,7 @@ export function Poster({
   onDetails,
   details,
   onRelated,
+  onCoverPreview,
 }: {
   item: CalendarItem
   weekday: number
@@ -855,8 +856,17 @@ export function Poster({
   onDetails?: () => void
   details?: React.ReactNode
   onRelated?: () => void
+  onCoverPreview?: (trigger: HTMLButtonElement) => void
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
+  const coverImage = <img
+    className="cover-img"
+    src={coverUrl(item.cover)}
+    alt={`${displayTitle} 封面`}
+    loading="lazy"
+    decoding="async"
+    draggable={false}
+  />
   const download = <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
   const on = tracked
   const watchTrack = watch?.tracksById.get(item.id) ?? trialTrack(item)
@@ -871,16 +881,11 @@ export function Poster({
   return (
     <article className={`poster${on ? ' tracked' : ''}`}>
       <div className="cover">
-        {item.cover ? (
-          <img
-            className="cover-img"
-            src={coverUrl(item.cover)}
-            alt={`${displayTitle} 封面`}
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-          />
-        ) : (
+        {item.cover ? (onCoverPreview ? (
+          <button type="button" className="catalog-cover-trigger" aria-label={`预览 ${displayTitle} 的封面`} aria-haspopup="dialog" onClick={event => onCoverPreview(event.currentTarget)}>
+            {coverImage}
+          </button>
+        ) : coverImage) : (
           <div className="cover-ph">☆</div>
         )}
         {coverExtra}
