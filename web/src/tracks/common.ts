@@ -1,5 +1,5 @@
 // 追番页拆分后跨文件共用的小常量 / 纯函数。组件、样式语义都不在这儿。
-import type { Track, TrackStatus } from '../api'
+import { coverImageProps, type Track, type TrackStatus } from '../api'
 import { toast } from '../Toast'
 
 export const SHORT_DAY: Record<number, string> = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '日' }
@@ -16,6 +16,15 @@ export const SEG_CLS: Record<TrackStatus, string> = { plan: 'wish', considering:
 export const STAMP_CLS: Record<TrackStatus, string> = { plan: 'st-silver', considering: 'st-lav', watching: 'st-teal', done: 'st-gold' }
 
 export const allTagsOf = (t: Track): string[] => [...t.bgmTags, ...t.userTags]
+
+export function trackCoverImageProps(t: Pick<Track, 'bgmId' | 'cover' | 'coverRevision'>, ownerId: number | undefined): ReturnType<typeof coverImageProps> {
+  const image = coverImageProps(t.cover, t.bgmId)
+  if (image.src !== '/api/tracks/' + t.bgmId + '/cover-file') return image
+  if (ownerId == null || !Number.isSafeInteger(ownerId) || ownerId <= 0) return { src: '' }
+  // 旧固定地址可能仍在浏览器缓存，展示地址区分账号与封面版本，原始同步路径保持不变
+  const revision = /^[a-f0-9]{32}$/.test(t.coverRevision ?? '') ? t.coverRevision : 'legacy'
+  return { ...image, src: image.src + '?v=' + ownerId + '-' + revision }
+}
 
 // 卡片只看正篇；曾经看到 SP 的位置仍留在原记录，打开卡片或神回弹窗都不应回写它
 export function mainStoryTrack(t: Track): Track {

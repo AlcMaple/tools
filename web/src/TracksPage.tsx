@@ -48,7 +48,7 @@ import {
   runTrackMutation,
   saveTracksCache,
 } from './tracksSync'
-import { STATUS_META, allTagsOf, mainStoryTrack, tagLimitToast } from './tracks/common'
+import { STATUS_META, allTagsOf, mainStoryTrack, tagLimitToast, trackCoverImageProps } from './tracks/common'
 import { TrackCard } from './tracks/TrackCard'
 import { reusableUserTags } from './tracks/TagInput'
 import { TrackListRow } from './tracks/TrackList'
@@ -451,7 +451,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
         return
       }
       setPoster({
-        cover: t.cover,
+        cover: trackCoverImageProps(t, user.id).src,
         titleCn: t.titleCn || t.title,
         titleAlt: material?.title && material.title !== (t.titleCn || t.title) ? material.title : undefined,
         mode,
@@ -664,6 +664,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
             return (
               <TrackCard
                 key={t.bgmId}
+                ownerId={user?.id}
                 tagChoices={reusableTags}
                 t={card}
                 isToday={todayIds.has(t.bgmId)}
@@ -700,6 +701,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
 
       {editingTrack && !adding && (
         <EditModal
+          ownerId={user?.id}
           t={mainStoryTrack(editingTrack)}
           tagChoices={reusableTags}
           onPatch={patch}

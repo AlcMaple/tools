@@ -14,7 +14,13 @@ async function main() {
   await app.whenReady()
   const window = new BrowserWindow({ show: false, width: 1360, height: 980, webPreferences: { contextIsolation: true, nodeIntegration: false } })
   const cdnRequests = []
+  const coverUploads = []
   const session = window.webContents.session
+  session.webRequest.onCompleted({ urls: ['http://*/*'] }, details => {
+    if (details.method === 'POST' && details.url.startsWith(origin + '/api/tracks/') && details.url.endsWith('/cover')) {
+      coverUploads.push(details.statusCode)
+    }
+  })
   session.protocol.handle('https', request => {
     if (request.url !== cdnCover) return new Response(null, { status: 404 })
     const referer = request.headers.get('referer') ?? (request.referrer === 'about:client' ? '' : request.referrer)
@@ -45,7 +51,7 @@ async function main() {
   await window.loadURL(origin + '/__agent-test/login/alice')
   await waitFor("document.querySelectorAll('main article').length === 3")
   const cdnCardImg = `document.querySelector(${JSON.stringify(`main img[src="${cdnCover}"]`)})`
-  const diskCover = 'document.querySelector(\'main img[src="/api/tracks/102/cover-file"]\')'
+  const diskCover = 'document.querySelector(\'main img[src^="/api/tracks/102/cover-file"]\')'
   const imageReady = async selector => {
     await read(`${selector}?.scrollIntoView({block: 'center'})`)
     await waitFor(`${selector}?.complete`)
@@ -64,6 +70,38 @@ async function main() {
   const upload = await imageReady(diskCover)
   assert(upload.width > 0, 'SAME_ORIGIN_UPLOADED_WEBP_MUST_STILL_DECODE')
   assert.equal(upload.policy, null)
+  const firstCoverSrc = await read(diskCover + ".getAttribute('src')")
+  await click(diskCover + ".closest('.trk-cover')")
+  const uploadFile = async (base64, filename, type) => {
+    const expectedUploads = coverUploads.length + 1
+    await click("document.querySelector('[aria-label=\"编辑追番\"] .dlg-cover-btn')")
+    await read("(() => { const input = document.querySelector('[aria-label=\"编辑追番\"] input[type=\"file\"]'); const bytes = Uint8Array.from(atob(" + JSON.stringify(base64) + "), char => char.charCodeAt(0)); const transfer = new DataTransfer(); transfer.items.add(new File([bytes], " + JSON.stringify(filename) + ", { type: " + JSON.stringify(type) + " })); input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()")
+    const deadline = Date.now() + 10_000
+    while (coverUploads.length < expectedUploads && Date.now() < deadline) await delay(25)
+    assert.equal(coverUploads[expectedUploads - 1], 200, 'fixture upload must complete successfully')
+  }
+  await uploadFile('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'replacement.png', 'image/png')
+  const storedWidth = await read("fetch('/api/tracks/102/cover-file?fixture-proof=1', { cache: 'no-store' }).then(response => response.blob()).then(createImageBitmap).then(image => image.width)")
+  assert.equal(storedWidth, 1, 'successful upload must store the replacement before checking the visible image')
+  await waitFor(diskCover + "?.naturalWidth === 1 && document.querySelector('[aria-label=\"编辑追番\"] img.dlg-cover')?.naturalWidth === 1")
+  const secondCoverSrc = await read(diskCover + ".getAttribute('src')")
+  assert.notEqual(secondCoverSrc, firstCoverSrc, 'replacement must change the displayed private cover address')
+  await uploadFile(coverBytes.toString('base64'), 'original.webp', 'image/webp')
+  await waitFor(diskCover + "?.naturalWidth === 190 && document.querySelector('[aria-label=\"编辑追番\"] img.dlg-cover')?.naturalWidth === 190")
+  const aliceCoverSrc = await read(diskCover + ".getAttribute('src')")
+  assert.notEqual(aliceCoverSrc, secondCoverSrc, 'same-millisecond replacement must change the displayed address')
+  await click("document.querySelector('[aria-label=\"编辑追番\"] button[aria-label=\"减一集\"]')")
+  await waitFor("document.querySelector('[aria-label=\"编辑追番\"] button[aria-label=\"减一集\"]')?.nextElementSibling?.textContent.trim() === 'EP 11'")
+  assert.equal(await read(diskCover + ".getAttribute('src')"), aliceCoverSrc, 'progress updates must not reload the cover')
+  await click("document.querySelector('[aria-label=\"编辑追番\"] button[aria-label=\"加一集\"]')")
+  await waitFor("document.querySelector('[aria-label=\"编辑追番\"] button[aria-label=\"减一集\"]')?.nextElementSibling?.textContent.trim() === 'EP 12'")
+  assert.equal(await read(diskCover + ".getAttribute('src')"), aliceCoverSrc, 'progress updates must not reload the cover')
+  await click("document.querySelector('[aria-label=\"编辑追番\"] .dlg-close')")
+  await window.reload()
+  await waitFor(diskCover + '?.naturalWidth === 190')
+  const cacheControl = await read("fetch('/api/tracks/102/cover-file', { cache: 'no-store' }).then(response => response.headers.get('cache-control'))")
+  assert.match(cacheControl, /no-store/i, 'private covers must not survive account changes in browser cache')
+  console.log('PASS tracks cover: two same-millisecond replacements update editor, card and ordinary reload')
   await read('window.scrollTo(0, 0)')
   console.log('PASS tracks cover: CDN WebP decodes in card and editor; uploaded WebP unchanged')
 
@@ -144,6 +182,12 @@ async function main() {
   await waitFor("document.querySelector('main')?.textContent.includes('另一位用户的条目') && document.querySelectorAll('main article').length === 1")
   assert((await selected()).startsWith('全部'), 'account switch must select the new owner context')
   assert.equal(await query(), '', 'account switch must clear the previous query')
+  await waitFor(diskCover + '?.complete')
+  const bobStoredWidth = await read("fetch('/api/tracks/102/cover-file?bob-proof=1', { cache: 'no-store' }).then(response => response.blob()).then(createImageBitmap).then(image => image.width)")
+  assert.equal(bobStoredWidth, 1, 'Bob fixture must have his own replacement image')
+  assert.equal(await read(diskCover + '.naturalWidth'), 1, 'account switch must display the new account cover')
+  const bobCoverSrc = await read(diskCover + ".getAttribute('src')")
+  assert.notEqual(bobCoverSrc, aliceCoverSrc, 'different accounts with the same track and timestamp need distinct image addresses')
   await otherTab.loadURL(origin + '/__agent-test/login/alice')
   await waitFor("document.querySelectorAll('main article').length === 3")
   assert((await selected()).startsWith('全部'))
@@ -169,6 +213,7 @@ async function main() {
   assert.equal(publicImage.policy, 'no-referrer')
   console.log('PASS tracks cover: CDN WebP decodes in the public notebook after logout')
   console.log('TRACKS_COVER_REFERER_COMPLETE')
+  console.log('TRACKS_COVER_REFRESH_COMPLETE')
   console.log('TRACKS_NAVIGATION_CASES=5')
   window.destroy()
 }

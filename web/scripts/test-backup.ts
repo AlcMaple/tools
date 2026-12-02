@@ -3,28 +3,78 @@
 // 跑法：npm run test:backup
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 
 const dir = mkdtempSync(join(tmpdir(), 'maple-backup-')), cwd = process.cwd()
 mkdirSync(join(dir, 'data'))
 process.chdir(dir)
-for (const key of Object.keys(process.env)) if (/^(AI_|AGENT_|SENTRY_|VITE_SENTRY_|SMTP_|GOOGLE_|MAPLETOOLS_ENV_FILE$|VERCEL$)/.test(key)) delete process.env[key]
-process.env.NODE_ENV = 'test'
+for (const key of Object.keys(process.env)) if (/^(AI_|AGENT_|SENTRY_|VITE_SENTRY_|SMTP_|GOOGLE_|MAPLETOOLS_ENV_FILE$|VERCEL$)/.test(key) || /^(?:https?_proxy|all_proxy|no_proxy)$/i.test(key)) delete process.env[key]
+process.env.NODE_ENV = 'production'
 process.env.DATA_DIR = join(dir, 'data')
 process.env.AUTH_SECRET = randomBytes(48).toString('hex')
 process.env.EMAIL_MODE = 'disabled'
+writeFileSync(join(dir, 'data/calendar-cache.json'), JSON.stringify({ at: Date.now(), data: Array.from({ length: 7 }, (_, index) => ({ id: index + 1, label: String(index + 1), items: [] })) }))
+
+const { MockAgent, getGlobalDispatcher, setGlobalDispatcher } = await import('undici')
+const previousDispatcher = getGlobalDispatcher()
+const network = new MockAgent()
+network.disableNetConnect()
+setGlobalDispatcher(network)
 
 let checks = 0
+let closeDatabase: (() => void) | undefined
 const check = async (name: string, fn: () => unknown) => { await fn(); console.log(`PASS B${++checks} ${name}`) }
 
 // 1x1 PNG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 
+// 用旧表启动，确认现有追番和本地封面经过迁移后仍可用
+const legacy = new Database(join(dir, 'data/web.db'))
+legacy.exec(`
+  CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    pass_hash TEXT NOT NULL, password_enabled INTEGER NOT NULL DEFAULT 1,
+    email TEXT, email_verified_at TEXT, token_version INTEGER NOT NULL DEFAULT 0,
+    security_question TEXT, security_answer_hash TEXT, created_at TEXT NOT NULL
+  );
+  CREATE TABLE tracks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, bgm_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'watching', episode INTEGER NOT NULL DEFAULT 0, total_episodes INTEGER,
+    title TEXT NOT NULL DEFAULT '', title_cn TEXT NOT NULL DEFAULT '', cover TEXT NOT NULL DEFAULT '',
+    air_weekday INTEGER NOT NULL DEFAULT 0, air_date TEXT NOT NULL DEFAULT '', score REAL NOT NULL DEFAULT 0,
+    bgm_tags TEXT NOT NULL DEFAULT '[]', user_tags TEXT NOT NULL DEFAULT '[]', aliases TEXT NOT NULL DEFAULT '[]',
+    extra TEXT NOT NULL DEFAULT '{}', observe_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0, cover_mime TEXT NOT NULL DEFAULT '',
+    UNIQUE(user_id, bgm_id), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  INSERT INTO users(id,username,pass_hash,created_at) VALUES(1,'legacy-fixture','unused','2026-01-01');
+  INSERT INTO tracks(user_id,bgm_id,episode,title,cover,cover_mime,updated_at,created_at)
+  VALUES(1,999,4,'旧追番','/api/tracks/999/cover-file','image/png',100,90);
+`)
+legacy.close()
+mkdirSync(join(dir, 'data/covers'))
+writeFileSync(join(dir, 'data/covers/1_999'), PNG)
+
 try {
   const { db } = await import('../server/db')
+  closeDatabase = () => { db.close() }
+  const legacyRow = db.prepare('SELECT episode, cover, cover_mime, cover_revision FROM tracks WHERE user_id=1 AND bgm_id=999').get() as { episode: number; cover: string; cover_mime: string; cover_revision: string }
+  assert.deepEqual(legacyRow, { episode: 4, cover: '/api/tracks/999/cover-file', cover_mime: 'image/png', cover_revision: '' })
+  assert.ok(readFileSync(join(dir, 'data/covers/1_999')).equals(PNG))
+  db.prepare('UPDATE tracks SET episode=5 WHERE user_id=1 AND bgm_id=999').run()
+  assert.equal((db.prepare('SELECT cover_revision FROM tracks WHERE user_id=1 AND bgm_id=999').get() as { cover_revision: string }).cover_revision, '')
+  const rollbackVersion = db.transaction(() => {
+    db.prepare("UPDATE tracks SET cover_mime='image/png' WHERE user_id=1 AND bgm_id=999").run()
+    assert.match((db.prepare('SELECT cover_revision FROM tracks WHERE user_id=1 AND bgm_id=999').get() as { cover_revision: string }).cover_revision, /^[a-f0-9]{32}$/, 'new cover must generate a revision inside the transaction')
+    throw new Error('fixture rollback')
+  })
+  assert.throws(() => rollbackVersion(), /fixture rollback/)
+  assert.equal((db.prepare('SELECT cover_revision FROM tracks WHERE user_id=1 AND bgm_id=999').get() as { cover_revision: string }).cover_revision, '')
+  console.log('PASS 旧库迁移：保留追番和封面，进度不换版本，事务回滚恢复版本')
   const { Hono } = await import('hono')
   const { issueSession } = await import('../server/auth')
   const { sameOriginGuard, securityHeaders } = await import('../server/security')
@@ -67,10 +117,13 @@ try {
     return { status: res.status, body }
   }
   const rows = (uid: number) => db.prepare('SELECT * FROM tracks WHERE user_id = ? ORDER BY bgm_id').all(uid) as Record<string, any>[]
+  const completeMetadata = (bgmId: number) => db.prepare("UPDATE tracks SET bgm_tags='[\"fixture\"]', aliases='[\"fixture\"]', air_date='2020-01-01', score=1 WHERE user_id=? AND bgm_id=?").run(alice, bgmId)
 
   // ── 造数据：两部番、一张本地封面、一条已发布点评 + 一条草稿 ────────────────────────
   assert.equal((await json('/api/tracks/100', 'PUT', { status: 'watching', episode: 3, title: 'Alpha', titleCn: '阿尔法', cover: 'https://lain.bgm.tv/r/400/a.jpg', userTags: ['神作'], goodEpisodes: [1, 2, 5], goodEpisodeNotes: { 5: '神回' }, favorite: 3 }, aliceCk)).status, 200)
+  completeMetadata(100)
   assert.equal((await json('/api/tracks/200', 'PUT', { status: 'done', episode: 12, totalEpisodes: 12, title: 'Beta', cover: 'https://lain.bgm.tv/r/400/b.jpg' }, aliceCk)).status, 200)
+  completeMetadata(200)
   // 新建时进度固定从 0 起，进度要第二次 PUT 才生效
   assert.equal((await json('/api/tracks/100', 'PUT', { episode: 3 }, aliceCk)).status, 200)
   assert.equal((await json('/api/tracks/200', 'PUT', { episode: 12 }, aliceCk)).status, 200)
@@ -93,6 +146,7 @@ try {
     const t100 = data.tracks.find((t: any) => t.bgmId === 100)
     assert.equal(t100.coverFile, 'covers/100.png')
     assert.equal(t100.cover, '')
+    assert.equal('coverRevision' in t100, false, 'display version must not change the backup format')
     assert.deepEqual(t100.goodEpisodes, [1, 2, 5])
     assert.equal(t100.favorite, 3)
     assert.equal(data.reviews.length, 2)
@@ -121,6 +175,7 @@ try {
     assert.deepEqual(body.covers, { imported: 1, missing: 0 })
     assert.equal(body.foreignBackup, false)
     const after = rows(alice)
+    assert.notEqual(after.find((r) => r.bgm_id === 100)!.cover_revision, before.find((r) => r.bgm_id === 100)!.cover_revision)
     for (const b of before) {
       const a = after.find((r) => r.bgm_id === b.bgm_id)!
       for (const col of ['status', 'episode', 'total_episodes', 'title', 'title_cn', 'cover', 'cover_mime', 'score', 'bgm_tags', 'user_tags', 'aliases', 'extra', 'observe_count', 'updated_at']) {
@@ -177,6 +232,7 @@ try {
   })
 
   await check('裸 JSON 导入、条目更新但没带图：保留账号里已上传的封面', async () => {
+    const previousRevision = rows(alice).find((r) => r.bgm_id === 100)!.cover_revision
     // alice 现在 100 有本地封面（上一步导回的）。造一份"更新"的裸 JSON，不带 coverFile。
     const files = unzipSync(zipBytes)
     const data = JSON.parse(strFromU8(files['data.json']))
@@ -191,7 +247,22 @@ try {
     const r = rows(alice).find((r) => r.bgm_id === 100)!
     assert.equal(r.episode, 9)
     assert.equal(r.cover_mime, 'image/png')
+    assert.notEqual(r.cover_revision, previousRevision)
     assert.match(r.cover, /cover-file$/)
+  })
+
+  await check('带图备份覆盖已有封面时更新展示版本', async () => {
+    db.prepare('UPDATE tracks SET updated_at=1 WHERE user_id=? AND bgm_id=100').run(alice)
+    const previousRevision = rows(alice).find((r) => r.bgm_id === 100)!.cover_revision
+    const files = unzipSync(zipBytes)
+    const data = JSON.parse(strFromU8(files['data.json']))
+    data.tracks.find((t: any) => t.bgmId === 100).updatedAt = Date.now()
+    files['data.json'] = strToU8(JSON.stringify(data))
+    const { status, body } = await importFile('replacement.zip', zipSync(files), aliceCk)
+    assert.equal(status, 200, JSON.stringify(body))
+    assert.equal(body.covers.imported, 1)
+    assert.notEqual(rows(alice).find((r) => r.bgm_id === 100)!.cover_revision, previousRevision)
+    assert.ok(readFileSync(join(coversDir, String(alice) + '_100')).equals(PNG))
   })
 
   await check('拒绝：非备份 JSON / rar / 越界 bgmId', async () => {
@@ -223,8 +294,20 @@ try {
     assert.equal((await json('/api/backup/export-ticket', 'POST', { format: 'rar' }, aliceCk)).status, 400)
   })
 
+  await check('回滚展示版本触发器时保留追番和封面', () => {
+    const beforeRollback = rows(alice).find((r) => r.bgm_id === 100)!
+    db.exec('DROP TRIGGER IF EXISTS tracks_local_cover_revision_update')
+    db.prepare('UPDATE tracks SET cover=cover WHERE user_id=? AND bgm_id=100').run(alice)
+    assert.deepEqual(rows(alice).find((r) => r.bgm_id === 100), beforeRollback)
+    assert.ok(readFileSync(join(coversDir, String(alice) + '_100')).equals(PNG))
+  })
+
   console.log(`ALL ${checks} PASS`)
 } finally {
+  await new Promise<void>(resolve => setImmediate(resolve))
+  closeDatabase?.()
+  await network.close()
+  setGlobalDispatcher(previousDispatcher)
   process.chdir(cwd)
   rmSync(dir, { recursive: true, force: true })
 }
