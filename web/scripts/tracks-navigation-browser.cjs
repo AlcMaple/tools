@@ -113,6 +113,19 @@ async function main() {
   await waitFor("innerWidth === 1360 && !!document.querySelector('.sketch-hero #trkSearch')")
   console.log('PASS tracks search: fixed clear slot, horizontal text scroll and reset at 1360/961/390px')
 
+  const matchingTitles = async value => {
+    await fillQuery(value)
+    await read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+    return read("Array.from(document.querySelectorAll('.trk-row .trk-title'), title => title.textContent.trim())")
+  }
+  assert.deepEqual(await matchingTitles('芙 莉莲'), ['葬送的芙莉莲'], 'spaces in a notebook query must not hide the matching title')
+  assert.deepEqual(await matchingTitles('ＲＥＣＯＲＤ１２'), ['夏目友人帐'], 'fullwidth input must match the stored Latin alias')
+  assert.deepEqual(await matchingTitles('芙莉莲夹具别名'), [], 'parts of different title fields do not form one match')
+  assert.equal((await matchingTitles(' 　')).length, 3)
+  await click("document.querySelector('button[aria-label=\"清空搜索\"]')")
+  await waitFor("document.querySelector('#trkSearch').value === '' && document.querySelectorAll('main article').length === 3")
+  console.log('TRACKS_TITLE_SEARCH_COMPLETE')
+
   await click("Array.from(document.querySelectorAll('button.tabf')).find(button => button.textContent.trim().startsWith('在看'))")
   await waitFor("document.querySelector('.tabf.on')?.textContent.trim().startsWith('在看') && document.querySelectorAll('main article').length === 1")
   assert((await selected()).startsWith('在看'))
