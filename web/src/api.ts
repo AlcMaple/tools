@@ -170,12 +170,28 @@ export async function fetchCatalog(params: { q: string; year: number; sort: 'sco
   if (params.include?.length) query.set('include', JSON.stringify(params.include))
   if (params.exclude?.length) query.set('exclude', JSON.stringify(params.exclude))
   if (params.around) query.set('around', JSON.stringify(params.around))
-  const res = await fetch(`/api/catalog?${query}`, { signal })
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || `全部番剧读取失败（HTTP ${res.status}）`)
-  }
-  return res.json() as Promise<CatalogResult>
+  return readApi(`/api/catalog?${query}`, { signal, priority: 'high' }, async res => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null
+      const code = typeof body?.code === 'string' ? body.code : ''
+      if (typeof body?.error === 'string' && body.error) throw new Error(code ? `${body.error}（${code}）` : body.error)
+      if (code) throw new Error(`${code}（HTTP ${res.status}）`)
+      const message = res.status === 429 ? '目录请求过于频繁，请稍后再试'
+        : res.status === 504 ? '目录服务响应超时'
+        : res.status >= 500 ? '目录服务暂时不可用' : '目录请求失败'
+      throw new Error(`${message}（HTTP ${res.status}）`)
+    }
+    const result = await res.json().catch((error: unknown) => {
+      if (error instanceof SyntaxError) throw new Error('目录返回的数据无法读取', { cause: error })
+      throw error
+    }) as CatalogResult
+    if (!result || typeof result.ready !== 'boolean' || !Number.isSafeInteger(result.total) || result.total < 0 || !Array.isArray(result.items)) {
+      throw new Error('目录返回的数据不完整')
+    }
+    if (!result.ready) throw new Error('番剧目录暂未就绪')
+    if (!params.around && result.items.length === 0 && result.total > params.offset) throw new Error('没有收到这一批番剧')
+    return result
+  }, 12_000)
 }
 
 export async function fetchCalendar(force = false): Promise<CalendarResult> {

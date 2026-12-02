@@ -19,8 +19,11 @@ import { RelatedAnimeDialog } from './RelatedAnimeDialog'
 import { CatalogGrid } from './CatalogGrid'
 import { WatchSourceDialog } from './tracks/TrackCard'
 import { watchEp } from './tracks/common'
+import { RequestTransportError } from './request'
+import { toast } from './Toast'
 
 const PAGE = 48
+const NEXT_PAGE = 96
 
 const DEFAULT_FILTERS: CatalogFilters = { year: 0, sort: 'score', include: [], exclude: [], maxEps: 0, finished: false }
 // 手动选择与搜索仍在本次打开网站时沿用，从书签带回的条件不变成下次进页的默认值
@@ -38,12 +41,14 @@ function readBookmark(key: string): CatalogBookmark | null {
 
 // 切回看过的条件先显示首批再刷新，其他筛选不累积整份浏览历史；
 // 键里带账号，退出登录后不会把只给登录用户看的条目摆给访客
-interface CachedView { items: CatalogItem[]; total: number; ready: boolean; admin: boolean; genres: string[]; planningReady: boolean }
+interface CachedView { items: CatalogItem[]; total: number; admin: boolean; genres: string[]; planningReady: boolean }
 const viewCache = new Map<string, CachedView>()
 const VIEW_CACHE_MAX = 12
 interface CatalogWindow { key: string; start: number; end: number; items: CatalogItem[]; restoreId?: number; revision: number }
 const EMPTY_WINDOW: CatalogWindow = { key: '', start: 0, end: 0, items: [], revision: 0 }
-type Load = { kind: 'first' | 'before' | 'after' } | { kind: 'resume'; bookmark: CatalogBookmark }
+type PageDirection = 'before' | 'after'
+type Load = { kind: 'first' | PageDirection } | { kind: 'resume'; bookmark: CatalogBookmark }
+type PageFailures = { key: string; first?: string; before?: string; after?: string }
 
 const thisYear = new Date().getFullYear()
 const YEAR_OPTIONS = [
@@ -59,6 +64,30 @@ function metaOf(item: CatalogItem): string[] {
   const year = /^\d{4}/.exec(item.date)?.[0]
   const fields = [year && Number(year) > 0 ? `${year}年` : '', item.eps > 0 ? `${item.eps}集` : '', item.score > 0 ? `★ ${item.score.toFixed(1)}` : '', item.shared ? '用户补充' : ''].filter(Boolean)
   return fields.length ? fields : ['未定档']
+}
+
+function catalogFailureReason(error: unknown): string {
+  if (error instanceof RequestTransportError) {
+    if (error.kind === 'offline') return '当前网络已断开'
+    if (error.kind === 'timeout') return '等待目录响应超时'
+    return '暂时连不上目录服务'
+  }
+  if (error instanceof TypeError) return navigator.onLine === false ? '当前网络已断开' : '读取目录时连接中断'
+  return error instanceof Error ? error.message : '没有收到目录结果'
+}
+
+function CatalogPagination({ direction, busy, disabled, failure, onLoad }: {
+  direction: PageDirection; busy: boolean; disabled: boolean; failure?: string; onLoad: () => void
+}): JSX.Element {
+  const before = direction === 'before'
+  const label = before ? '加载前面的番剧' : '加载更多'
+  if (busy) return <div className="catalog-pagination-content muted small" role="status"><Spinner size={20} />{before ? '正在加载前面的番剧…' : '正在加载更多番剧…'}</div>
+  return <div className="catalog-pagination-content">
+    {failure && <span className="small" role="alert">{before ? '前面的番剧加载失败' : '加载更多失败'} · {failure}</span>}
+    <button type="button" className="btn btn-ghost" disabled={disabled} onClick={onLoad}>
+      {failure ? `重试${label}` : label}
+    </button>
+  </div>
 }
 
 function CatalogCoverPreview({ item, trigger, onClose }: { item: CatalogItem; trigger: HTMLButtonElement; onClose: () => void }): JSX.Element {
@@ -126,7 +155,6 @@ export function CatalogPage(): JSX.Element {
     setFilters(next)
   }
   const [planningReady, setPlanningReady] = useState(false)
-  const [stale, setStale] = useState(false)
   const [genres, setGenres] = useState<string[]>([])
   const viewKey = filterKey(owner, q, filters)
   const [admin, setAdmin] = useState(false)
@@ -137,18 +165,19 @@ export function CatalogPage(): JSX.Element {
   const [relatedId, setRelatedId] = useState<number | null>(null)
   const [watchChoice, setWatchChoice] = useState<Track | null>(null)
   const [range, setRange] = useState(EMPTY_WINDOW)
-  const { items } = range
   const [total, setTotal] = useState(0)
-  const [ready, setReady] = useState(true)
   const [loading, setLoading] = useState<Load['kind'] | null>('first')
-  const [error, setError] = useState<string | null>(null)
+  const [failures, setFailures] = useState<PageFailures>({ key: '' })
+  const stale = range.key !== viewKey
+  const currentFailures: Partial<PageFailures> = failures.key === viewKey ? failures : {}
+  const items = stale && currentFailures.first ? EMPTY_WINDOW.items : range.items
   const controller = useRef<AbortController | null>(null)
   const resumedView = useRef<string | null>(null)
   const beforeRef = useRef<HTMLDivElement>(null)
   const moreRef = useRef<HTMLDivElement>(null)
 
   const track = useTrackToggle()
-  const sourceWatch = useSourceWatch(setError)
+  const sourceWatch = useSourceWatch(message => toast(`片源操作失败，${message}`, { err: true }))
   const watchTarget = watchChoice && (track.tracksById.get(watchChoice.bgmId) ?? watchChoice)
   const posterWatch: PosterWatch = {
     tracksById: track.tracksById,
@@ -179,32 +208,32 @@ export function CatalogPage(): JSX.Element {
     const resume = request.kind === 'resume' ? request.bookmark : null
     const adjacent = kind === 'before' || kind === 'after'
     if (adjacent && (controller.current || range.key !== viewKey)) return
+    const offset = kind === 'before' ? Math.max(0, range.start - PAGE) : kind === 'after' ? range.end : 0
+    const limit = kind === 'before' ? range.start - offset : kind === 'after' ? Math.min(NEXT_PAGE, total - offset) : PAGE
+    if (limit <= 0) return
     controller.current?.abort()
     const ctl = new AbortController()
     controller.current = ctl
     setLoading(kind)
-    setError(null)
+    const key = viewKey
+    if (kind === 'first') setFailures({ key })
+    if (adjacent) setFailures(previous => ({ ...(previous.key === key ? previous : {}), key, [kind]: undefined }))
     if (!adjacent) setResumeNote('')
-    const offset = kind === 'before' ? Math.max(0, range.start - PAGE) : kind === 'after' ? range.end : 0
-    const limit = kind === 'before' ? range.start - offset : PAGE
     if (kind === 'first') {
-      const cached = viewCache.get(viewKey)
+      const cached = authReady && !authError ? viewCache.get(key) : undefined
       if (cached) {
         setPlanningReady(cached.planningReady)
-        setReady(cached.ready)
         setAdmin(cached.admin)
         setGenres(cached.genres)
         setTotal(cached.total)
-        setRange(prev => ({ ...EMPTY_WINDOW, key: viewKey, end: cached.items.length, items: cached.items, revision: prev.revision }))
+        setRange(prev => ({ ...EMPTY_WINDOW, key, end: cached.items.length, items: cached.items, revision: prev.revision }))
       }
-      setStale(!cached)
     }
-    const key = viewKey
     fetchCatalog({ ...(resume?.filters ?? filters), q: resume ? '' : q, offset, limit, around: resume?.ids }, ctl.signal)
       .then((r) => {
         if (ctl.signal.aborted || controller.current !== ctl) return
         if (resume) {
-          if (!r.ready || r.position === undefined || (!r.planningReady && (resume.filters.maxEps > 0 || resume.filters.finished))) {
+          if (r.position === undefined || (!r.planningReady && (resume.filters.maxEps > 0 || resume.filters.finished))) {
             setResumeNote('暂时接不上上次的位置，稍后再试')
             return
           }
@@ -214,6 +243,7 @@ export function CatalogPage(): JSX.Element {
           }
           const { id, offset: start } = r.position
           const nextKey = filterKey(owner, '', resume.filters)
+          setFailures({ key: nextKey })
           if (nextKey !== key) resumedView.current = nextKey
           currentFilters.current = resume.filters
           setFilters(resume.filters)
@@ -222,11 +252,14 @@ export function CatalogPage(): JSX.Element {
           setQ('')
           setRange(prev => ({ key: nextKey, start, end: start + r.items.length, items: r.items, restoreId: id, revision: prev.revision + 1 }))
         } else if (kind === 'first') {
-          viewCache.delete(key)
-          viewCache.set(key, { items: r.items.slice(0, PAGE), total: r.total, ready: r.ready, admin: r.admin, genres: r.genres, planningReady: !!r.planningReady })
-          if (viewCache.size > VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value as string)
+          if (authReady && !authError) {
+            viewCache.delete(key)
+            viewCache.set(key, { items: r.items.slice(0, PAGE), total: r.total, admin: r.admin, genres: r.genres, planningReady: !!r.planningReady })
+            if (viewCache.size > VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value as string)
+          }
           setRange(prev => ({ ...EMPTY_WINDOW, key, end: r.items.length, items: r.items, revision: prev.revision }))
         } else {
+          if (kind === 'before' && r.items.length === 0) throw new Error('没有收到前面的番剧')
           setRange(prev => {
             const loaded = new Set(prev.items.map(item => item.bgmId))
             const batch = r.items.filter(item => !loaded.has(item.bgmId))
@@ -237,23 +270,20 @@ export function CatalogPage(): JSX.Element {
         }
         setPlanningReady(!!r.planningReady)
         if (!resume && !r.planningReady && (maxEps > 0 || finished)) updateFilters({ maxEps: 0, finished: false })
-        setStale(false)
-        setReady(r.ready)
         setAdmin(r.admin)
         setGenres(r.genres)
         setTotal(r.total)
       })
-      .catch((e: Error) => {
-        if (ctl.signal.aborted) return
-        console.warn('[catalog] 读取失败', e)
-        if (resume) setResumeNote(e.message)
-        else setError(e.message)
+      .catch((error: unknown) => {
+        if (ctl.signal.aborted || controller.current !== ctl) return
+        const reason = catalogFailureReason(error)
+        if (kind === 'resume') setResumeNote(reason)
+        else setFailures(previous => ({ ...(previous.key === key ? previous : {}), key, [kind]: reason }))
       })
       .finally(() => {
         if (controller.current !== ctl) return
         controller.current = null
         setLoading(null)
-        setStale(false)
       })
   }
 
@@ -263,19 +293,21 @@ export function CatalogPage(): JSX.Element {
   }, [viewKey])
   useEffect(() => () => controller.current?.abort(), [])
 
-  const hasBefore = range.key === viewKey && range.start > 0
-  const hasMore = range.key === viewKey && range.end < total
+  const hasBefore = !stale && range.start > 0
+  const hasMore = !stale && range.end < total
+  const autoBefore = hasBefore && !currentFailures.before && !currentFailures.first
+  const autoAfter = hasMore && !currentFailures.after && !currentFailures.first
   useEffect(() => {
     const before = beforeRef.current, after = moreRef.current
-    if ((!hasBefore && !hasMore) || loading || error || typeof IntersectionObserver === 'undefined') return
+    if ((!autoBefore && !autoAfter) || loading || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some(e => e.target === before && e.isIntersecting)) load({ kind: 'before' })
-      if (entries.some(e => e.target === after && e.isIntersecting)) load({ kind: 'after' })
-    }, { rootMargin: '600px 0px' })
-    if (hasBefore && before) observer.observe(before)
-    if (hasMore && after) observer.observe(after)
+      if (autoBefore && entries.some(e => e.target === before && e.isIntersecting)) load({ kind: 'before' })
+      else if (autoAfter && entries.some(e => e.target === after && e.isIntersecting)) load({ kind: 'after' })
+    }, { rootMargin: `600px 0px ${Math.round(window.innerHeight * 2.5)}px 0px` })
+    if (autoBefore && before) observer.observe(before)
+    if (autoAfter && after) observer.observe(after)
     return () => observer.disconnect()
-  }, [viewKey, hasBefore, hasMore, loading, error, range.start, range.end])
+  }, [viewKey, autoBefore, autoAfter, loading, range.start, range.end, total])
 
   const remember = (ids: number[]): void => {
     if (!bookmarkKey) return
@@ -309,17 +341,17 @@ export function CatalogPage(): JSX.Element {
   }, [items])
 
   const summary = useMemo(() => {
-    if (!ready) return ''
+    if (stale) return ''
     if (q) return `搜到 ${total} 部`
     return `${year > 0 ? `${year} 年 · ` : ''}共 ${total.toLocaleString()} 部`
-  }, [ready, q, year, total])
+  }, [stale, q, year, total])
 
   return (
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
       {coverPreview && coverPreview.owner === owner && <CatalogCoverPreview item={coverPreview.item} trigger={coverPreview.trigger} onClose={() => setCoverPreview(null)} />}
       {details && details.owner === (user?.id ?? 0) && <CatalogDetailsDialog
         key={`${details.owner}:${details.id}`} id={details.id} onClose={() => setDetails(null)}
-        canTrack={track.canTrack} tracked={track.tracked.has(details.id)} trackError={track.error}
+        canTrack={track.canTrack} tracked={track.tracked.has(details.id)} trackError={track.error ? `追番 · ${track.error}` : null}
         onTrack={item => track.toggle(asCalendarItem(item), 0, 'plan')}
         onWatch={item => { const own = track.tracksById.get(item.bgmId); setDetails(null); requestAnimeWatch(asCalendarItem(item), own ? watchEp(own) : undefined) }}
         onSharedSaved={() => { viewCache.clear(); load({ kind: 'first' }) }}
@@ -358,7 +390,7 @@ export function CatalogPage(): JSX.Element {
         </div>
         {fan.length > 0 && (
           <div className="catalog-fan" aria-hidden="true">
-            {fan.map((item) => <img key={item.bgmId} src={coverUrl(item.cover, item.bgmId)} alt="" draggable={false} />)}
+            {fan.map((item) => <img key={item.bgmId} src={coverUrl(item.cover, item.bgmId)} alt="" decoding="async" fetchPriority="low" draggable={false} />)}
           </div>
         )}
       </header>
@@ -400,23 +432,29 @@ export function CatalogPage(): JSX.Element {
         />
       )}
 
-      {(error || track.error) && (
-        <p className="form-note err mt8" aria-live="polite">⚠ {error ?? track.error}</p>
-      )}
-
-      {hasBefore && <div ref={beforeRef} className="catalog-before">
-        {loading === 'before' ? <Spinner size={24} /> : <button type="button" className="btn btn-ghost" onClick={() => load({ kind: 'before' })}>加载前面的番剧</button>}
+      {currentFailures.first && items.length > 0 && <div className="catalog-refresh-note">
+        <div className="catalog-pagination-content">
+          <span className="small" role="alert">目录刷新失败 · {currentFailures.first}</span>
+          <button type="button" className="btn btn-ghost" onClick={() => load({ kind: 'first' })}>重试加载目录</button>
+        </div>
       </div>}
 
-      {!ready ? (
-        <div className="page-state"><p className="faint small">番剧目录还没整理好，晚点再来</p></div>
-      ) : items.length === 0 && loading ? (
-        <div className="page-state"><Spinner size={36} /><p className="faint small">纱雾正在翻目录…</p></div>
-      ) : items.length === 0 && !error ? (
+      {hasBefore && <div ref={beforeRef} className="catalog-before catalog-pagination">
+        <CatalogPagination direction="before" busy={loading === 'before'} disabled={loading !== null} failure={currentFailures.before} onLoad={() => load({ kind: 'before' })} />
+      </div>}
+
+      {items.length === 0 && loading ? (
+        <div className="page-state" role="status"><Spinner size={36} /><p className="faint small">正在加载番剧目录…</p></div>
+      ) : items.length === 0 && currentFailures.first ? (
+        <div className="page-state catalog-initial-error">
+          <p className="small" role="alert">目录加载失败 · {currentFailures.first}</p>
+          <button type="button" className="btn" onClick={() => load({ kind: 'first' })}>重试加载目录</button>
+        </div>
+      ) : items.length === 0 ? (
         <div className="page-state"><p className="faint small">{maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
       ) : (
         <CatalogGrid key={`${range.key}:${range.revision}`} items={items} stale={stale} restoreId={range.restoreId}
-          atStart={range.start === 0} onBrowse={bookmarkKey && !stale && range.key === viewKey && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
+          atStart={range.start === 0} onBrowse={bookmarkKey && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
           render={item => (
           <Poster
             key={item.bgmId}
@@ -441,10 +479,8 @@ export function CatalogPage(): JSX.Element {
       )}
 
       {hasMore && (
-        <div ref={moreRef} className="trk-more">
-          {loading === 'after' ? <Spinner size={24} /> : (
-            <button type="button" className="btn btn-ghost" onClick={() => load({ kind: 'after' })}>加载更多</button>
-          )}
+        <div ref={moreRef} className="trk-more catalog-pagination">
+          <CatalogPagination direction="after" busy={loading === 'after'} disabled={loading !== null} failure={currentFailures.after} onLoad={() => load({ kind: 'after' })} />
         </div>
       )}
     </div>

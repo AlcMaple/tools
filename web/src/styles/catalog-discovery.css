@@ -42,7 +42,15 @@
   color: var(--ink);
   font-size: 13px;
 }
-.catalog-before { display: grid; min-height: 46px; place-items: center; }
+.catalog-page .catalog-pagination { display: grid; min-height: 66px; place-items: center; }
+.catalog-pagination-content { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 10px; text-align: center; }
+.catalog-pagination-content [role="alert"], .catalog-initial-error [role="alert"] { color: var(--sakura); }
+.catalog-refresh-note { position: relative; z-index: 2; }
+.catalog-refresh-note .catalog-pagination-content {
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 100%; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+}
 
 .catalog-planning { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
 .catalog-length { width: 150px; }

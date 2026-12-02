@@ -199,9 +199,14 @@ export function getCatalogDetails(id: number, adult: boolean, viewerId?: number,
 
 // 目录快照：3 万行每次请求都在 SQLite 里全表扫两遍（计数 + 排序取页）再在 JS 里按题材扫一遍，
 // 线上一次切换要等几百毫秒到秒级。排序键、可见性和生效标签只在索引换新（句柄变了）或管理员改标签时才变，
-// 所以整表只读一次、两种排序预排好，请求里只做内存过滤，再按 id 取这一页 48 行
+// 整表两种排序预排好，同一组条件复用匹配的 ID，卡片资料每页从当前数据读取
 interface SnapshotEntry { id: number; eps: number; endDate: string; year: string; visible: boolean; tags: string[] }
-interface CatalogSnapshot { handle: object | null; overrides: number; sharedVersion: number; byScore: SnapshotEntry[]; byDate: SnapshotEntry[]; scoreRank: Map<number, number>; dateRank: Map<number, number>; genres: { guest: TagCount[]; adult: TagCount[] } }
+interface CatalogSnapshot {
+  handle: object | null; overrides: number; sharedVersion: number; byScore: SnapshotEntry[]; byDate: SnapshotEntry[]
+  scoreRank: Map<number, number>; dateRank: Map<number, number>; genres: { guest: TagCount[]; adult: TagCount[] }
+  matchedIds: Map<string, number[]>
+}
+const MATCHED_VIEWS_MAX = 12
 
 // 快捷题材：收录部数够门槛的标签才露出来，按部数从多到少。频次最高的有一大半是 TV / 短片 / 年份 / 制作公司这类形式标签，
 // 不是题材，所以由管理员逐个决定显示还是隐藏；纯年份标签默认隐藏，其余默认显示，管理员改过的以表里为准。
@@ -268,7 +273,8 @@ function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapsho
   const byScore = [...keyed].sort((a, b) => b.enough - a.enough || b.score - a.score || cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date)).map((k) => k.entry)
   const byDate = [...keyed].sort((a, b) => cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date) || b.score - a.score).map((k) => k.entry)
   const rank = (list: SnapshotEntry[]): Map<number, number> => new Map(list.map((e, i) => [e.id, i]))
-  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate), genres: { guest: tagCounts(byScore.filter((e) => e.visible)), adult: tagCounts(byScore) } }
+  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate),
+    genres: { guest: tagCounts(byScore.filter((e) => e.visible)), adult: tagCounts(byScore) }, matchedIds: new Map() }
   return snapshot
 }
 
@@ -288,13 +294,12 @@ export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; 
   const hasTags = include.length > 0 || exclude.length > 0
   const tagMatch = (e: SnapshotEntry): boolean => include.every((tag) => e.tags.includes(tag)) && !exclude.some((tag) => e.tags.includes(tag))
   const asItem = (row: IndexRow | SharedAnimeRow): CatalogItem => 'author_id' in row ? toSharedItem(row, opts.viewerId, opts.admin) : toItem(row, opts.admin)
-  const windowOf = <T,>(entries: T[], idOf: (entry: T) => number): { page: T[]; position?: CatalogPosition | null } => {
+  const windowOf = (entries: number[]): { page: number[]; position?: CatalogPosition | null } => {
     if (!opts.around) return { page: entries.slice(opts.offset, opts.offset + opts.limit) }
     // 先做与普通翻页完全相同的可见性、筛选和排序，再按书签顺序找第一个仍在列表里的作品
     const candidates = new Set(opts.around)
     const ranks = new Map<number, number>()
-    for (const [rank, entry] of entries.entries()) {
-      const id = idOf(entry)
+    for (const [rank, id] of entries.entries()) {
       if (candidates.has(id)) ranks.set(id, rank)
       if (ranks.size === candidates.size) break
     }
@@ -306,28 +311,27 @@ export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; 
     }
     return { page: [], position: null }
   }
-  if (opts.q.trim()) {
-    const shown = opts.adult ? '1' : visibleSql()
-    // 题材和篇幅条件都在搜索截断 120 条之前收窄，避免不相干的高分条目挤掉目标
-    const candidateIds = hasTags || hasPlanning ? snap.byScore.filter((e) => (opts.adult || e.visible) && tagMatch(e) && planningMatch(e)).map((e) => e.id) : undefined
-    const one = h?.prepare(`SELECT ${cols} FROM anime WHERE bgm_id = ? AND ${shown}`)
-    const indexRows = one ? searchAnime(opts.q, 120, opts.year, candidateIds)
-      .map((hit) => one.get(hit.bgmId) as IndexRow | undefined)
-      .filter((row): row is IndexRow => !!row) : []
-    const sharedRows = searchSharedAnime(opts.q, 120, opts.adult, opts.year, candidateIds)
-      .map(hit => findSharedAnime(hit.bgmId)).filter((row): row is SharedAnimeRow => !!row)
-    const rows = [...indexRows, ...sharedRows]
-    // 搜索先按相关度截出前 120 条候选，再按用户选的排序重排，否则「最新」在搜索时没有效果
+  const q = opts.q.trim()
+  const key = JSON.stringify([opts.adult, opts.sort, q, opts.year, maxEps, finished ? today : '', [...include].sort(), [...exclude].sort()])
+  let matched = snap.matchedIds.get(key)
+  if (matched) snap.matchedIds.delete(key)
+  else if (q) {
+    // 题材和篇幅先收窄，再按相关度截候选，最后按用户的排序重排。
+    const candidateIds = hasTags || hasPlanning ? snap.byScore.filter(e => (opts.adult || e.visible) && tagMatch(e) && planningMatch(e)).map(e => e.id) : undefined
+    const visible = h?.prepare(`SELECT 1 FROM anime WHERE bgm_id = ? AND ${opts.adult ? '1' : visibleSql()}`)
+    const indexIds = visible ? searchAnime(q, 120, opts.year, candidateIds).map(hit => hit.bgmId).filter(id => visible.get(id)) : []
+    const sharedIds = searchSharedAnime(q, 120, opts.adult, opts.year, candidateIds).map(hit => hit.bgmId)
     const order = opts.sort === 'date' ? snap.dateRank : snap.scoreRank
-    rows.sort((a, b) => (order.get(a.bgm_id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.bgm_id) ?? Number.MAX_SAFE_INTEGER))
-    const { page, position } = windowOf(rows, r => r.bgm_id)
-    return { ready: true, total: rows.length, items: page.map(asItem), covered, admin: opts.admin, genres, planningReady, position }
+    matched = [...indexIds, ...sharedIds].sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER))
+  } else {
+    const year = opts.year > 0 ? String(opts.year) : ''
+    matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
+      .filter(e => (opts.adult || e.visible) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e))
+      .map(e => e.id)
   }
-  const year = opts.year > 0 ? String(opts.year) : ''
-  const matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
-    .filter((e) => (opts.adult || e.visible) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e))
-  const { page, position } = windowOf(matched, e => e.id)
-  const ids = page.map(e => e.id)
+  snap.matchedIds.set(key, matched)
+  if (snap.matchedIds.size > MATCHED_VIEWS_MAX) snap.matchedIds.delete(snap.matchedIds.keys().next().value!)
+  const { page: ids, position } = windowOf(matched)
   const indexRows = h ? h.prepare(`SELECT ${cols} FROM anime WHERE bgm_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as IndexRow[] : []
   const byId = new Map(indexRows.map((r) => [r.bgm_id, r]))
   const rows = ids.map(id => isSharedAnimeId(id) ? findSharedAnime(id) : byId.get(id)).filter((r): r is IndexRow | SharedAnimeRow => !!r)

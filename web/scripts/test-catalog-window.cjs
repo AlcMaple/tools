@@ -21,6 +21,7 @@ async function fixture() {
   const rows = Array.from({ length: TOTAL }, (_, i) => item(i + 1))
   const requests = []
   const resume = { active: false, owner: 1, removed: new Set(), delayOffset: -1 }
+  const paging = { active: false, after: null, trackFailures: 0 }
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -53,14 +54,22 @@ async function fixture() {
         })
       }
       requests.push({ sort, offset, limit })
-      const count = sort === 'date' ? SMALL : TOTAL
+      if (paging.active && offset === 48 && paging.after) {
+        await paging.after
+        return json({ error: '目录维护中，请稍后再试' }, 503)
+      }
+      const count = paging.active || sort === 'date' ? SMALL : TOTAL
       // 只把已翻过的条目一次注入，避免慢测 624 次网络往返；最后一批仍走正式的自动续载
-      const end = sort === 'score' && offset === 0 ? SEED : Math.min(count, offset + limit)
+      const end = !paging.active && sort === 'score' && offset === 0 ? SEED : Math.min(count, offset + limit)
       return json({ ready: true, total: count, items: rows.slice(offset, end), covered: 0, admin: false, genres: [], planningReady: true })
     }
     const details = /^\/api\/catalog\/(\d+)\/details$/.exec(path)
     if (details) return json({ item: rows[Number(details[1]) - 1], aliases: [], summary: '合成测试简介', summaryStatus: 'available' })
     if (path === '/api/auth/me') return json({ id: resume.owner, username: 'testcatalog' + resume.owner, hasSecurity: true, hasEmail: false, hasPassword: true })
+    if (path === '/api/tracks' && paging.active) {
+      paging.trackFailures++
+      return json({ error: '请求超时，请检查网络后重试' }, 503)
+    }
     if (path === '/api/tracks' || path === '/api/tracks/revision') return json({ data: [], rev: 1, viewRev: 1 })
     if (path === '/api/xifan/bindings' || path === '/api/girigiri/bindings') return json({ data: {} })
     if (path === '/api/calendar') return json({ data: [], updatedAt: Date.now(), fromCache: true })
@@ -81,7 +90,7 @@ async function fixture() {
     }
   })
   await new Promise(ok => server.listen(0, '127.0.0.1', ok))
-  return { origin: 'http://127.0.0.1:' + server.address().port, resume, requests, close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }) }
+  return { origin: 'http://127.0.0.1:' + server.address().port, resume, paging, requests, close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }) }
 }
 
 function locate(target) {
@@ -105,7 +114,7 @@ function locate(target) {
 }
 
 async function browser(fixture, data) {
-  const { origin, resume, requests: recorded } = fixture
+  const { origin, resume, paging, requests: recorded } = fixture
   const executable = process.env.CHROME_BIN || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
     : process.platform === 'win32'
@@ -188,6 +197,51 @@ async function browser(fixture, data) {
     }
     const closeTab = () => send('Target.closeTarget', { targetId })
     if (!process.argv.includes('--resume-only')) {
+      paging.active = true
+      let releasePage
+      try {
+        await openCatalog()
+        await waitFor(async () => (await snap())?.mounted > 0 && paging.trackFailures > 0, 'catalog and unavailable tracking status')
+        await settled()
+        assert.equal(await read('!!document.querySelector(".catalog-page > .form-note.err")'), false)
+        const expected = [{ sort: 'score', offset: 0, limit: 48 }]
+        assert.deepEqual(await requests(), expected)
+        paging.after = new Promise(resolve => { releasePage = resolve })
+        const edge = 'document.querySelector(".catalog-page > .trk-more")'
+        const gap = edge + '.getBoundingClientRect().top - innerHeight'
+        await go((await read(gap + ' + scrollY')) - 1200)
+        const batch = { sort: 'score', offset: 48, limit: SMALL - 48 }
+        expected.push(batch)
+        await waitFor(() => recorded.length === expected.length, 'start loading while still far from the end')
+        assert((await read(gap)) > 600, 'next page must start earlier than the old threshold')
+        assert.equal(await read(edge + '.querySelector("[role=status]").textContent'), '正在加载更多番剧…')
+        await go((await snap()).height)
+        const beforeFailure = await snap()
+        releasePage()
+        await waitFor(() => read(edge + '.querySelector("[role=alert]")?.textContent.includes("目录维护中")'), 'paging error stays at the end')
+        assert.equal((await snap()).first.id, beforeFailure.first.id)
+        await go(0)
+        assert.equal(await read('!!document.querySelector(".catalog-page > .form-note.err")'), false)
+        await go((await snap()).height)
+        assert.deepEqual(await requests(), expected, 'scrolling through a 503 must never cause an automatic retry')
+        paging.after = null
+        await read(edge + '.querySelector("button").click();true')
+        expected.push(batch)
+        await waitFor(() => read('!' + edge), 'manual retry appends all remaining titles')
+        await go((await snap()).height)
+        assert.equal((await snap()).last, SMALL)
+        assert.deepEqual(await requests(), expected)
+        console.log('PASS 追番状态超时不占目录提示；下一批提前请求且一次取完；503 原位保留卡片，只在手动重试后恢复')
+        await closeTab()
+      } finally {
+        releasePage?.()
+        paging.active = false
+        paging.after = null
+        recorded.length = 0
+      }
+      if (process.argv.includes('--paging-only')) return
+    }
+    if (!process.argv.includes('--resume-only')) {
     await openCatalog()
     await waitFor(async () => (await snap())?.mounted > 0, 'initial scored catalog')
     await settled()
@@ -246,16 +300,13 @@ async function browser(fixture, data) {
     assert(sorted.height < 15000 && sorted.first?.id === 1)
     const sortedRequests = [...firstRequests, { sort: 'date', offset: 0, limit: 48 }]
     assert.deepEqual(await requests(), sortedRequests)
-    for (const offset of [48, 96]) {
-      await go((await snap()).height)
-      sortedRequests.push({ sort: 'date', offset, limit: 48 })
-      await waitFor(async () => (await requests()).length >= sortedRequests.length, 'automatic batch at ' + offset)
-      await settled()
-    }
+    await go((await snap()).height)
+    sortedRequests.push({ sort: 'date', offset: 48, limit: SMALL - 48 })
+    await waitFor(() => read('!document.querySelector(".catalog-page > .trk-more")'), 'next batch reaches the end')
     await go((await snap()).height)
     assert.equal((await snap()).last, SMALL)
     assert.deepEqual(await requests(), sortedRequests)
-    console.log('PASS 离屏不关闭片源选择；排序后 0、48、96 各取一次，续载到末尾')
+    console.log('PASS 离屏不关闭片源选择；排序后在两次请求内续载到末尾')
     await closeTab()
     }
 
