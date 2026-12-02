@@ -55,6 +55,11 @@ const filmReleases = [
   row(41, '[发布组][名侦探柯南][剧场版1 计时引爆摩天楼][1080P]'),
   row(42, '【发布组】【名探偵コナン】【劇場版】【01】【計時引爆摩天樓/時計じかけの摩天楼】【BDRip】'),
 ]
+const customWord = '摩天楼重扫版'
+const customTerms = [customWord, 'T + A & B']
+const keywordCandidate = row(51, `[发布组] ${customWord} - 02 [1080P]`)
+const keywordConfirmed = row(52, `[发布组] ${customWord} - 01 [1080P]`, film.id)
+const keywordNext = row(53, `[另一发布组] ${customWord} [BDRip]`)
 const feedTitle = '[ANi] 銀河之旅 - 02 [1080P][CHT].mp4'
 const feed = (title: string, n: number) => `<item><title><![CDATA[${title}]]></title><link>https://resources.ani.rip/2023-10/${n}?d=mp4</link></item>`
 globalThis.fetch = async input => {
@@ -70,7 +75,9 @@ globalThis.fetch = async input => {
   }
   const q = url.searchParams
   const second = q.get('page') === '2'
-  const items = q.get('subject') === '7101' ? (second ? [row(5, '银河之旅 [01]', 7101)] : releases)
+  const customSearch = q.getAll('include').includes(customWord)
+  const items = customSearch ? (second ? [keywordNext] : [keywordCandidate, keywordConfirmed])
+    : q.get('subject') === '7101' ? (second ? [row(5, '银河之旅 [01]', 7101)] : releases)
     : q.get('subject') === '104' ? [row(31, '公开原名 S02 - 01', 104), row(32, '未核实的同名发布', 0)]
     : q.getAll('include').includes('计时引爆摩天楼') ? [
       ...filmReleases, wrongMovie, row(43, '[发布组][名侦探柯南][剧场版1 计时引爆摩天楼][预告]'),
@@ -87,7 +94,7 @@ globalThis.fetch = async input => {
       row(13, '星际旅人 TV + 剧场版 + 音乐'), row(14, '星际旅人', 999), row(15, '星际旅人 剧场版 - 01'),
       row(16, 'Star Voyage (2019) - 01'), row(17, 'Star Voyage 外传 - 02'),
     ] : []
-  return Response.json({ status: 'OK', resources: items, pagination: { complete: second || q.get('subject') !== '7101' } })
+  return Response.json({ status: 'OK', resources: items, pagination: { complete: second || (!customSearch && q.get('subject') !== '7101') } })
 }
 const get = (id: number, suffix = '', init?: RequestInit) => fixture.originalFetch(`${fixture.origin}/api/catalog/${id}/downloads${suffix}`, init)
 const list = async (id: number, source: string): Promise<DownloadResults> => {
@@ -192,6 +199,7 @@ if (process.argv.includes('--serve')) {
     assert.equal(lookups.length, 0)
     await dialog.getByRole('button', { name: '下载资源' }).click()
     await dialog.getByRole('heading', { name: '整季合集' }).waitFor()
+    await dialog.getByText('按 Bangumi 编号 7101 搜索', { exact: true }).waitFor()
     assert.equal(await dialog.getByRole('button', { name: '补充链接' }).count(), 0)
     const season = dialog.locator('section').filter({ has: page.getByRole('heading', { name: '整季合集' }) })
     assert((await season.getByRole('link', { name: '打开下载器' }).getAttribute('href'))?.startsWith('magnet:?xt='))
@@ -235,6 +243,44 @@ if (process.argv.includes('--serve')) {
     await withinCard(archived)
     assert.equal(lookups.length, beforeHistory)
     await openFrom(archived, '往期新番', '往期新番 - 01 [1080p]', 7111, false, { seasonKey: '2023-07' })
+
+    await page.goto(fixture.browserOrigin + '/__agent-test/login/bob')
+    await page.goto(fixture.browserOrigin + '/#/anime')
+    await page.setViewportSize({ width: 390, height: 840 })
+    await downloadButton(film.title).click()
+    await dialog.getByText(filmReleases[0].title, { exact: true }).waitFor()
+    const currentKeywords = dialog.getByRole('list', { name: '当前搜索关键词' })
+    await currentKeywords.getByText('计时引爆摩天楼', { exact: true }).waitFor()
+    const beforeKeywords = lookups.length
+    await dialog.getByRole('button', { name: '修改关键词', exact: true }).click()
+    const keywordEditor = dialog.getByRole('textbox', { name: '关键词', exact: true })
+    assert((await keywordEditor.inputValue()).split('\n').includes('计时引爆摩天楼'))
+    assert(await keywordEditor.evaluate(el => {
+      const container = el.closest('.download-search')!
+      return container.scrollWidth <= container.clientWidth
+    }))
+    await keywordEditor.fill('')
+    await dialog.getByRole('button', { name: '搜索', exact: true }).click()
+    await dialog.getByText('请填写关键词', { exact: true }).waitFor()
+    await keywordEditor.fill(customTerms.join('\n'))
+    assert.equal(lookups.length, beforeKeywords)
+    if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'download-keywords-mobile.png') })
+    await dialog.getByRole('button', { name: '搜索', exact: true }).click()
+    const keywordCandidates = dialog.getByRole('region', { name: '关键词候选' })
+    await keywordCandidates.getByText(keywordCandidate.title, { exact: true }).waitFor()
+    assert.equal(await keywordCandidates.getByText(keywordConfirmed.title, { exact: true }).count(), 0)
+    assert.deepEqual(await currentKeywords.getByRole('listitem').allTextContents(), customTerms)
+    await dialog.getByRole('button', { name: '更多 AnimeGarden 发布' }).click()
+    await keywordCandidates.getByText(keywordNext.title, { exact: true }).waitFor()
+    await dialog.getByRole('button', { name: '恢复自动搜索', exact: true }).click()
+    await dialog.getByText(filmReleases[0].title, { exact: true }).waitFor()
+    assert.equal(await keywordCandidates.count(), 0)
+    assert.deepEqual(lookups.slice(beforeKeywords).map(url => [url.searchParams.get('source'), url.searchParams.get('page'), url.searchParams.getAll('keyword')]),
+      [['garden', '1', customTerms], ['garden', '2', customTerms], ['garden', '1', []]])
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    console.log('PASS browser keyword display, edit, explicit search, pagination and reset on mobile')
+
     await page.goto(fixture.browserOrigin + '/__agent-test/login/alice')
     const beforeTracks = lookups.length
     const tracked = downloadButton('银河之旅')
@@ -412,6 +458,7 @@ if (process.argv.includes('--serve')) {
 
     const [garden, again, ani] = await Promise.all([list(7101, 'garden'), list(7101, 'garden'), list(7101, 'ani')])
     assert.deepEqual(garden, again)
+    assert.deepEqual(garden.search, { mode: 'subject', suggestions: ['银河之旅', '银河旅行'] })
     assert.equal(garden.more, true)
     const season = garden.items.find(r => r.group === 'season')!
     assert.equal(season.id, '0'.repeat(40))
@@ -440,7 +487,38 @@ if (process.argv.includes('--serve')) {
     assert.equal(calls.length - beforeFilm, 2)
     assert.equal(filmById.searchParams.get('subject'), String(film.id))
     assert.ok(['计时引爆摩天楼', '引爆摩天楼', '時計じかけの摩天楼'].every(name => filmByName.searchParams.getAll('include').includes(name)))
+    assert.deepEqual(movie.search, { mode: 'names', keywords: filmByName.searchParams.getAll('include') })
     console.log('PASS movie subtitle fallback without extra requests; rejects other films, trailers, suffix lookalikes and another year')
+
+    const beforeCustom = calls.length
+    const keywordQuery = new URLSearchParams({ source: 'garden' })
+    for (const word of [` ${customWord} `, customTerms[1], customWord]) keywordQuery.append('keyword', word)
+    const customResponse = await get(film.id, '?' + keywordQuery, { headers: { cookie: member } })
+    assert.equal(customResponse.status, 200)
+    const custom = await customResponse.json() as DownloadResults
+    assert.deepEqual(custom.search, { mode: 'keywords', keywords: customTerms })
+    assert.equal(custom.more, true)
+    assert.deepEqual(custom.items.map(r => [r.title, r.group, r.keywordOnly ?? false]), [
+      [keywordCandidate.title, 'other', true], [keywordConfirmed.title, 'episode', false],
+    ])
+    assert.equal(calls.length - beforeCustom, 1)
+    assert.equal(calls.at(-1)!.searchParams.has('subject'), false)
+    assert.deepEqual(calls.at(-1)!.searchParams.getAll('include'), customTerms)
+    const guestKeyword = await (await get(film.id, '?' + keywordQuery)).json() as DownloadResults
+    assert.deepEqual(guestKeyword.items.map(r => r.title), [keywordConfirmed.title])
+    assert.equal(guestKeyword.loginForKeywordCandidates, true)
+    assert.equal(calls.length - beforeCustom, 1)
+    keywordQuery.set('page', '2')
+    const nextKeywords = await (await get(film.id, '?' + keywordQuery, { headers: { cookie: member } })).json() as DownloadResults
+    assert.deepEqual(nextKeywords.items.map(r => r.title), [keywordNext.title])
+    assert.equal(nextKeywords.more, false)
+    assert.deepEqual(calls.at(-1)!.searchParams.getAll('include'), customTerms)
+    const countBeforeInvalid = calls.length
+    for (const query of ['?source=garden&keyword=%20', '?source=garden&keyword=' + 'a'.repeat(161), '?source=ani&keyword=film']) {
+      assert.equal((await get(film.id, query)).status, 400)
+    }
+    assert.equal(calls.length, countBeforeInvalid)
+    console.log('PASS keyword terms, paging, one search per query, validation and guest candidate visibility')
 
     Date.now = () => realNow() + 21 * 60_000
     detailFailure = true

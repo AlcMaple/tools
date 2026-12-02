@@ -18,11 +18,26 @@ export interface Release extends DownloadLink {
   pageUrl?: string
   torrentUrl?: string
   nameMatch?: boolean
+  keywordOnly?: boolean
 }
 
-export interface DownloadResults { items: Release[]; more?: boolean; warning?: string }
+export type DownloadSearch =
+  | { mode: 'subject'; suggestions: string[] }
+  | { mode: 'names' | 'keywords'; keywords: string[] }
+
+export interface DownloadResults { items: Release[]; more?: boolean; warning?: string; search?: DownloadSearch; loginForKeywordCandidates?: boolean }
 export interface ManualDownloads { revision: string; links: DownloadLink[] }
 export interface DownloadPanelData extends ManualDownloads { canEdit: boolean; episodes: number }
+
+export function downloadKeywords(values: readonly string[]): string[] | string {
+  const keywords = [...new Set(values.map(value => value.trim()).filter(Boolean))]
+  if (!keywords.length) return '请填写关键词'
+  if (keywords.length > 16) return '最多可填写 16 个关键词'
+  if (keywords.some(word => word.length > 160)) return '每个关键词最多 160 个字符'
+  if (keywords.some(word => /\p{Cc}/u.test(word))) return '每行请填写一个关键词'
+  if (new URLSearchParams(keywords.map(word => ['keyword', word])).toString().length > 6000) return '关键词太长，请删减后再搜'
+  return keywords
+}
 
 export function infoHash(value: string): string {
   if (!/^magnet:\?/i.test(value) || value.length > 16384) return ''

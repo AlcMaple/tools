@@ -1,5 +1,6 @@
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { isCatalogPositionIds } from '../shared/catalog-position'
+import { downloadKeywords } from '../shared/catalog-downloads'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { isAdminUid } from './admin'
@@ -253,21 +254,25 @@ async function catalogSubjectTarget(c: Context, edit = false) {
   const { ready, subject } = downloadSubject(id, session?.uid, season)
   if (!ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!subject) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
-  return { id, subject, panel: { canEdit, episodes: subject.item.eps } }
+  return { id, subject, signedIn: !!session, panel: { canEdit, episodes: subject.item.eps } }
 }
 
 app.get('/api/catalog/:id/downloads', async (c) => {
   const target = await catalogSubjectTarget(c)
   if (target instanceof Response) return target
   const source = c.req.query('source') ?? 'manual'
+  const rawKeywords = c.req.queries('keyword')
+  if (rawKeywords && source !== 'garden') return c.json({ error: '关键词搜索仅适用于 AnimeGarden' }, 400)
   if (source === 'manual') return c.json({ ...readManual(target.id), ...target.panel })
   const page = Number(c.req.query('page') ?? 1)
   if ((source !== 'garden' && source !== 'ani') || !Number.isSafeInteger(page) || page < 1 || page > 1000 || (source === 'ani' && page !== 1)) return c.json({ error: '下载来源或页码不正确' }, 400)
+  const keywords = rawKeywords && downloadKeywords(rawKeywords)
+  if (typeof keywords === 'string') return c.json({ error: keywords }, 400)
   if (rateLimited(`catalog-downloads:${clientIp(c)}`, 60, 60_000)) {
     c.header('Retry-After', '60')
     return c.json({ error: '这一分钟查询下载资源的次数已用完' }, 429)
   }
-  return c.json(await findDownloads(target.subject, source, page))
+  return c.json(await findDownloads(target.subject, source, page, keywords && { keywords, allowCandidates: target.signedIn }))
 })
 
 // 管理员手改卡片：中文名、标签、封面。改的是全站共用的目录，不是某个用户自己的追番

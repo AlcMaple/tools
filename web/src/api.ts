@@ -96,8 +96,7 @@ export function fetchCatalogDetails(bgmId: number, signal: AbortSignal): Promise
 }
 
 export class DownloadConflict extends Error {}
-async function catalogDownloadApi<T>(id: number, params: Record<string, string>, init: RequestInit, season?: string): Promise<T> {
-  const query = new URLSearchParams(params)
+async function catalogDownloadApi<T>(id: number, query: URLSearchParams, init: RequestInit, season?: string): Promise<T> {
   if (season) query.set('season', season)
   const search = query.toString()
   return readApi(`/api/catalog/${id}/downloads${search ? '?' + search : ''}`, init, async res => {
@@ -109,12 +108,15 @@ async function catalogDownloadApi<T>(id: number, params: Record<string, string>,
     return res.json() as Promise<T>
   }, 40_000)
 }
-export const fetchDownloadReleases = (id: number, source: 'garden' | 'ani', page: number, signal: AbortSignal, season?: string): Promise<DownloadResults> =>
-  catalogDownloadApi(id, { source, page: String(page) }, { signal }, season)
+export function fetchDownloadReleases(id: number, source: 'garden' | 'ani', page: number, signal: AbortSignal, season?: string, keywords?: string[]): Promise<DownloadResults> {
+  const query = new URLSearchParams({ source, page: String(page) })
+  for (const word of keywords ?? []) query.append('keyword', word)
+  return catalogDownloadApi(id, query, { signal }, season)
+}
 export const fetchManualDownloads = (id: number, signal: AbortSignal, season?: string): Promise<DownloadPanelData> =>
-  catalogDownloadApi(id, {}, { signal }, season)
+  catalogDownloadApi(id, new URLSearchParams(), { signal }, season)
 export const saveManualDownloads = (id: number, data: ManualDownloads, season?: string): Promise<DownloadPanelData> =>
-  catalogDownloadApi(id, {}, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, season)
+  catalogDownloadApi(id, new URLSearchParams(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, season)
 
 async function catalogEdit(path: string, init: RequestInit): Promise<CatalogItem> {
   const res = await fetch(`/api/catalog/${path}`, init)

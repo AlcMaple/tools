@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { coverageLabel, DOWNLOAD_KINDS, infoHash, type DownloadGroup, type DownloadLink, type DownloadPanelData, type DownloadResults, type Release } from '../shared/catalog-downloads'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { coverageLabel, DOWNLOAD_KINDS, downloadKeywords, infoHash, type DownloadGroup, type DownloadLink, type DownloadPanelData, type DownloadResults, type DownloadSearch, type Release } from '../shared/catalog-downloads'
 import { DownloadConflict, fetchDownloadReleases, fetchManualDownloads, saveManualDownloads } from './api'
 import { Ic, Spinner } from './SketchIcon'
 
@@ -71,9 +71,55 @@ function mergePages(previous: Release[], added: Release[]): Release[] {
   for (const release of added) {
     const old = merged.get(release.id)
     if (!old) merged.set(release.id, release)
-    else merged.set(release.id, { ...(release.group === 'season' ? release : old), sources: [...new Set([...old.sources, ...release.sources])] })
+    else {
+      const preferred = release.group === 'season' || (old.keywordOnly && !release.keywordOnly) ? release : old
+      merged.set(release.id, { ...preferred, sources: [...new Set([...old.sources, ...release.sources])] })
+    }
   }
   return [...merged.values()]
+}
+
+function DownloadKeywordSearch({ id, search, onSearch }: { id: number; search?: DownloadSearch; onSearch: (words?: string[]) => void }): JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const edit = useRef<HTMLButtonElement>(null)
+  const hintId = useId()
+  return <div className="download-search">
+    <div className="download-search-heading">
+      <h3>AnimeGarden 搜索</h3>
+      <div className="download-search-actions">
+        {draft === null && search?.mode === 'keywords' && <button type="button" className="btn btn-sm btn-ghost" onClick={() => {
+          edit.current?.focus({ preventScroll: true })
+          onSearch()
+        }}>恢复自动搜索</button>}
+        <button type="button" className="btn btn-sm btn-ghost" ref={edit} aria-expanded={draft !== null} onClick={() => {
+          setError('')
+          const words = search?.mode === 'subject' ? search.suggestions : search?.keywords
+          setDraft(draft === null ? words?.join('\n') ?? '' : null)
+        }}>{draft === null ? '修改关键词' : '取消'}</button>
+      </div>
+    </div>
+    {draft !== null ? <form className="download-search-form" onSubmit={event => {
+      event.preventDefault()
+      const words = downloadKeywords(draft.split(/\r?\n/))
+      if (typeof words === 'string') { setError(words); return }
+      setDraft(null)
+      setError('')
+      edit.current?.focus({ preventScroll: true })
+      onSearch(words)
+    }}>
+      <label className="field">
+        <span className="field-label">关键词</span>
+        <textarea rows={3} maxLength={3000} value={draft} spellCheck={false} aria-invalid={!!error} aria-describedby={hintId} autoFocus onChange={event => { setDraft(event.target.value); setError('') }} />
+      </label>
+      <div className="download-search-submit">
+        <p id={hintId} className={error ? 'download-search-error' : 'muted'} aria-live="polite">{error || '每行一个关键词，匹配其中任意一项'}</p>
+        <button type="submit" className="btn btn-primary btn-sm"><Ic name="search" cls="ic ic-sm" />搜索</button>
+      </div>
+    </form> : search?.mode === 'subject' ? <p className="muted small">按 Bangumi 编号 {id} 搜索</p> : search && (
+      <ul className="download-search-terms" aria-label="当前搜索关键词">{search.keywords.map(word => <li key={word}>{word}</li>)}</ul>
+    )}
+  </div>
 }
 
 export function CatalogDownloads({ id, season }: { id: number; season?: string }): JSX.Element {
@@ -83,32 +129,48 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
   const [ani, setAni] = useState<DownloadResults | null>(null)
   const [nextPage, setNextPage] = useState(2)
   const [paging, setPaging] = useState(false)
+  const [keywords, setKeywords] = useState<string[]>()
   const [episode, setEpisode] = useState('')
   const [editing, setEditing] = useState<DownloadLink | null>(null)
   const controller = useRef<AbortController>()
+  const gardenRequest = useRef<AbortController>()
   const panel = useRef<HTMLDivElement>(null)
+  const loadGarden = useCallback(async (words?: string[], page = 1): Promise<void> => {
+    gardenRequest.current?.abort()
+    const ctl = new AbortController()
+    gardenRequest.current = ctl
+    setPaging(page > 1)
+    if (page === 1) {
+      setGarden(null)
+      setKeywords(words)
+      setNextPage(2)
+      setEpisode('')
+    }
+    try {
+      const result = await fetchDownloadReleases(id, 'garden', page, ctl.signal, season, words)
+      if (ctl.signal.aborted) return
+      setGarden(old => page === 1 ? result : {
+        ...result,
+        items: mergePages(old?.items ?? [], result.items),
+        more: result.more ?? old?.more,
+        loginForKeywordCandidates: result.loginForKeywordCandidates || old?.loginForKeywordCandidates,
+      })
+      if (result.more !== undefined) setNextPage(page + 1)
+    } catch (error) {
+      if (!ctl.signal.aborted) setGarden(old => ({ ...old, items: old?.items ?? [], warning: error instanceof Error ? error.message : '下载资源请求失败' }))
+    } finally {
+      if (!ctl.signal.aborted) setPaging(false)
+    }
+  }, [id, season])
   useEffect(() => {
     const ctl = new AbortController()
     controller.current = ctl
     const active = () => !ctl.signal.aborted
     void fetchManualDownloads(id, ctl.signal, season).then(r => { if (active()) setManual(r) }).catch((e: Error) => { if (active()) setManualError(e.message) })
-    for (const source of ['garden', 'ani'] as const) {
-      const set = source === 'garden' ? setGarden : setAni
-      void fetchDownloadReleases(id, source, 1, ctl.signal, season).then(r => { if (active()) set(r) }).catch((e: Error) => { if (active()) set({ items: [], warning: e.message }) })
-    }
-    return () => ctl.abort()
-  }, [id, season])
-  async function more(): Promise<void> {
-    const signal = controller.current!.signal
-    setPaging(true)
-    try {
-      const result = await fetchDownloadReleases(id, 'garden', nextPage, signal, season)
-      if (signal.aborted) return
-      setGarden(old => ({ ...result, items: mergePages(old?.items ?? [], result.items), more: result.more ?? old?.more }))
-      if (result.more !== undefined) setNextPage(n => n + 1)
-    } catch (e) { if (!signal.aborted) setGarden(old => ({ ...old, items: old?.items ?? [], warning: (e as Error).message })) }
-    finally { if (!signal.aborted) setPaging(false) }
-  }
+    void fetchDownloadReleases(id, 'ani', 1, ctl.signal, season).then(r => { if (active()) setAni(r) }).catch((e: Error) => { if (active()) setAni({ items: [], warning: e.message }) })
+    void loadGarden()
+    return () => { ctl.abort(); gardenRequest.current?.abort() }
+  }, [id, season, loadGarden])
   async function save(link: DownloadLink | null): Promise<void> {
     if (!manual || !editing) return
     const links = manual.links.filter(l => l.id !== editing.id)
@@ -136,26 +198,33 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
     const found = discovered.get(key)
     const match = found?.kind === link.kind ? found : undefined
     if (match) discovered.delete(key)
-    return { ...match, ...link, sources: ['管理员补充', ...(match?.sources ?? [])] }
+    return { ...match, ...link, keywordOnly: false, sources: ['管理员补充', ...(match?.sources ?? [])] }
   }) ?? []
   const all = [...supplied, ...discovered.values()]
   const loading = !garden || !ani || (!manual && !manualError)
   const errors = [...new Set([manualError, garden?.warning, ani?.warning].filter(Boolean))]
   const filtered = episode ? all.filter(l => l.group === 'season' || (l.first !== null && l.last !== null && l.first <= Number(episode) && l.last >= Number(episode))) : all
+  const candidates = filtered.filter(release => release.keywordOnly)
+  const search = garden?.search ?? (keywords ? { mode: 'keywords', keywords } as const : undefined)
+  const emptyKeywordPage = search?.mode === 'keywords' && garden?.items.length === 0 && !garden.warning && !garden.loginForKeywordCandidates
   return <div ref={panel} className="catalog-downloads">
+    <DownloadKeywordSearch key={`${id}:${season ?? ''}`} id={id} search={search} onSearch={words => void loadGarden(words)} />
     <div className="download-tools">
       {!!all.length && <label className="download-filter field-row">按集筛选<input aria-label="按集筛选" type="number" min={1} value={episode} placeholder="全部" onChange={e => setEpisode(e.target.value)} /></label>}
       {manual?.canEdit && <button type="button" className="btn btn-sm" onClick={() => edit({ id: crypto.randomUUID(), kind: 'file', url: '', title: '', group: 'other', first: null, last: null, quality: '' })}><Ic name="plus" cls="ic ic-sm" />补充链接</button>}
     </div>
     {loading && <p className="row muted small" role="status"><Spinner size={16} />正在查找下载资源…</p>}
     {errors.map((error, i) => <p className="download-warning" key={i} role="status"><Ic name="alert" cls="ic ic-sm" />{error}</p>)}
+    {emptyKeywordPage && <p className="muted" role="status">{garden.more ? 'AnimeGarden 当前页没有匹配的发布' : 'AnimeGarden 未找到匹配的发布'}</p>}
+    {garden?.loginForKeywordCandidates && <p className="muted small">登录后可查看关键词候选</p>}
     {Object.entries(GROUPS).map(([group, label]) => {
-      const rows = filtered.filter(r => r.group === group).sort((a, b) => (a.first ?? 0) - (b.first ?? 0))
+      const rows = filtered.filter(r => !r.keywordOnly && r.group === group).sort((a, b) => (a.first ?? 0) - (b.first ?? 0))
       return rows.length > 0 && <section key={group}><h3>{label}</h3><ul>{rows.map(r => <DownloadRow key={r.id} release={r} onEdit={manual?.canEdit && manual.links.some(l => l.id === r.id) ? () => edit(r) : undefined} />)}</ul></section>
     })}
-    {!loading && !filtered.length && <p className="muted">{episode ? '已列出的资源里没有这一集' : errors.length ? '目前没有可显示的链接' : garden?.more ? '当前页没有匹配的发布' : '暂未找到这部作品的下载资源'}</p>}
+    {!!candidates.length && <section aria-label="关键词候选"><h3>关键词候选</h3><p className="muted small">下载前请核对作品与集数</p><ul>{candidates.map(release => <DownloadRow key={release.id} release={release} />)}</ul></section>}
+    {!loading && !filtered.length && !emptyKeywordPage && !garden?.loginForKeywordCandidates && <p className="muted">{episode ? '已列出的资源里没有这一集' : errors.length ? '目前没有可显示的链接' : garden?.more ? '当前页没有匹配的发布' : '暂未找到这部作品的下载资源'}</p>}
     <div className="download-actions download-more">
-      {garden?.more && <button type="button" className="btn btn-sm" disabled={paging} aria-busy={paging} onClick={() => void more()}>更多 AnimeGarden 发布</button>}
+      {garden?.more && <button type="button" className="btn btn-sm" disabled={paging} aria-busy={paging} onClick={() => void loadGarden(keywords, nextPage)}>更多 AnimeGarden 发布</button>}
       <a className="download-text" href="https://open.ani.rip/" target="_blank" rel="noopener noreferrer">ANi 往期目录</a>
     </div>
     {all.some(r => r.kind === 'magnet') && <details className="download-help">

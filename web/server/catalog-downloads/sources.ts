@@ -1,5 +1,5 @@
 import { load } from 'cheerio'
-import { infoHash, type DownloadResults, type Release } from '../../shared/catalog-downloads'
+import { infoHash, type DownloadResults, type DownloadSearch, type Release } from '../../shared/catalog-downloads'
 import { httpsLink } from './links'
 import { aniSeasonFits, gardenSearchNames, matchesRelease, releaseCoverage, seasonFits, subjectNames, unknownCoverage, verifiedCoverage, videoExtension, type DownloadSubject } from './match'
 import { cachedSource, SourceError, sourceReason } from './source-cache'
@@ -10,6 +10,7 @@ interface GardenRow {
 }
 interface GardenPage { resources: GardenRow[]; pagination: { complete: boolean } }
 interface GardenDetail { files?: { name: string }[]; hasMoreFiles?: boolean; magnets?: { name?: string; url?: string }[] }
+interface GardenKeywords { keywords: string[]; allowCandidates: boolean }
 const GARDEN = 'https://api.animes.garden'
 const FEED = 'https://api.ani.rip/ani-download.xml'
 const PAGE_SIZE = 40
@@ -34,60 +35,82 @@ const gardenDetail = cachedSource('AnimeGarden', (text): GardenDetail => {
   return body.detail
 }, 160)
 
-function listUrl(subject: DownloadSubject, page: number, byName: boolean, bundles = false): string {
+function listUrl(id: number, page: number, keywords?: string[], bundles = false): string {
   const url = new URL('/resources', GARDEN)
   url.searchParams.set('page', String(page))
   url.searchParams.set('pageSize', bundles ? '8' : String(PAGE_SIZE))
   if (bundles) url.searchParams.set('type', '合集')
   url.searchParams.set('metadata', 'true')
   url.searchParams.set('tracker', 'true')
-  if (byName) {
-    for (const name of gardenSearchNames(subject)) url.searchParams.append('include', name)
-  } else url.searchParams.set('subject', String(subject.item.bgmId))
+  if (keywords) {
+    for (const name of keywords) url.searchParams.append('include', name)
+  } else url.searchParams.set('subject', String(id))
   return url.href
 }
 
-function gardenRelease(subject: DownloadSubject, row: GardenRow): Release | null {
+function gardenRelease(subject: DownloadSubject, row: GardenRow, keywordSearch: boolean): Release | null {
   if (!row || typeof row.title !== 'string' || typeof row.magnet !== 'string' || typeof row.provider !== 'string' || !row.provider || !['动画', '動畫', '合集', '季度全集', '劇場版', '剧场版'].includes(row.type)) return null
-  if (row.subjectId && row.subjectId !== subject.item.bgmId) return null
   const hash = infoHash(row.magnet)
   if (!hash) return null
   const parsed = row.metadata?.anipar
   const coverage = releaseCoverage(row.title, subject.item.eps, parsed?.episodeRange, typeof parsed?.episode === 'number' ? parsed.episode : undefined)
-  if (coverage.group !== 'mixed' && (subject.item.name || subject.item.nameCn) && !seasonFits(subject, row.title, false)) return null
   const names = [parsed?.title, ...(Array.isArray(parsed?.titles) ? parsed.titles : [])].filter((n): n is string => typeof n === 'string')
-  if (!row.subjectId && !matchesRelease(subject, row.title, names, coverage.group === 'mixed')) return null
+  const sameWork = (!row.subjectId || row.subjectId === subject.item.bgmId)
+    && (coverage.group === 'mixed' || !(subject.item.name || subject.item.nameCn) || seasonFits(subject, row.title, false))
+    && (!!row.subjectId || matchesRelease(subject, row.title, names, coverage.group === 'mixed'))
+  if (!sameWork && !keywordSearch) return null
   const url = row.magnet + (typeof row.tracker === 'string' && row.tracker.startsWith('&') && !row.magnet.includes('&tr=') ? row.tracker : '')
-  return { id: hash, title: row.title, kind: 'magnet', url, ...coverage, nameMatch: !row.subjectId,
+  return { id: hash, title: row.title, kind: 'magnet', url, ...(sameWork ? coverage : unknownCoverage), nameMatch: sameWork && !row.subjectId,
+    ...(!sameWork ? { keywordOnly: true } : {}),
     sources: [row.provider], quality: [parsed?.file?.video?.resolution, parsed?.language, parsed?.subtitles].filter(s => typeof s === 'string').join(' '),
     pageUrl: httpsLink(row.href) || undefined }
 }
 
-async function findGarden(subject: DownloadSubject, page: number, notices: Set<string>): Promise<DownloadResults> {
-  const first = await gardenList(listUrl(subject, 1, false), notices)
-  const byName = !first.resources.length
-  if (byName && !subjectNames(subject).length) return { items: [] }
-  const list = !byName && page === 1 ? first : await gardenList(listUrl(subject, page, byName), notices)
+async function findGarden(subject: DownloadSubject, page: number, notices: Set<string>, custom?: GardenKeywords): Promise<DownloadResults> {
+  const id = subject.item.bgmId
+  const suggestions = gardenSearchNames(subject)
+  let search: DownloadSearch = custom ? { mode: 'keywords', keywords: custom.keywords } : { mode: 'subject', suggestions }
+  let list: GardenPage
+  try {
+    const first = custom ? undefined : await gardenList(listUrl(id, 1), notices)
+    if (first && !first.resources.length) {
+      if (!suggestions.length) return { items: [], search }
+      search = { mode: 'names', keywords: suggestions }
+    }
+    list = first && search.mode === 'subject' && page === 1 ? first
+      : await gardenList(listUrl(id, page, search.mode === 'subject' ? undefined : search.keywords), notices)
+  } catch (error) {
+    if (!(error instanceof SourceError)) throw error
+    notices.add(error.message)
+    return { items: [], search }
+  }
   const releases = new Map<string, Release>()
   const candidates: { release: Release; path: string; priority: number }[] = []
+  const hiddenCandidates = new Set<string>()
   function add(row: GardenRow): void {
-    const release = gardenRelease(subject, row)
+    const release = gardenRelease(subject, row, !!custom)
     if (!release) return
     const previous = releases.get(release.id)
-    if (previous) {
-      if (!previous.sources.includes(row.provider)) previous.sources.push(row.provider)
+    if (release.keywordOnly && !custom?.allowCandidates) {
+      if (!previous) hiddenCandidates.add(release.id)
       return
+    }
+    hiddenCandidates.delete(release.id)
+    if (previous) {
+      const sources = [...new Set([...previous.sources, ...release.sources])]
+      if (!previous.keywordOnly || release.keywordOnly) { previous.sources = sources; return }
+      release.sources = sources
     }
     releases.set(release.id, release)
     const batch = release.group === 'range' || /合集|全集|\bbatch\b|\bcomplete\b/i.test(row.type + ' ' + row.title)
-    if (batch && release.group !== 'mixed' && /^[a-z0-9-]+$/i.test(row.provider) && typeof row.providerId === 'string' && /^[a-z0-9-]+$/i.test(row.providerId)) {
+    if (batch && !release.keywordOnly && release.group !== 'mixed' && /^[a-z0-9-]+$/i.test(row.provider) && typeof row.providerId === 'string' && /^[a-z0-9-]+$/i.test(row.providerId)) {
       candidates.push({ release, path: `/detail/${row.provider}/${row.providerId}`, priority: release.first === 1 && release.last === subject.item.eps ? 0 : 1 })
     }
   }
   list.resources.forEach(add)
   // 连载期间同集多种字幕会占满首页，单独查一次「合集」可捞回更早发布的成套资源
-  if (page === 1 && !list.pagination.complete && !notices.size && !candidates.some(c => c.priority === 0)) {
-    try { (await gardenList(listUrl(subject, 1, byName, true), notices)).resources.forEach(add) }
+  if (!custom && page === 1 && !list.pagination.complete && !notices.size && !candidates.some(c => c.priority === 0)) {
+    try { (await gardenList(listUrl(id, 1, search.mode === 'subject' ? undefined : search.keywords, true), notices)).resources.forEach(add) }
     catch (error) { if (!(error instanceof SourceError)) throw error; notices.add(error.message) }
   }
   // 优先核对最有希望的整季，每页至多核对两份文件表。限流时已读到的发布仍可用
@@ -107,7 +130,7 @@ async function findGarden(subject: DownloadSubject, page: number, notices: Set<s
       break
     }
   }
-  return { items: [...releases.values()], more: !list.pagination.complete }
+  return { items: [...releases.values()], more: !list.pagination.complete, search, ...(hiddenCandidates.size ? { loginForKeywordCandidates: true } : {}) }
 }
 
 const aniFeed = cachedSource('ANi', (xml): { title: string; url: string }[] => {
@@ -121,11 +144,11 @@ const aniFeed = cachedSource('ANi', (xml): { title: string; url: string }[] => {
   })
 }, 1)
 
-export async function findDownloads(subject: DownloadSubject, source: 'garden' | 'ani', page: number): Promise<DownloadResults> {
+export async function findDownloads(subject: DownloadSubject, source: 'garden' | 'ani', page: number, custom?: GardenKeywords): Promise<DownloadResults> {
   const notices = new Set<string>()
   let results: DownloadResults = { items: [] }
   try {
-    if (source === 'garden') results = await findGarden(subject, page, notices)
+    if (source === 'garden') results = await findGarden(subject, page, notices, custom)
     else if (subjectNames(subject).length) {
       const entries = await aniFeed(FEED, notices)
       results.items = entries.filter(entry => aniSeasonFits(subject, entry.url) && matchesRelease(subject, entry.title, [], false)).map(({ title, url }) => ({

@@ -587,6 +587,26 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 .download-actions, .download-tools, .download-choices, .download-episodes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .download-tools { justify-content: space-between; }
 .download-tools:not(:empty), .download-warning { margin-bottom: 12px; }
+.download-search {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-2);
+}
+.download-search-heading, .download-search-actions, .download-search-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.download-search-heading, .download-search-submit { justify-content: space-between; }
+.download-search h3 { margin: 0; font-size: 14px; }
+.download-search ul.download-search-terms { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.download-search-terms li { max-width: 100%; padding: 3px 7px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--ink-sub); font-size: 12px; overflow-wrap: anywhere; }
+.download-search-form { display: grid; gap: 8px; }
+.download-search textarea { width: 100%; max-height: 12em; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; font-size: 14px; resize: vertical; }
+.download-search textarea::-webkit-scrollbar-track { margin-block: 6px; }
+.download-search :is(button, textarea):focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.download-search-submit p { font-size: 12px; }
+.download-search-error { color: var(--sakura); }
 .download-actions { margin-top: 4px; }
 .download-text { padding: 4px 3px; color: var(--teal); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .download-filter { gap: 8px; color: var(--ink-sub); font-size: 13px; }
@@ -608,6 +628,7 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 .download-save { position: relative; margin-top: 14px; }
 .download-notice { position: absolute; bottom: calc(100% + 3px); left: 0; width: max-content; max-width: 100%; background: var(--card); color: var(--sakura); font-size: 13px; }
 @media (max-width: 600px) {
+  .download-search .btn { min-height: 44px; }
   .download-actions .btn, .download-choices button, .download-text { min-height: 40px; display: inline-flex; align-items: center; }
   .download-choices button { padding-inline: 9px; }
 }
