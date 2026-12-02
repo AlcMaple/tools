@@ -4,7 +4,7 @@ import { SOURCES, coverImageProps, type SourceBinding, type SourceId, type Track
 import { Popover } from '../Popover'
 import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadDialog } from '../CatalogDialog'
-import { CatalogExternalWatch } from '../CatalogExternalWatch'
+import { CatalogExternalWatch, EXTERNAL_WATCH_EDIT_LABEL } from '../CatalogExternalWatch'
 import { toast } from '../Toast'
 import { externalWatchHref, useExternalWatch } from '../externalWatch'
 import { episodeLabel, specialAt, type EpisodeLayout } from '../../shared/episode-layout'
@@ -386,7 +386,7 @@ function TrackMenu({
           ))}
           <div className="trk-menu-sep" />
           {isCatalogAnimeId(t.bgmId) && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
-          {canEditExternalWatch && t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('external-watch')}>设置外链</button>}
+          {canEditExternalWatch && t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('external-watch')}>{EXTERNAL_WATCH_EDIT_LABEL}</button>}
           <button type="button" role="menuitem" className="trk-menu-item trk-menu-shortcut" onClick={run(onMarkGood)}>
             {t.goodEpisodes.length > 0 ? `鉴赏神回（${t.goodEpisodes.length}）` : '鉴赏神回'}
           </button>

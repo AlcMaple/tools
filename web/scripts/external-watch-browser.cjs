@@ -50,7 +50,8 @@ async function main() {
     }, scope, title, target, mobileHeight)
     await run((scope, title, target) => [...document.querySelectorAll(scope)].find(card => card.textContent.includes(title)).querySelector(target).click(), scope, title, target)
   }
-  const waitForEditor = title => waitFor(title => document.querySelector('.external-watch-edit .dlg-sub')?.textContent === title && document.querySelector('#external-watch-1'), title)
+  const waitForEditor = title => waitFor(title => document.querySelector('.external-watch-edit .dlg-title')?.textContent === '设置在线观看'
+    && document.querySelector('.external-watch-edit .dlg-sub')?.textContent === title && document.querySelector('#external-watch-1'), title)
   const openFromCard = async (scope, title, target) => {
     await clickInCard(scope, title, target, 44)
     await waitForEditor(title)
@@ -60,11 +61,11 @@ async function main() {
     await openTrackMenu(title)
     await waitFor(selector => {
       const button = [...document.querySelectorAll(selector)].find(item => item.textContent.trim() === '下载')?.nextElementSibling
-      if (button?.textContent.trim() !== '设置外链') return false
+      if (button?.textContent.trim() !== '设置在线观看') return false
       const { left, top, width, height } = button.getBoundingClientRect()
       return button.contains(document.elementFromPoint(left + width / 2, top + height / 2))
     }, menuEntries)
-    await click(menuEntries, '设置外链')
+    await click(menuEntries, '设置在线观看')
     await waitForEditor(title)
     assert.equal(await run(selector => document.querySelectorAll(selector).length, menuEntries), 0)
   }
@@ -82,8 +83,8 @@ async function main() {
   await click('a[href="/#/anime"]')
   await waitFor(() => [...document.querySelectorAll('.poster')].some(card => card.textContent.includes('测试 101')))
   await run(() => [...document.querySelectorAll('.poster')].find(card => card.textContent.includes('测试 101')).querySelector('.catalog-edit-btn').click())
-  await click('.catalog-edit button', '设置外部观看链接')
-  await waitFor(() => document.querySelector('#external-watch-1'))
+  await click('.catalog-edit button', '设置在线观看')
+  await waitForEditor('测试 101')
   await fill('#external-watch-1', 'https://example.test/ui/001')
   await waitFor(() => document.querySelector('#external-watch-2')?.value === 'https://example.test/ui/002')
   await fill('#external-watch-2', 'https://example.test/ui/010')
@@ -109,7 +110,7 @@ async function main() {
   await delay(500)
   if (process.env.EXTERNAL_WATCH_SHOT) writeFileSync(process.env.EXTERNAL_WATCH_SHOT, (await win.webContents.capturePage()).toPNG())
   await click('.external-watch-edit button', '保存链接')
-  await waitFor(() => document.body.textContent.includes('外部观看链接已保存'))
+  await waitFor(() => document.body.textContent.includes('在线观看设置已保存'))
   await click('.external-watch-edit button[aria-label="关闭"]')
   await click('.catalog-edit button[aria-label="关闭"]')
   await waitFor(() => [...document.querySelectorAll('.poster')].find(card => card.textContent.includes('测试 101'))?.querySelector('a[href$="/external-watch/7"]'))
@@ -184,7 +185,7 @@ async function main() {
   await win.loadURL(origin + '/__agent-test/login/bob')
   await waitFor(() => document.querySelector('.trk-row')?.textContent.includes('另一位用户的条目'))
   await openTrackMenu('另一位用户的条目')
-  assert.deepEqual(await run(selector => [...document.querySelectorAll(selector)].map(item => item.textContent.trim()).filter(text => text === '下载' || text === '设置外链'), menuEntries), ['下载'])
+  assert.deepEqual(await run(selector => [...document.querySelectorAll(selector)].map(item => item.textContent.trim()).filter(text => text === '下载' || text === '设置在线观看'), menuEntries), ['下载'])
   await run(() => { location.hash = '#/' })
   await waitFor(() => document.querySelector('.poster'))
   assert.equal(await run(() => document.querySelectorAll('.external-watch-cover-btn').length), 0)

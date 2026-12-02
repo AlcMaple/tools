@@ -115,7 +115,14 @@ if (process.argv.includes('--serve')) {
   const { chromium } = createRequire(import.meta.url)(process.env.DOWNLOAD_BROWSER_MODULE || 'playwright') as typeof import('playwright')
   const browser = await chromium.launch({ executablePath: process.env.DOWNLOAD_CHROME_BIN, headless: true })
   try {
-    const context = await browser.newContext({ viewport: { width: 1180, height: 840 }, permissions: ['clipboard-read', 'clipboard-write'] })
+    const context = await browser.newContext({ viewport: { width: 1180, height: 840 } })
+    await context.addInitScript(`{
+      let clipboard = ''
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        async readText() { return clipboard },
+        async writeText(text) { clipboard = text },
+      } })
+    }`)
     const payload = Buffer.from('catalog download fixture')
     await context.route('**/*', route => {
       const url = new URL(route.request().url())
@@ -202,9 +209,13 @@ if (process.argv.includes('--serve')) {
     await dialog.getByText('按 Bangumi 编号 7101 搜索', { exact: true }).waitFor()
     assert.equal(await dialog.getByRole('button', { name: '补充链接' }).count(), 0)
     const season = dialog.locator('section').filter({ has: page.getByRole('heading', { name: '整季合集' }) })
-    assert((await season.getByRole('link', { name: '打开下载器' }).getAttribute('href'))?.startsWith('magnet:?xt='))
-    await season.getByRole('button', { name: '复制磁力' }).click()
-    assert((await page.evaluate(() => navigator.clipboard.readText())).startsWith('magnet:?xt=urn:btih:'))
+    assert.equal(await dialog.getByText('打开下载器', { exact: true }).count(), 0)
+    assert.equal(await dialog.locator('a[href^="magnet:"]').count(), 0)
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '')
+    await season.getByRole('button', { name: '复制磁力', exact: true }).click()
+    await season.getByRole('button', { name: '已复制磁力', exact: true }).waitFor()
+    assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^magnet:\?xt=urn:btih:/)
+    console.log('PASS magnets are copied only on click and have no client-launch link')
     const file = dialog.getByRole('link', { name: '下载文件' })
     if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'downloads-desktop.png') })
     const download = page.waitForEvent('download')

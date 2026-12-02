@@ -6,6 +6,7 @@ import { Ic, Spinner } from './SketchIcon'
 import { toast } from './Toast'
 
 const PAGE_SIZE = 20
+export const EXTERNAL_WATCH_EDIT_LABEL = '设置在线观看'
 
 interface ExternalWatchTarget { bgmId: number; title: string; season?: string }
 
@@ -18,13 +19,13 @@ export function ExternalWatchEditButton({ bgmId, title, season, onCover = false 
       ref={trigger}
       type="button"
       className={onCover ? 'external-watch-cover-btn' : 'btn btn-sm external-watch-trigger'}
-      title="设置外部观看链接"
-      aria-label={onCover ? '设置外部观看链接' : undefined}
+      title={EXTERNAL_WATCH_EDIT_LABEL}
+      aria-label={onCover ? EXTERNAL_WATCH_EDIT_LABEL : undefined}
       aria-haspopup="dialog"
       onClick={() => setOpen(true)}
     >
       <Ic name={onCover ? 'pencil' : 'external'} cls={onCover ? 'ic' : 'ic ic-sm'} />
-      {!onCover && '设置外链'}
+      {!onCover && EXTERNAL_WATCH_EDIT_LABEL}
     </button>
     {open && <CatalogExternalWatch bgmId={bgmId} title={title} season={season} onClose={() => {
       setOpen(false)
@@ -71,7 +72,7 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
     try {
       const saved = await saveExternalWatch(bgmId, { ...config, total: value }, season)
       setConfig(saved)
-      toast('外部观看链接已保存')
+      toast('在线观看设置已保存')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败')
     } finally { setBusy(false) }
@@ -79,13 +80,13 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
 
   return createPortal(
     <div className="dlg-backdrop open" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}>
-      <div className="dlg external-watch-edit" role="dialog" aria-modal="true" aria-label="外部观看链接" onKeyDown={event => {
+      <div className="dlg external-watch-edit" role="dialog" aria-modal="true" aria-label={EXTERNAL_WATCH_EDIT_LABEL} onKeyDown={event => {
         if (event.key !== 'Escape') return
         event.stopPropagation()
         if (!busy) onClose()
       }}>
         <button type="button" className="dlg-close" disabled={busy} onClick={onClose} aria-label="关闭" autoFocus><Ic name="x" cls="ic" /></button>
-        <h3 className="dlg-title">外部观看链接</h3>
+        <h3 className="dlg-title">{EXTERNAL_WATCH_EDIT_LABEL}</h3>
         <p className="dlg-sub">{title}</p>
         {!config ? error ? <p className="form-note err" role="alert">{error}</p> : <div className="external-watch-loading"><Spinner size={24} /></div> : <>
           <div className="external-watch-toolbar">

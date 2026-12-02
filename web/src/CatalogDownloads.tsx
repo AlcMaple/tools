@@ -4,7 +4,7 @@ import { DownloadConflict, fetchDownloadReleases, fetchManualDownloads, saveManu
 import { Ic, Spinner } from './SketchIcon'
 
 const GROUPS: Record<DownloadGroup, string> = { season: '整季合集', range: '分集合集', episode: '单集', mixed: '混合收录', other: '其他发布' }
-const ACTION = { file: '下载文件', magnet: '打开下载器', torrent: '下载种子', page: '查看发布页' }
+const ACTION = { file: '下载文件', torrent: '下载种子', page: '查看发布页' }
 const SOURCES: Record<string, string> = { dmhy: '动漫花园', moe: '萌番组', mikan: '蜜柑计划' }
 
 function DownloadRow({ release, onEdit }: { release: Release; onEdit?: () => void }): JSX.Element {
@@ -18,7 +18,7 @@ function DownloadRow({ release, onEdit }: { release: Release; onEdit?: () => voi
     <strong>{release.title}</strong>
     <p className="muted small">{metadata.join(' · ')}</p>
     <div className="download-actions">
-      <a className="btn btn-sm" href={release.url} target={release.kind === 'magnet' ? undefined : '_blank'} rel="noopener noreferrer" download={release.kind === 'file' || release.kind === 'torrent' || undefined}>{ACTION[release.kind]}</a>
+      {release.kind !== 'magnet' && <a className="btn btn-sm" href={release.url} target="_blank" rel="noopener noreferrer" download={release.kind === 'file' || release.kind === 'torrent' || undefined}>{ACTION[release.kind]}</a>}
       {release.kind !== 'page' && <button className="btn btn-ghost btn-sm download-copy" type="button" onClick={() => {
         void (async () => { try { await navigator.clipboard.writeText(release.url); setCopy('ok') } catch { setCopy('manual') } })()
       }}>{copy === 'ok' ? '已复制' : '复制'}{copyLabel}</button>}
@@ -229,7 +229,7 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
     </div>
     {all.some(r => r.kind === 'magnet') && <details className="download-help">
       <summary>怎样打开磁力？</summary>
-      <p>Windows 和 macOS 都可以用 <a href="https://www.qbittorrent.org/download" target="_blank" rel="noopener noreferrer">qBittorrent</a> 或 <a href="https://transmissionbt.com/download" target="_blank" rel="noopener noreferrer">Transmission</a>。安装后点「打开下载器」，也可以复制磁力到下载器里选集</p>
+      <p>点「复制磁力」，再到下载器的新建任务中粘贴</p>
     </details>}
   </div>
 }

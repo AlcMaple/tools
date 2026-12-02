@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import type { CatalogItem } from './api'
 import { clearCatalogCover, coverUrl, saveCatalogCoverUrl, saveCatalogText, uploadCatalogCover } from './api'
 import { Ic, Spinner } from './SketchIcon'
-import { CatalogExternalWatch } from './CatalogExternalWatch'
+import { CatalogExternalWatch, EXTERNAL_WATCH_EDIT_LABEL } from './CatalogExternalWatch'
 
 const splitTags = (raw: string): string[] => raw.split(/[\s,，、]+/).map((t) => t.trim()).filter(Boolean)
 
@@ -154,7 +154,7 @@ export function CatalogEditDialog({ item, onSaved, onClose }: {
           </div>
         </div>
 
-        <button type="button" className="btn btn-sm btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>设置外部观看链接</button>
+        <button type="button" className="btn btn-sm btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>{EXTERNAL_WATCH_EDIT_LABEL}</button>
         <p className={`form-note err catalog-edit-err${error ? '' : ' is-empty'}`} aria-live="polite">{error || ' '}</p>
         <button type="button" className="btn btn-primary btn-block" disabled={!!busy} onClick={save}>{busy === 'text' ? '保存中…' : '保存'}</button>
       </div>
