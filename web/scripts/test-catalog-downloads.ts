@@ -60,6 +60,9 @@ const customTerms = [customWord, 'T + A & B']
 const keywordCandidate = row(51, `[发布组] ${customWord} - 02 [1080P]`)
 const keywordConfirmed = row(52, `[发布组] ${customWord} - 01 [1080P]`, film.id)
 const keywordNext = row(53, `[另一发布组] ${customWord} [BDRip]`)
+const episodeKeyword = '银河之旅 合成字幕'
+const alternateFirst = row(54, '[合成字幕] 银河之旅 - 01 [1080P]', 7101)
+const alternateSecond = row(55, '[合成字幕] 银河之旅 - 02 [1080P]', 7101)
 const feedTitle = '[ANi] 銀河之旅 - 02 [1080P][CHT].mp4'
 const feed = (title: string, n: number) => `<item><title><![CDATA[${title}]]></title><link>https://resources.ani.rip/2023-10/${n}?d=mp4</link></item>`
 globalThis.fetch = async input => {
@@ -77,6 +80,7 @@ globalThis.fetch = async input => {
   const second = q.get('page') === '2'
   const customSearch = q.getAll('include').includes(customWord)
   const items = customSearch ? (second ? [keywordNext] : [keywordCandidate, keywordConfirmed])
+    : q.getAll('include').includes(episodeKeyword) ? [alternateFirst, alternateSecond]
     : q.get('subject') === '7101' ? (second ? [row(5, '银河之旅 [01]', 7101)] : releases)
     : q.get('subject') === '104' ? [row(31, '公开原名 S02 - 01', 104), row(32, '未核实的同名发布', 0)]
     : q.getAll('include').includes('计时引爆摩天楼') ? [
@@ -195,6 +199,12 @@ if (process.argv.includes('--serve')) {
     const title = page.getByRole('button', { name: '查看 银河之旅 的简介', exact: true }).first()
     await title.click()
     const dialog = page.getByRole('dialog')
+    const episodeFilter = dialog.getByLabel('按集筛选')
+    async function replaceKeywords(words: string): Promise<void> {
+      await dialog.getByRole('button', { name: '修改关键词', exact: true }).click()
+      await dialog.getByRole('textbox', { name: '关键词', exact: true }).fill(words)
+      await dialog.getByRole('button', { name: '搜索', exact: true }).click()
+    }
     await dialog.getByRole('button', { name: '下载资源' }).waitFor()
     assert.equal(lookups.length, 0)
     await dialog.getByRole('button', { name: '下载资源' }).click()
@@ -214,8 +224,15 @@ if (process.argv.includes('--serve')) {
     assert.deepEqual(await readFile((await result.path())!), payload)
     await dialog.getByRole('button', { name: '更多 AnimeGarden 发布' }).click()
     await dialog.getByText('银河之旅 [01]', { exact: true }).waitFor()
-    await dialog.getByLabel('按集筛选').fill('2')
+    await episodeFilter.fill('2')
     assert.equal(await dialog.getByText('银河之旅 [01]', { exact: true }).count(), 0)
+    await replaceKeywords(episodeKeyword)
+    await dialog.getByText(alternateSecond.title, { exact: true }).waitFor()
+    assert.equal(await episodeFilter.inputValue(), '2', 'keyword search must keep the selected episode')
+    assert.equal(await dialog.getByText(alternateFirst.title, { exact: true }).count(), 0)
+    await dialog.getByRole('button', { name: '恢复自动搜索', exact: true }).click()
+    await dialog.getByRole('heading', { name: '整季合集' }).waitFor()
+    assert.equal(await episodeFilter.inputValue(), '2', 'restoring automatic search must keep the selected episode')
     await dialog.getByRole('button', { name: '返回简介' }).click()
     await dialog.getByRole('heading', { name: '简介', exact: true }).waitFor()
     await dialog.getByRole('button', { name: '返回列表' }).click()
@@ -249,6 +266,7 @@ if (process.argv.includes('--serve')) {
     await page.setViewportSize({ width: 390, height: 840 })
     await downloadButton(film.title).click()
     await dialog.getByText(filmReleases[0].title, { exact: true }).waitFor()
+    assert.equal(await episodeFilter.inputValue(), '', 'another work starts without an episode filter')
     const currentKeywords = dialog.getByRole('list', { name: '当前搜索关键词' })
     await currentKeywords.getByText('计时引爆摩天楼', { exact: true }).waitFor()
     const beforeKeywords = lookups.length
@@ -277,9 +295,19 @@ if (process.argv.includes('--serve')) {
     assert.equal(await keywordCandidates.count(), 0)
     assert.deepEqual(lookups.slice(beforeKeywords).map(url => [url.searchParams.get('source'), url.searchParams.get('page'), url.searchParams.getAll('keyword')]),
       [['garden', '1', customTerms], ['garden', '2', customTerms], ['garden', '1', []]])
+    await episodeFilter.fill('1')
+    await replaceKeywords('无匹配测试词')
+    await dialog.getByText('AnimeGarden 未找到匹配的发布', { exact: true }).waitFor()
+    assert.equal(await episodeFilter.isVisible(), true, 'the selected episode must be editable when the new search is empty')
+    assert.equal(await episodeFilter.inputValue(), '1')
+    await episodeFilter.fill('')
+    await dialog.getByRole('button', { name: '恢复自动搜索', exact: true }).click()
+    await dialog.getByText(filmReleases[0].title, { exact: true }).waitFor()
+    assert.equal(await episodeFilter.inputValue(), '')
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
     console.log('PASS browser keyword display, edit, explicit search, pagination and reset on mobile')
+    console.log('PASS episode stays selected across searches, remains editable with zero results and resets for a different work')
 
     await page.goto(fixture.browserOrigin + '/__agent-test/login/alice')
     const beforeTracks = lookups.length
