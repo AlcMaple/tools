@@ -28,6 +28,7 @@ recordSeason([{ id: 1, label: '星期一', items: [calendarItem(7111, '往期新
 const { saveSearchAddition } = await import('../server/bgm/search-additions')
 saveSearchAddition({ bgmId: 7113, name: 'Online Subject', nameCn: '在线加番', date: '2023-10-01', score: 0 })
 const indexPath = join(process.env.DATA_DIR!, 'bgm_index.db')
+const film = { id: 2968, title: '名侦探柯南 计时引爆摩天楼', original: '名探偵コナン 時計じかけの摩天楼', aliases: ['名侦探柯南 引爆摩天楼', '名侦探柯南M1'] }
 function seedIndex(): void {
   const db = new Database(indexPath)
   db.exec('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)')
@@ -36,6 +37,7 @@ function seedIndex(): void {
   for (const [id, title, alias] of [[7101, '银河之旅', '银河旅行'], [7102, '星际旅人', 'Star Voyage'], [7103, '未收录作品', 'No Release'], [7104, '隐藏作品', 'Hidden'], [7105, '银河之旅 第二季', 'Galaxy S02'], [7106, '银河之旅', '1998 Galaxy']] as const) {
     insert.run(id, alias, title, JSON.stringify([alias]), '用于下载入口验收', '["TV"]', id === 7103 ? 9.2 : 8, id === 7106 ? '1998-04-03' : '2023-10-01', id === 7103 ? 161 : 3, Number(id === 7104))
   }
+  insert.run(film.id, film.original, film.title, JSON.stringify(film.aliases), '', '["剧场版"]', 8, '1997-04-19', 1, 0)
   db.close()
 }
 seedIndex()
@@ -47,6 +49,11 @@ const bundle = { ...row(1, '[字幕组] 银河之旅 [01-03 Fin]', 7101), magnet
 const releases = [
   bundle, { ...bundle, magnet: magnet('0'.repeat(40)), provider: 'moe' }, row(2, '[字幕组] 银河之旅 [02][简日]', 7101),
   row(3, '[字幕组] 银河之旅 [01-02 Fin]', 7101), row(4, '银河之旅 TV + 剧场版 + 漫画', 7101),
+]
+const wrongMovie = row(47, '[发布组][名侦探柯南M16][第十一名前锋 特典][720P]')
+const filmReleases = [
+  row(41, '[发布组][名侦探柯南][剧场版1 计时引爆摩天楼][1080P]'),
+  row(42, '【发布组】【名探偵コナン】【劇場版】【01】【計時引爆摩天樓/時計じかけの摩天楼】【BDRip】'),
 ]
 const feedTitle = '[ANi] 銀河之旅 - 02 [1080P][CHT].mp4'
 const feed = (title: string, n: number) => `<item><title><![CDATA[${title}]]></title><link>https://resources.ani.rip/2023-10/${n}?d=mp4</link></item>`
@@ -65,6 +72,13 @@ globalThis.fetch = async input => {
   const second = q.get('page') === '2'
   const items = q.get('subject') === '7101' ? (second ? [row(5, '银河之旅 [01]', 7101)] : releases)
     : q.get('subject') === '104' ? [row(31, '公开原名 S02 - 01', 104), row(32, '未核实的同名发布', 0)]
+    : q.getAll('include').includes('计时引爆摩天楼') ? [
+      ...filmReleases, wrongMovie, row(43, '[发布组][名侦探柯南][剧场版1 计时引爆摩天楼][预告]'),
+      row(44, '[发布组][其他动画][计时引爆摩天楼][1080P]'),
+      row(45, '[发布组][名侦探柯南][计时引爆摩天楼之后][1080P]'),
+      row(46, '[发布组][名侦探柯南][剧场版1 计时引爆摩天楼][1998]'),
+    ]
+    : q.getAll('include').includes('名侦探柯南M1') ? [wrongMovie]
     : q.getAll('include').includes('周历新番') ? [row(33, '周历新番 - 01 [1080p]')]
     : q.getAll('include').includes('往期新番') ? [row(34, '往期新番 - 01 [1080p]')]
     : q.getAll('include').includes('Online Subject') ? [row(35, 'Online Subject - 01 [1080p]')]
@@ -418,6 +432,15 @@ if (process.argv.includes('--serve')) {
     assert(alias.items.every(r => r.nameMatch))
     assert.deepEqual((await list(7103, 'garden')).items, [])
     console.log('PASS file-list verification, incomplete and mixed packs, hash dedup, pagination, aliases, season/year matching and ANi direct links')
+
+    const beforeFilm = calls.length
+    const movie = await list(film.id, 'garden')
+    assert.deepEqual(movie.items.map(r => r.title), filmReleases.map(r => r.title))
+    const [filmById, filmByName] = calls.slice(beforeFilm)
+    assert.equal(calls.length - beforeFilm, 2)
+    assert.equal(filmById.searchParams.get('subject'), String(film.id))
+    assert.ok(['计时引爆摩天楼', '引爆摩天楼', '時計じかけの摩天楼'].every(name => filmByName.searchParams.getAll('include').includes(name)))
+    console.log('PASS movie subtitle fallback without extra requests; rejects other films, trailers, suffix lookalikes and another year')
 
     Date.now = () => realNow() + 21 * 60_000
     detailFailure = true

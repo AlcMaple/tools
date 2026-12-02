@@ -1,7 +1,7 @@
 import { load } from 'cheerio'
 import { infoHash, type DownloadResults, type Release } from '../../shared/catalog-downloads'
 import { httpsLink } from './links'
-import { aniSeasonFits, matchesRelease, releaseCoverage, seasonFits, subjectNames, unknownCoverage, verifiedCoverage, videoExtension, type DownloadSubject } from './match'
+import { aniSeasonFits, gardenSearchNames, matchesRelease, releaseCoverage, seasonFits, subjectNames, unknownCoverage, verifiedCoverage, videoExtension, type DownloadSubject } from './match'
 import { cachedSource, SourceError, sourceReason } from './source-cache'
 
 interface GardenRow {
@@ -42,7 +42,7 @@ function listUrl(subject: DownloadSubject, page: number, byName: boolean, bundle
   url.searchParams.set('metadata', 'true')
   url.searchParams.set('tracker', 'true')
   if (byName) {
-    for (const name of subjectNames(subject)) url.searchParams.append('include', name)
+    for (const name of gardenSearchNames(subject)) url.searchParams.append('include', name)
   } else url.searchParams.set('subject', String(subject.item.bgmId))
   return url.href
 }

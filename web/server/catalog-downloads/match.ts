@@ -25,6 +25,31 @@ export function subjectNames(subject: DownloadSubject): string[] {
   return [...new Set([subject.item.nameCn, subject.item.name, ...subject.aliases].map(t => t.trim()).filter(t => t.length >= 2 && t.length <= 160))].slice(0, 10)
 }
 
+const movieMarker = /剧场版|劇場版|映画|\bmovie\b/i
+const movieQualifier = /^(?:剧场版|映画|(?:the\s+)?movie\b)\s*(?:\d{1,3}(?!\d))?\s*[.:-]?\s*/i
+const movieExtras = /\b(?:pv|mv|ost|ncop|nced|sp|trailer|extras?|specials?|bonus\s*file)\b|预告|特典|番外|花絮|原声|主题曲/i
+const isMovieSubject = (subject: DownloadSubject): boolean =>
+  [subject.item.nameCn, subject.item.name, ...subject.item.tags].some(name => movieMarker.test(name))
+
+function movieTitleParts(names: string[]): { series: string; subtitle: string }[] {
+  return names.flatMap(name => {
+    const title = name.normalize('NFKC')
+    const pair = title.match(/^([^:]+):\s*(.+)$/)
+      ?? title.match(/^([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ー]+)\s+(.+)$/u)
+    if (!pair) return []
+    const series = key(clean(pair[1]).trim().replace(/^(?:剧场版|映画)|(?:剧场版|映画|\s+movie)$/g, ''))
+    const subtitle = pair[2].trim()
+    return series.length >= 3 && key(subtitle).length >= 4 && /\p{L}/u.test(subtitle) ? [{ series, subtitle }] : []
+  })
+}
+
+export function gardenSearchNames(subject: DownloadSubject): string[] {
+  const names = subjectNames(subject)
+  if (!isMovieSubject(subject)) return names
+  const subtitles = movieTitleParts(names).map(name => name.subtitle).slice(0, 6)
+  return [...new Set([...names, ...subtitles])]
+}
+
 const extra = /(?:\b(?:ova|oad|ncop|nced|pv|sp|ost|extras?|specials?)\b|剧场版|映画|番外|特典|漫画|原声|主题曲)/i
 const seasons = (s: string): string[] => normalizeSeasons(s).match(/\bseason\d+\b/g) ?? []
 export function seasonFits(subject: DownloadSubject, title: string, requireSeason: boolean): boolean {
@@ -41,19 +66,29 @@ export function isMixed(raw: string): boolean {
 
 // RSS 只有发布名，按完整的中、日或英文片名匹配；只共享标题前缀的续季和重制版不属于当前作品
 export function matchesRelease(subject: DownloadSubject, title: string, parsedNames: string[], mixed: boolean): boolean {
-  const titles = subjectNames(subject).map(key)
+  const names = subjectNames(subject)
+  const titles = names.map(key)
   const raw = clean(title)
   const canonical = key(title)
   if (mixed) return titles.some(t => t.length >= 3 && canonical.includes(t))
   if (!seasonFits(subject, title, true)) return false
-  const isMovie = [subject.item.nameCn, subject.item.name, ...subject.item.tags].some(t => /剧场版|劇場版|映画|\bmovie\b/i.test(t))
-  if (/剧场版|映画|\bmovie\b/i.test(raw) && !isMovie) return false
-  if (extra.test(raw) && !isMovie && !subjectNames(subject).some(t => extra.test(clean(t)))) return false
+  const isMovie = isMovieSubject(subject)
+  if (movieMarker.test(raw) && !isMovie) return false
+  if (extra.test(raw) && !isMovie && !names.some(t => extra.test(clean(t)))) return false
   const year = raw.match(/[\[(]((?:19|20)\d{2})[\])]/)?.[1]
   if (year && subject.item.date && year !== subject.item.date.slice(0, 4)) return false
   const stripped = raw.replace(/[\[【][^\]】]*[\]】]/g, ' ').replace(/\.(mp4|mkv|torrent)$/i, '')
     .replace(/(?:\s+-\s*|第\s*)\d{1,4}(?=\s*(?:[集话]|\b)).*$/i, '').trim()
-  return [...parsedNames, ...stripped.split(/\s+[-|]\s+|[/／]/)].some(part => titles.includes(key(part.trim())))
+  const parts = [...parsedNames, ...stripped.split(/\s+[-|]\s+|[/／]/)]
+  if (parts.some(part => titles.includes(key(part.trim())))) return true
+  if (!isMovie || movieExtras.test(raw)) return false
+
+  // 发布常把系列名和电影副标题拆在不同方括号里，副标题单独命中不足以确认作品。
+  const matchingSeries = movieTitleParts(names).filter(name => canonical.includes(name.series))
+  if (!matchingSeries.length) return false
+  const subtitles = new Set(matchingSeries.map(name => key(name.subtitle)))
+  const labels = [...parts, ...Array.from(raw.matchAll(/[\[【]([^\]】]+)[\]】]/g), match => match[1])]
+  return labels.some(label => clean(label).split('/').some(part => subtitles.has(key(part.trim().replace(movieQualifier, '')))))
 }
 
 export function episodeNumber(value: string): number | null {
