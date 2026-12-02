@@ -20,7 +20,7 @@ async function fixture() {
   const dist = resolve(process.env.CATALOG_WINDOW_DIST || join(__dirname, '../dist'))
   const rows = Array.from({ length: TOTAL }, (_, i) => item(i + 1))
   const requests = []
-  const resume = { active: false, owner: 1, removed: new Set(), delayOffset: -1 }
+  const resume = { active: false, owner: 1, removed: new Set(), delayOffset: -1, failedQueries: new Set() }
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -39,12 +39,16 @@ async function fixture() {
         const include = JSON.parse(url.searchParams.get('include') || '[]')
         const exclude = JSON.parse(url.searchParams.get('exclude') || '[]')
         const around = JSON.parse(url.searchParams.get('around') || 'null')
-        const list = rows.slice(0, 540).filter(i => !resume.removed.has(i.bgmId) && (!q || i.bgmId % 3 === 0))
+        const list = q === '没有对应作品' ? [] : rows.slice(0, 540).filter(i => !resume.removed.has(i.bgmId) && (!q || i.bgmId % 3 === 0))
         if (sort === 'date') list.reverse()
         const data = { ready: true, total: list.length, covered: 0, admin: false, genres: [], planningReady: true }
         const id = around?.find(candidate => list.some(i => i.bgmId === candidate))
         const start = id === undefined ? offset : Math.max(0, Math.min(list.findIndex(i => i.bgmId === id) - Math.floor(limit / 2), list.length - limit))
         requests.push({ sort, q, year, maxEps, finished, include, exclude, around, offset, limit, start })
+        if (resume.failedQueries.has(q)) {
+          await delay(600)
+          return json({ error: '目录暂时无法读取当前条件' }, 422)
+        }
         if (!around && resume.delayOffset === offset) await delay(600)
         return json({
           ...data,
@@ -187,7 +191,8 @@ async function browser(fixture, data) {
       await read('location.hash="/anime";true')
     }
     const closeTab = () => send('Target.closeTarget', { targetId })
-    if (!process.argv.includes('--resume-only')) {
+    const searchOnly = process.argv.includes('--search-only')
+    if (!searchOnly && !process.argv.includes('--resume-only')) {
     await openCatalog()
     await waitFor(async () => (await snap())?.mounted > 0, 'initial scored catalog')
     await settled()
@@ -273,6 +278,48 @@ async function browser(fixture, data) {
       input.dispatchEvent(new Event("input", { bubbles: true }))
       return true
     })()`)
+    await catalogReady()
+    const searchResults = () => read(`({
+      summary: document.querySelector('.catalog-page .sketch-hero p').textContent.trim(),
+      cards: document.querySelectorAll('.catalog-grid .poster-title').length,
+      message: document.querySelector('.catalog-page .page-state')?.textContent ?? '',
+      error: document.querySelector('.catalog-page .form-note.err')?.textContent ?? '',
+    })`)
+    await fill('.catalog-toolbar input', '有效搜索')
+    await waitFor(async () => (await searchResults()).summary === '搜到 180 部', 'successful search')
+    assert((await searchResults()).cards > 0)
+    const failedQuery = '读取失败'
+    resume.failedQueries.add(failedQuery)
+    const beforeFailure = recorded.length
+    await fill('.catalog-toolbar input', failedQuery)
+    await waitFor(() => recorded.slice(beforeFailure).some(r => r.q === failedQuery), 'failing search started')
+    assert.deepEqual(await searchResults(), {
+      summary: '', cards: 0, message: '纱雾正在翻目录…', error: '',
+    }, 'pending search must not present the previous cards or count')
+    await waitFor(async () => (await searchResults()).error.includes('目录暂时无法读取当前条件'), 'search error is visible')
+    const failed = await searchResults()
+    assert.equal(failed.summary, '')
+    assert.equal(failed.cards, 0)
+    assert.equal(failed.message, '')
+    assert.equal(recorded.slice(beforeFailure).filter(r => r.q === failedQuery).length, 1)
+
+    await fill('.catalog-toolbar input', '没有对应作品')
+    await waitFor(async () => (await searchResults()).message.includes('没有找到「没有对应作品」'), 'confirmed empty search')
+    assert.equal((await searchResults()).error, '')
+
+    resume.failedQueries.add('有效搜索')
+    await fill('.catalog-toolbar input', '有效搜索')
+    await waitFor(async () => (await searchResults()).error.includes('目录暂时无法读取当前条件'), 'cached search refresh error')
+    const cached = await searchResults()
+    assert.equal(cached.summary, '搜到 180 部')
+    assert(cached.cards > 0)
+    assert.equal(cached.message, '')
+    console.log('PASS 切换搜索时旧卡片和数量退出，失败保留原始原因，同条件缓存与真实空结果可区分')
+    if (searchOnly) return
+    await closeTab()
+    resume.failedQueries.clear()
+    recorded.length = 0
+    await openCatalog()
     const swipe = async (distance) => {
       await rpc('Input.synthesizeScrollGesture', {
         x: 190, y: 435, yDistance: distance, speed: 6400, gestureSourceType: 'touch', preventFling: true,
@@ -424,6 +471,8 @@ async function browser(fixture, data) {
     assert(advanced.ids[0] < id, JSON.stringify(advanced))
     assert.deepEqual(advanced.filters, bookmark.filters)
     console.log('PASS 恢复后真正继续滑动会更新书签')
+
+
   } finally {
     chrome.kill('SIGTERM')
     await closed
