@@ -21,6 +21,7 @@ umask 077
 HOST="${BACKUP_HOST:-root@103.250.172.17}"
 SSH_PORT="${BACKUP_SSH_PORT:-31789}"
 SSH_KEY="${BACKUP_SSH_KEY:-$HOME/.ssh/tryidc_web}"
+[ -n "${BACKUP_SSH_KEY:-}" ] || [ -f "$SSH_KEY" ] || SSH_KEY="$HOME/.ssh/mapletools"
 DATA=/opt/mapletools-data
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="${BACKUP_DIR:-$ROOT/server-backups}"
@@ -28,10 +29,68 @@ LIVE_ONLY=0
 [ "${1:-}" = "--live-only" ] && LIVE_ONLY=1
 
 SSH=(ssh -p "$SSH_PORT" -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15)
-RSH="ssh -p $SSH_PORT -i $SSH_KEY -o BatchMode=yes -o ConnectTimeout=15"
 STAMP="$(date +%Y-%m-%d_%H-%M-%S)"   # 本机时间；同一天多次备份按时分秒就能分先后
 say() { printf '%s\n' "$*" >&2; }
 die() { say "✗ $*"; exit 1; }
+normalize_script() { awk '{ sub(/\r$/, ""); print }' "$1"; }
+
+to_cygwin_path() {
+  local win drive
+  win="$(cygpath -am "$1")" || return 1
+  case "$win" in
+    [A-Za-z]:/*) drive="$(printf '%s' "${win:0:1}" | tr '[:upper:]' '[:lower:]')"; printf '/cygdrive/%s/%s\n' "$drive" "${win:3}" ;;
+    //*) printf '%s\n' "$win" ;;
+    *) return 1 ;;
+  esac
+}
+
+file_mtime() {
+  local value
+  [ -e "$1" ] || { printf '0\n'; return; }
+  if value="$(stat -f %m "$1" 2>/dev/null)"; then printf '%s\n' "$value"
+  else stat -c %Y "$1"; fi
+}
+
+format_epoch() {
+  local value
+  if value="$(date -r "$1" '+%F %T' 2>/dev/null)"; then printf '%s\n' "$value"
+  else date -d "@$1" '+%F %T'; fi
+}
+
+CW_RSYNC=0
+if [ "$LIVE_ONLY" = 0 ]; then
+  CW_BIN="$ROOT/server-backups/.tools/cwrsync/bin"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      if [ -x "$CW_BIN/rsync.exe" ] && [ -x "$CW_BIN/ssh.exe" ]; then
+        CW_RSYNC=1
+        RSYNC="$CW_BIN/rsync.exe"
+        CW_SSH="$(to_cygwin_path "$CW_BIN/ssh.exe")" || die "无法识别 cwRsync 的路径"
+        CW_KEY="$(to_cygwin_path "$SSH_KEY")" || die "无法识别 SSH 密钥路径"
+        CW_KNOWN="$(to_cygwin_path "$HOME/.ssh/known_hosts")" || die "无法识别 SSH 主机记录路径"
+        RSH="\"$CW_SSH\" -p $SSH_PORT -i \"$CW_KEY\" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o \"UserKnownHostsFile=$CW_KNOWN\""
+        [ ! -f "$HOME/.ssh/config" ] || RSH="$RSH -F \"$(to_cygwin_path "$HOME/.ssh/config")\""
+      fi ;;
+  esac
+  if [ "$CW_RSYNC" = 0 ]; then
+    RSYNC="$(command -v rsync || true)"
+    [ -n "$RSYNC" ] || die "缺少 rsync，静态区无法备份；Windows 请先准备 cwRsync，见部署文档"
+    RSH="ssh -p $SSH_PORT -i \"$SSH_KEY\" -o BatchMode=yes -o ConnectTimeout=15"
+  fi
+  if [ "$CW_RSYNC" = 1 ]; then
+    MSYS2_ARG_CONV_EXCL='*' "$RSYNC" --version >/dev/null 2>&1 || die "cwRsync 不可用，静态区无法备份"
+    MSYS2_ARG_CONV_EXCL='*' "$CW_BIN/ssh.exe" -V >/dev/null 2>&1 || die "cwRsync 的 SSH 不可用，静态区无法备份"
+  else
+    "$RSYNC" --version >/dev/null 2>&1 || die "rsync 不可用，静态区无法备份"
+  fi
+fi
+
+rsync_target() {
+  if [ "$CW_RSYNC" = 1 ]; then to_cygwin_path "$1"; else printf '%s\n' "$1"; fi
+}
+run_rsync() {
+  if [ "$CW_RSYNC" = 1 ]; then MSYS2_ARG_CONV_EXCL='*' "$RSYNC" "$@"; else "$RSYNC" "$@"; fi
+}
 
 # 备份目录在仓库里时必须被 git 忽略，否则用户数据和密钥有被提交的风险
 mkdir -p "$OUT/snapshots" "$OUT/static"   # 目录要先存在：.gitignore 里的 `xxx/` 只匹配已存在的目录
@@ -54,24 +113,36 @@ LAST_OK="$(srv_field last_ok)"
 if [ -z "$LAST_OK" ]; then
   say "⚠ 服务器每日备份没有成功记录（/opt/mapletools-backup/LAST_OK 不存在）：新版每日备份还没装，或一直没跑成功"
 elif [ $(( $(date +%s) - LAST_OK )) -gt 93600 ]; then
-  say "⚠ 服务器每日备份已超过 26 小时没成功过（上次 $(date -r "$LAST_OK" '+%F %T')），看 /var/log/mapletools-backup.log"
+  say "⚠ 服务器每日备份已超过 26 小时没成功过（上次 $(format_epoch "$LAST_OK")），看 /var/log/mapletools-backup.log"
 fi
 for pair in "collect:backup-collect.sh" "daily:backup-daily.sh"; do
-  want="$(shasum -a 256 "$(dirname "$0")/${pair#*:}" | cut -d' ' -f1)"
+  want="$(normalize_script "$(dirname "$0")/${pair#*:}" | shasum -a 256 | cut -d' ' -f1)"
   [ "$(srv_field "${pair%%:*}")" = "$want" ] || say "⚠ 服务器上的 ${pair#*:} 和仓库不一致（没装或已落后），需要重新复制到 /usr/local/bin/"
 done
 
 # ── 1. 快照：服务器上暂存 → 流式拉回 → 本机校验 → 才改成正式文件名 ──────────────
 say "== 快照：库、用户上传文件、服务器配置"
 PART="$OUT/snapshots/.mapletools-$STAMP.tar.gz.part"
-trap 'rm -f "$PART"; rm -rf "${VERIFY:-}"' EXIT
+TEMP_ROOT="$OUT/.work"
+mkdir -p "$TEMP_ROOT"
+VERIFY=''
+PREV_DIR=''
+remove_work_dir() {
+  local target root
+  [ -n "$1" ] && [ -d "$1" ] || return 0
+  target="$(cd "$1" && pwd -P)" || return 1
+  root="$(cd "$TEMP_ROOT" && pwd -P)" || return 1
+  case "$target" in "$root"/mt-verify.*|"$root"/mt-prev.*) rm -rf -- "$target" ;; *) say "拒绝清理备份临时目录：$target"; return 1 ;; esac
+}
+cleanup() { rm -f "$PART"; remove_work_dir "$VERIFY"; remove_work_dir "$PREV_DIR"; }
+trap cleanup EXIT
 
 # 收集脚本在 backup-collect.sh：默认全备、自动分类，tar 流走 stdout，进度和警告走 stderr
-"${SSH[@]}" "$HOST" 'bash -s' > "$PART" < "$(dirname "$0")/backup-collect.sh"
+normalize_script "$(dirname "$0")/backup-collect.sh" | "${SSH[@]}" "$HOST" 'bash -s' > "$PART"
 
 # 本机再验一遍：压缩包完整、清单哈希对得上、库能打开且行数与服务器记录的一致
 gzip -t "$PART"
-VERIFY="$(mktemp -d "${TMPDIR:-/tmp}/mt-verify.XXXXXX")"
+VERIFY="$(mktemp -d "$TEMP_ROOT/mt-verify.XXXXXX")"
 tar -xzf "$PART" -C "$VERIFY"
 ( cd "$VERIFY" && shasum -a 256 -c MANIFEST.sha256 > /dev/null ) || die "快照里的文件哈希对不上，已丢弃"
 [ "$(sqlite3 "$VERIFY/data/web.db" 'PRAGMA integrity_check')" = ok ] || die "快照里的库损坏，已丢弃"
@@ -87,6 +158,7 @@ sed 's/^/    /' "$VERIFY/INFO.txt" >&2
 # ── 变化报告：和上一份快照对比，不用人记得「这次动了什么数据」 ─────────────────────
 REPORT="$OUT/snapshots/mapletools-$STAMP.report.txt"
 NOW="$(sed -n 's/^now_epoch=//p' "$VERIFY/INFO.txt")"
+PREV_DIR="$(mktemp -d "$TEMP_ROOT/mt-prev.XXXXXX")"
 {
   UNCL="$(sed -n 's/^unclassified=//p' "$VERIFY/INFO.txt")"
   if [ -n "$UNCL" ]; then
@@ -94,9 +166,9 @@ NOW="$(sed -n 's/^now_epoch=//p' "$VERIFY/INFO.txt")"
     echo "  → 判断它属于哪一类，补进 backup-collect.sh 顶部的已知表，并在部署文档里记一行"
     echo
   fi
-  PREV_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mt-prev.XXXXXX")"
   if [ -n "$PREV" ] && tar -xzf "$PREV" -C "$PREV_DIR" ./inventory.tsv ./schema.tsv 2>/dev/null; then
     echo "对比基准：$(basename "$PREV")"
+    echo "（以下比较服务器两次快照，不代表本机静态区已同步）"
     echo "── 数据条目（live 每次备 / static 增量补 / sqlite、db 用 .backup / skip 故意不备）"
     awk -F'\t' -v now="$NOW" '
       function age(t,  d) { if (t <= 0) return "无文件"; d = now - t
@@ -125,30 +197,35 @@ NOW="$(sed -n 's/^now_epoch=//p' "$VERIFY/INFO.txt")"
   else
     echo "（没有上一份可对比的快照，本次只做基线）"
   fi
-  rm -rf "$PREV_DIR"
 } | tee "$REPORT" >&2
+remove_work_dir "$PREV_DIR"
+PREV_DIR=''
 
 # ── 2. 静态区：按快照里的清单同步，不再写死名字 ─────────────────────────────────
 # static = 写入后不再改（已有的不重复拉）；oversize = 未分类的大条目（按更新增量补）。都不加 --delete
 if [ "$LIVE_ONLY" = 0 ]; then
   say "== 静态区（已有的不重复拉）"
+  printf '\n本次静态区：同步中，未看到完成前不能用于整机恢复\n' | tee -a "$REPORT" >&2
   while IFS=$'\t' read -r name cls _; do
     [ "$cls" = static ] || [ "$cls" = oversize ] || continue
     kind="$("${SSH[@]}" -n "$HOST" "[ -d '$DATA/$name' ] && echo dir || echo file")"
     if [ "$kind" = file ]; then
-      BEFORE="$(stat -f %m "$OUT/static/$name" 2>/dev/null || echo 0)"
-      rsync -rlt --partial -e "$RSH" "$HOST:$DATA/$name" "$OUT/static/"
-      AFTER="$(stat -f %m "$OUT/static/$name")"
+      BEFORE="$(file_mtime "$OUT/static/$name")"
+      run_rsync -rlt --partial-dir=.rsync-partial -e "$RSH" "$HOST:$DATA/$name" "$(rsync_target "$OUT/static/")" || die "静态区 $name 未备份完成，这份快照不能单独用于整机恢复"
+      AFTER="$(file_mtime "$OUT/static/$name")"
       if [ "$BEFORE" = "$AFTER" ]; then say "  $name 没变，跳过"; else say "  $name 已更新"; fi
     else
       mkdir -p "$OUT/static/$name"
       N0="$(find "$OUT/static/$name" -type f | wc -l | tr -d ' ')"
-      OPT=--ignore-existing; [ "$cls" = oversize ] && OPT=--update
-      rsync -rlt $OPT --partial -e "$RSH" "$HOST:$DATA/$name/" "$OUT/static/$name/"
+      OPT=--size-only; [ "$cls" = oversize ] && OPT=--update
+      run_rsync -rlt $OPT --partial-dir=.rsync-partial -e "$RSH" "$HOST:$DATA/$name/" "$(rsync_target "$OUT/static/$name")/" || die "静态区 $name 未备份完成，这份快照不能单独用于整机恢复"
       N1="$(find "$OUT/static/$name" -type f | wc -l | tr -d ' ')"
       say "  $name：原有 $N0 个，新补 $((N1 - N0)) 个，现共 $N1 个"
     fi
   done < "$INV_NOW"
+  printf '\n本次静态区：已同步完成\n' | tee -a "$REPORT" >&2
+else
+  printf '\n本次仅备份快照，静态区未检查或同步\n' | tee -a "$REPORT" >&2
 fi
 
 # ── 3. 旧快照清单：是否删除由人决定 ──────────────────────────────────────────────
