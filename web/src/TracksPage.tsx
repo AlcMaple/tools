@@ -278,13 +278,20 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   }
 
   // +1 本地先改；写队列只在连续操作结束后合并成功响应，避免旧响应盖掉后一次点击。
-  const patch = (bgmId: number, p: TrackPatch): void => {
+  const patch = (bgmId: number, p: TrackPatch, onSaved?: (saved: Track) => void): void => {
     if (!user) return
     setError(null)
     setTracks((prev) =>
       prev ? prev.map((t) => (t.bgmId === bgmId ? applyLocal(t, p) : t)) : prev
     )
-    void runTrackMutation(user.username, bgmId, () => putTrack(bgmId, p)).catch((e: Error) => {
+    void runTrackMutation(user.username, bgmId, () => putTrack(bgmId, p)).then(saved => {
+      if (saved && auth.user?.id === user.id) onSaved?.(saved)
+    }).catch((e: Error) => {
+      if (auth.user?.id !== user.id) return
+      if (onSaved) {
+        toast(e.message, { err: true })
+        return
+      }
       // 标签超限（前端已拦一道，这里兜底并发写）：走便签，不挂页头红字警示条
       if (e.message.includes('标签')) tagLimitToast()
       else setError(e.message)
@@ -335,8 +342,9 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const setStatus = (t: Track, status: TrackStatus): void => {
     if (t.status === status) return
     const label = STATUS_META.find((m) => m.key === status)?.label ?? ''
-    patch(t.bgmId, { status })
-    toast(`『${t.titleCn || t.title}』已标为「${label}」`)
+    patch(t.bgmId, { status }, saved => {
+      if (saved.status === status) toast(`『${t.titleCn || t.title}』已标为「${label}」`)
+    })
   }
 
   const remove = (bgmId: number): void => {

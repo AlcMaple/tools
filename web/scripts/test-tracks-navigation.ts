@@ -52,6 +52,7 @@ try {
     assert.equal(code, 0, `TRACKS_NAVIGATION_BROWSER_EXIT: ${code}`)
     assert(completedOutput.includes('TRACKS_COVER_REFERER_COMPLETE'), 'TRACKS_COVER_REFERER_INCOMPLETE')
     assert(completedOutput.includes('TRACKS_NAVIGATION_CASES=5'), 'TRACKS_NAVIGATION_CASES_INCOMPLETE')
+    assert(completedOutput.includes('TRACKS_SAVE_CONFIRMATION_COMPLETE'), 'TRACKS_SAVE_CONFIRMATION_INCOMPLETE')
     assert.equal(fixture.metrics.modelCalls, 0)
     assert.equal(fixture.metrics.externalRequests, 0)
     console.log('PASS tracks navigation: synthetic accounts, 0 model calls, 0 external fetches')
