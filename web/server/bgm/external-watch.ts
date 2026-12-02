@@ -31,10 +31,21 @@ export function configuredExternalWatchIds(): number[] {
   return (db.prepare('SELECT bgm_id FROM catalog_external_watch WHERE active = 1 ORDER BY bgm_id').all() as { bgm_id: number }[]).map(row => row.bgm_id)
 }
 
-export function resolveExternalWatch(id: number, episode: number): string | null {
+export function resolveExternalWatch(id: number, episode: number): { url: string | null; alternatives: number[] } {
   const row = read.get(id) as Row | undefined
-  if (!row?.active || episode > row.total) return null
-  return externalWatchResolver(JSON.parse(row.links) as Record<string, string>)(episode)?.url ?? null
+  if (!row?.active) return { url: null, alternatives: [] }
+  const links = JSON.parse(row.links) as Record<string, string>
+  const url = episode <= row.total ? externalWatchResolver(links)(episode)?.url ?? null : null
+  if (url) return { url, alternatives: [] }
+
+  const episodes = Object.entries(links)
+    .filter(([, link]) => link)
+    .map(([key]) => Number(key))
+    .filter(n => Number.isSafeInteger(n) && n > 0 && n <= row.total)
+    .sort((a, b) => a - b)
+  const alternatives = [episodes.findLast(n => n < episode), episodes.find(n => n > episode)]
+    .filter(n => n !== undefined)
+  return { url: null, alternatives }
 }
 
 export function saveExternalWatch(id: number, input: unknown): ExternalWatchConfig {
