@@ -33,6 +33,7 @@ try {
   fixture.db.prepare("UPDATE tracks SET cover='/api/tracks/102/cover-file',cover_mime='image/webp' WHERE user_id=? AND bgm_id=102").run(fixture.alice)
   copyFileSync(webp, join(process.cwd(), 'data/covers', `${fixture.alice}_102`))
   fixture.db.prepare('UPDATE users SET tracks_public=1 WHERE id=?').run(fixture.alice)
+  fixture.db.prepare('UPDATE tracks SET aliases=? WHERE user_id=? AND bgm_id=103').run('["夹具别名","Record 12"]', fixture.alice)
   if (process.argv.includes('--serve')) {
     console.log(JSON.stringify({ origin: fixture.origin, browserUrl: fixture.browserOrigin + '/', mode: 'isolated-tracks-navigation', realAiCalls: 0 }))
     await new Promise<void>(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve) })
@@ -50,6 +51,7 @@ try {
       child.once('close', resolve)
     }).finally(() => clearTimeout(timer))
     assert.equal(code, 0, `TRACKS_NAVIGATION_BROWSER_EXIT: ${code}`)
+    assert(completedOutput.includes('TRACKS_TITLE_SEARCH_COMPLETE'), 'TRACKS_TITLE_SEARCH_INCOMPLETE')
     assert(completedOutput.includes('TRACKS_COVER_REFERER_COMPLETE'), 'TRACKS_COVER_REFERER_INCOMPLETE')
     assert(completedOutput.includes('TRACKS_NAVIGATION_CASES=5'), 'TRACKS_NAVIGATION_CASES_INCOMPLETE')
     assert.equal(fixture.metrics.modelCalls, 0)
