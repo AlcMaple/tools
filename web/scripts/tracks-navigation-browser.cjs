@@ -15,6 +15,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1360, height: 980, webPreferences: { contextIsolation: true, nodeIntegration: false } })
   const cdnRequests = []
   const session = window.webContents.session
+  let heldWrite
   session.protocol.handle('https', request => {
     if (request.url !== cdnCover) return new Response(null, { status: 404 })
     const referer = request.headers.get('referer') ?? (request.referrer === 'about:client' ? '' : request.referrer)
@@ -26,6 +27,12 @@ async function main() {
     })
   })
   session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (request, done) => {
+    if (request.method === 'PUT' && heldWrite?.url === request.url) {
+      const { release } = heldWrite
+      heldWrite = null
+      release(done)
+      return
+    }
     done({ cancel: new URL(request.url).origin !== origin && request.url !== cdnCover })
   })
   const read = expression => window.webContents.executeJavaScript(expression)
@@ -170,6 +177,41 @@ async function main() {
   console.log('PASS tracks cover: CDN WebP decodes in the public notebook after logout')
   console.log('TRACKS_COVER_REFERER_COMPLETE')
   console.log('TRACKS_NAVIGATION_CASES=5')
+
+  await window.loadURL(origin + '/__agent-test/login/alice')
+  await waitFor("document.querySelectorAll('main article').length === 3")
+  const card = title => `Array.from(document.querySelectorAll('.trk-row')).find(row => row.querySelector('.trk-title')?.textContent === ${JSON.stringify(title)})`
+  const notice = () => read("document.querySelector('#toast-root .toast-text')?.textContent ?? ''")
+  const submit = async (id, userAction) => {
+    const arrived = new Promise(release => { heldWrite = { url: origin + '/api/tracks/' + id, release } })
+    await userAction()
+    return arrived
+  }
+  const first = card('夏目友人帐')
+  const bump = () => click(`(${first}).querySelector('button[aria-label="加一集"]')`)
+  const choose = async (title, label) => {
+    await click(`(${card(title)}).querySelector('button[aria-label="更多操作"]')`)
+    await click(`Array.from(document.querySelectorAll('[role="menuitemradio"]')).find(item => item.textContent.trim() === ${JSON.stringify(label)})`)
+  }
+  const saves = [
+    { id: 103, action: bump, label: '开始追啦', original: '想看', selector: first, episode: '0 / 13' },
+    { id: 101, action: () => choose('葬送的芙莉莲', '观望'), label: '已标为「观望」', original: '在看', selector: card('葬送的芙莉莲'), episode: '7 / 28' },
+  ]
+  for (const save of saves) {
+    const fail = await submit(save.id, save.action)
+    assert(!(await notice()).includes(save.label), `pending track write must not announce success: ${save.label}`)
+    fail({ cancel: true })
+    await waitFor("!!document.querySelector('#toast-root .toast-note.err .toast-text') && document.querySelector('#toast-root .toast-text').textContent.trim().length > 0")
+    assert(!(await notice()).includes(save.label), 'rejected track write must not announce success')
+    await waitFor(`(${save.selector})?.querySelector('.trk-marks .stamp')?.textContent.trim() === ${JSON.stringify(save.original)}`)
+    assert.equal(await read(`(${save.selector}).querySelector('.trk-ep').textContent.trim()`), save.episode)
+
+    const commit = await submit(save.id, save.action)
+    assert(!(await notice()).includes(save.label), 'confirmation must still wait on a deliberate second attempt')
+    commit({ cancel: false })
+    await waitFor(`document.querySelector('#toast-root .toast-text')?.textContent.includes(${JSON.stringify(save.label)}) && !document.querySelector('#toast-root .toast-note.err')`)
+  }
+  console.log('TRACKS_SAVE_CONFIRMATION_COMPLETE')
   window.destroy()
 }
 

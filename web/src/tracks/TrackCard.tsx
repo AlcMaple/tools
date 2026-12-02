@@ -47,7 +47,7 @@ export function TrackCard({
   bound: Partial<Record<SourceId, SourceBinding>>
   locating: boolean
   onContinue: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
-  onPatch: (bgmId: number, p: TrackPatch) => void
+  onPatch: (bgmId: number, p: TrackPatch, onSaved?: (saved: Track) => void) => void
   onStatus: (s: TrackStatus) => void
   onEdit: () => void
   onAskRemove: () => void
@@ -82,13 +82,14 @@ export function TrackCard({
     const ep = clampEpisode(next, t.totalEpisodes)
     setEpisodePreview(null)
     if (ep === t.episode) return
-    const p: TrackPatch = { episode: ep }
     // 「想看」首次推进 → 自动转「在看」。反方向（推满 → 看完）**不**自动，见文件头注释。
     if (ep > 0 && t.status === 'plan') {
-      p.status = 'watching'
-      toast(`『${title}』开始追啦`)
+      onPatch(t.bgmId, { episode: ep, status: 'watching' }, saved => {
+        if (saved.status === 'watching' && saved.episode > 0) toast(`『${title}』开始追啦`)
+      })
+      return
     }
-    onPatch(t.bgmId, p)
+    onPatch(t.bgmId, { episode: ep })
   }
   const step = (delta: number): void => commitEpisode(t.episode + delta)
 
