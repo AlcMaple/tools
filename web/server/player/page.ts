@@ -163,6 +163,8 @@ ${PLAYBACK_BEACON}
   var offlineAt = null, offlineTime = 0, offlineWasPlaying = false
   var startEp = ep
   var RESUME_KEY = 'player:resume:' + src + ':' + id + ':' + ep
+  var MUTE_KEY = 'player:muted', playerMuted = false
+  try { playerMuted = sessionStorage.getItem(MUTE_KEY) === '1' } catch (e) {}
   // iOS 把后台标签页整个回收后浏览器会自己重载：进度和「当时在不在播」先记下，重载后从原地接着。
   function stashResume(){
     try {
@@ -460,6 +462,11 @@ ${PLAYBACK_BEACON}
     if (hls){ try { hls.destroy() } catch (e) {} hls = null }
   }
   function destroyPlayer(){
+    if (art){
+      // 选集栏会整页打开另一集，静音选择只随当前标签页保留。
+      playerMuted = art.video.muted
+      try { sessionStorage.setItem(MUTE_KEY, playerMuted ? '1' : '0') } catch (e) {}
+    }
     stopSource()
     if (art){ try { art.destroy(false) } catch (e) {} art = null }
     $('art').textContent = ''
@@ -649,6 +656,7 @@ ${PLAYBACK_BEACON}
       type: pl.kind === 'hls' ? 'm3u8' : 'mp4',
       id: src + ':' + id + ':' + ep,
       autoplay: !!autoplay,
+      muted: playerMuted,
       playsInline: true,
       autoPlayback: !resumeAt,
       autoOrientation: true,

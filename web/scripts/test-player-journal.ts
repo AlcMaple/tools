@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createAgentUiFixture } from './agent-ui-fixture'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
 
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
@@ -25,6 +26,41 @@ const row = () => fixture.db.prepare('SELECT episode,status FROM tracks WHERE us
 const save = (episode: number, guard: { ownerId: number; revision: number }, cookie = alice, id = 101) => fixture.originalFetch(fixture.origin + '/api/tracks/' + id, {
   method: 'PUT', headers: { Cookie: cookie, Origin: fixture.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ episode, playbackProgress: guard }),
 })
+async function verifyMuteAcrossEpisodes(): Promise<void> {
+  const { chromium } = createRequire(import.meta.url)(process.env.PLAYER_BROWSER_MODULE || 'playwright') as typeof import('playwright')
+  const browser = await chromium.launch({ executablePath: process.env.PLAYER_CHROME_BIN, headless: true })
+  try {
+    const page = await browser.newPage({ serviceWorkers: 'block' })
+    await page.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort())
+    await page.goto(fixture.origin + '/__agent-test/login/alice')
+    await page.goto(fixture.origin + '/api/player/page?src=xifan&id=1001&ep=5&bgmId=101')
+    const ready = (episode: number) => page.waitForFunction(n => {
+      const video = document.querySelector('video')
+      return Number(new URL(location.href).searchParams.get('ep')) === n && !!video && video.readyState >= 3
+    }, episode)
+    const videoState = () => page.locator('video').evaluate(video => ({ muted: video.muted, paused: video.paused }))
+    const volume = page.locator('.art-control-volume')
+    const choose = async (n: number) => {
+      await page.getByRole('button', { name: String(n), exact: true }).click()
+      await ready(n)
+    }
+
+    await ready(5)
+    assert.deepEqual(await videoState(), { muted: false, paused: true })
+    await volume.click()
+    assert.equal((await videoState()).muted, true)
+    await choose(6)
+    assert.deepEqual(await videoState(), { muted: true, paused: true }, 'episode selection must keep explicit mute')
+    await volume.click()
+    assert.equal((await videoState()).muted, false)
+    await choose(7)
+    assert.deepEqual(await videoState(), { muted: false, paused: true }, 'episode selection must also keep explicit unmute')
+    console.log('PLAYER_MUTE_BROWSER_COMPLETE')
+  } finally {
+    await browser.close()
+  }
+}
+
 try {
   const first = await read()
   assert.equal(first.episode, 5)
@@ -34,6 +70,10 @@ try {
   assert(html.includes('journal-save'), 'EXPLICIT_JOURNAL_ACTION_MUST_EXIST')
   assert(!html.includes('mapletools-watch-episodes-v1'))
   assert.equal(row().episode, 5, 'opening last episode must not move journal progress')
+  if (process.argv.includes('--browser')) {
+    await verifyMuteAcrossEpisodes()
+    assert.equal(row().episode, 5, 'changing episodes must not write to the journal')
+  }
   assert.equal((await save(6, first, bob)).status, 409, 'ACCOUNT_BOUNDARY_MUST_HOLD')
   assert.equal((await save(6, first, alice, 999999)).status, 404)
   assert.equal((await save(29, first)).status, 400)
