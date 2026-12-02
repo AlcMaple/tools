@@ -3710,13 +3710,15 @@ body[data-auth='out'] .track-btn { display: none; }
 
 /* 全部番剧：周历纵向海报墙同款，工具条在手机上搜索独占一行 */
 .catalog-toolbar { flex-wrap: wrap; gap: 10px; width: 100%; }
-.catalog-toolbar .searchbar { flex: 1 1 260px; max-width: 420px; }
+.catalog-title-search { display: flex; gap: 10px; flex: 1 1 325px; max-width: 420px; min-width: 0; }
+.catalog-title-search .searchbar { flex: 1; min-width: 0; }
+.catalog-locate-trigger { flex: none; min-height: 44px; white-space: nowrap; }
 .catalog-year { width: 150px; }
 .catalog-year .dd-host { width: 100%; }
 /* 目录自己按首个可见行补位，浏览器再自动锚定会重复纠偏 */
 .catalog-page { overflow-anchor: none; }
 @media (max-width: 640px) {
-  .catalog-toolbar .searchbar { flex-basis: 100%; max-width: none; }
+  .catalog-title-search { flex-basis: 100%; max-width: none; }
   .catalog-year { flex: 1; width: auto; }
 }
 /* 全部番剧页头：当前列表前三张封面叠成一把扇面，代替立绘；一张封面都没有时页头收成紧凑高度 */

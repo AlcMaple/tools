@@ -187,8 +187,10 @@ app.get('/api/catalog', async (c) => {
     around = ids
   }
   c.header('Cache-Control', 'no-store')
-  return c.json(listCatalog({
+  const locate = (c.req.query('locate') ?? '').trim().slice(0, 80)
+  const result = listCatalog({
     q: (c.req.query('q') ?? '').slice(0, 80),
+    locate,
     year: num('year', 0),
     sort: c.req.query('sort') === 'date' ? 'date' : 'score',
     offset: num('offset', 0),
@@ -201,7 +203,8 @@ app.get('/api/catalog', async (c) => {
     maxEps,
     finished: finished === '1',
     around,
-  }))
+  })
+  return c.json(locate ? { ...result, locate } : result)
 })
 
 app.get('/api/catalog/:id/related', async c => {

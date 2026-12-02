@@ -278,7 +278,27 @@ function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapsho
   return snapshot
 }
 
-export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; offset: number; limit: number; adult: boolean; admin: boolean; viewerId?: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }): { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady: boolean; position?: CatalogPosition | null } {
+function cacheMatches(cache: Map<string, number[]>, key: string, matches: number[]): void {
+  cache.delete(key)
+  cache.set(key, matches)
+  if (cache.size > MATCHED_VIEWS_MAX) cache.delete(cache.keys().next().value!)
+}
+
+const renamedCatalogTitles = db.prepare('SELECT bgm_id, name_cn FROM catalog_override WHERE name_cn IS NOT NULL')
+
+function locateByName(h: ReturnType<typeof openOfflineIndex>, entries: number[], keyword: string, adult: boolean, year: number): number[] {
+  if (!entries.length) return []
+  const indexed = h ? searchAnime(keyword, 30, year, entries) : []
+  const shared = searchSharedAnime(keyword, 30, adult, year, entries)
+  const needle = keyword.toLowerCase()
+  const allowed = new Set(entries)
+  const renamed = (renamedCatalogTitles.all() as { bgm_id: number; name_cn: string }[])
+    .filter(row => allowed.has(row.bgm_id) && row.name_cn.toLowerCase().includes(needle))
+    .map(row => row.bgm_id)
+  return [...new Set([...renamed, ...indexed.map(hit => hit.bgmId), ...shared.map(hit => hit.bgmId)])].slice(0, 60)
+}
+
+export function listCatalog(opts: { q: string; locate?: string; year: number; sort: CatalogSort; offset: number; limit: number; adult: boolean; admin: boolean; viewerId?: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }): { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady: boolean; position?: CatalogPosition | null } {
   const h = hasAnimeTable() ? openOfflineIndex() : null
   const covered = (countDone.get() as { n: number }).n
   const snap = catalogSnapshot(h)
@@ -314,8 +334,7 @@ export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; 
   const q = opts.q.trim()
   const key = JSON.stringify([opts.adult, opts.sort, q, opts.year, maxEps, finished ? today : '', [...include].sort(), [...exclude].sort()])
   let matched = snap.matchedIds.get(key)
-  if (matched) snap.matchedIds.delete(key)
-  else if (q) {
+  if (!matched && q) {
     // 题材和篇幅先收窄，再按相关度截候选，最后按用户的排序重排。
     const candidateIds = hasTags || hasPlanning ? snap.byScore.filter(e => (opts.adult || e.visible) && tagMatch(e) && planningMatch(e)).map(e => e.id) : undefined
     const visible = h?.prepare(`SELECT 1 FROM anime WHERE bgm_id = ? AND ${opts.adult ? '1' : visibleSql()}`)
@@ -323,14 +342,19 @@ export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; 
     const sharedIds = searchSharedAnime(q, 120, opts.adult, opts.year, candidateIds).map(hit => hit.bgmId)
     const order = opts.sort === 'date' ? snap.dateRank : snap.scoreRank
     matched = [...indexIds, ...sharedIds].sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER))
-  } else {
+  } else if (!matched) {
     const year = opts.year > 0 ? String(opts.year) : ''
     matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
       .filter(e => (opts.adult || e.visible) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e))
       .map(e => e.id)
   }
-  snap.matchedIds.set(key, matched)
-  if (snap.matchedIds.size > MATCHED_VIEWS_MAX) snap.matchedIds.delete(snap.matchedIds.keys().next().value!)
+  cacheMatches(snap.matchedIds, key, matched)
+  const locate = opts.locate?.trim()
+  if (locate) {
+    const locateKey = JSON.stringify([key, locate])
+    matched = snap.matchedIds.get(locateKey) ?? locateByName(h, matched, locate, opts.adult, opts.year)
+    cacheMatches(snap.matchedIds, locateKey, matched)
+  }
   const { page: ids, position } = windowOf(matched)
   const indexRows = h ? h.prepare(`SELECT ${cols} FROM anime WHERE bgm_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as IndexRow[] : []
   const byId = new Map(indexRows.map((r) => [r.bgm_id, r]))

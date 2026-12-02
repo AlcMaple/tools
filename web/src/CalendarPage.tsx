@@ -847,6 +847,7 @@ export function Poster({
   details,
   onRelated,
   onCoverPreview,
+  located,
 }: {
   item: CalendarItem
   weekday: number
@@ -861,6 +862,7 @@ export function Poster({
   details?: React.ReactNode
   onRelated?: () => void
   onCoverPreview?: (trigger: HTMLButtonElement) => void
+  located?: boolean
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
   const coverImage = <img
@@ -883,7 +885,7 @@ export function Poster({
   }
 
   return (
-    <article className={`poster${on ? ' tracked' : ''}`}>
+    <article className={`poster${on ? ' tracked' : ''}${located ? ' is-located' : ''}`}>
       <div className="cover">
         {item.cover ? (onCoverPreview ? (
           <button type="button" className="catalog-cover-trigger" aria-label={`预览 ${displayTitle} 的封面`} aria-haspopup="dialog" onClick={event => onCoverPreview(event.currentTarget)}>

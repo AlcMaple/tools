@@ -74,10 +74,12 @@ function sameFrame(a: Frame, b: Frame): boolean {
     && Math.abs(a.before - b.before) < 0.1 && Math.abs(a.after - b.after) < 0.1
 }
 
-export function CatalogGrid({ items, stale, restoreId, atStart, onBrowse, render }: {
+export interface CatalogJump { id: number; locate?: true }
+
+export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
   items: CatalogItem[]
   stale: boolean
-  restoreId?: number
+  jump?: CatalogJump
   atStart: boolean
   onBrowse?: (ids: number[]) => void
   render: (item: CatalogItem) => JSX.Element
@@ -88,8 +90,8 @@ export function CatalogGrid({ items, stale, restoreId, atStart, onBrowse, render
   const committed = useRef({ frame, items, start: 0, end: 0 })
   const layout = useRef<Layout | null>(null)
   const pendingAlignment = useRef<number | null>(null)
-  const pendingRestore = useRef(restoreId)
-  const lastRecorded = useRef(restoreId)
+  const pendingRestore = useRef<number>()
+  const lastRecorded = useRef<number>()
   const internalScroll = useRef<number | null>(null)
   const count = Math.ceil(items.length / frame.columns)
   const start = Math.max(0, Math.min(frame.start, count - 1))
@@ -189,13 +191,18 @@ export function CatalogGrid({ items, stale, restoreId, atStart, onBrowse, render
   }, [align])
 
   useLayoutEffect(() => {
+    pendingRestore.current = jump?.id
+    if (jump) lastRecorded.current = jump.id
+  }, [jump])
+
+  useLayoutEffect(() => {
     committed.current = { frame, items, start, end }
     if (requested.current === frame && pendingAlignment.current !== null && grid.current) {
       align(grid.current, pendingAlignment.current)
       pendingAlignment.current = null
     }
     refresh(true)
-  }, [frame, items, start, end, refresh, align])
+  }, [frame, items, start, end, jump, refresh, align])
 
   const browsing = useRef({ atStart, onBrowse })
   useLayoutEffect(() => { browsing.current = { atStart, onBrowse } }, [atStart, onBrowse])

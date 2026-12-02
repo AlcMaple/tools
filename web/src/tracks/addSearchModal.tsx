@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { coverImageProps, reportSlowSearch, searchAnime, searchAnimeOnline, type AnimeHit, type AnimeSearchMode } from '../api'
+import { reportSlowSearch, searchAnime, searchAnimeOnline, type AnimeHit, type AnimeSearchMode } from '../api'
+import { AnimeSearchResultRow, sortAnimeSearchHits, useAnimeSearchDebounce } from '../AnimeSearchResults'
 import { isSharedAnimeId } from '../../shared/shared-anime'
 import type { AuthUser } from '../auth'
 import { Ic, Spinner } from '../SketchIcon'
@@ -47,11 +48,6 @@ const ADD_COPY = {
 } as const
 
 type AddTab = 'search' | 'custom'
-
-function resultYear(hit: AnimeHit): number | null {
-  const year = /^\d{4}/.exec(hit.date)?.[0]
-  return year && Number(year) > 0 ? Number(year) : null
-}
 
 export interface BackfillTarget {
   customBgmId: number
@@ -145,14 +141,7 @@ export function AddSearchModal({
   const finishSearch = (id: number, r: Awaited<ReturnType<typeof searchAnime>>): number => {
     if (id !== requestIdRef.current) return 0
     const sortingAt = performance.now()
-    const sorted = [...r.data].sort((a, b) => {
-      const aYear = resultYear(a)
-      const bYear = resultYear(b)
-      if (aYear === bYear) return 0
-      if (aYear === null) return -1
-      if (bYear === null) return 1
-      return bYear - aYear
-    })
+    const sorted = sortAnimeSearchHits(r.data)
     const sortMs = performance.now() - sortingAt
     setReady(r.ready)
     setResults(sorted)
@@ -271,9 +260,7 @@ export function AddSearchModal({
   }, [onClose])
 
   // 默认搜索只翻离线目录；停手 300ms 再打接口，别每个键都发。
-  useEffect(() => {
-    if (tab !== 'search' || composing) return
-    const q = query.trim()
+  useAnimeSearchDebounce(query, tab === 'search' && !composing, q => {
     if (!q) {
       cancelSearch()
       setResults([])
@@ -282,9 +269,8 @@ export function AddSearchModal({
       setLoading(false)
       return
     }
-    const timer = setTimeout(() => runSearch(q, 'local', inputAt.current), 300)
-    return () => clearTimeout(timer)
-  }, [query, tab, composing])
+    runSearch(q, 'local', inputAt.current)
+  })
 
   const onQueryChange = (value: string): void => {
     // 换词即回到默认离线路；先作废上一轮在线请求，避免它在防抖期间回写旧词结果。
@@ -483,42 +469,27 @@ export function AddSearchModal({
                   : state === 'sending' ? ADD_COPY.adding
                   : state === 'checking' ? ADD_COPY.checkingAdd
                   : finding ? ADD_COPY.want : ADD_COPY.add
-                const year = resultYear(h)
-                // 主标题要一眼可读：中文译名优先；副信息（原名 / 年份 / 评分）弱化成第二行
-                const mainTitle = h.nameCn || h.name
                 const shared = isSharedAnimeId(h.bgmId)
-                const sub = [h.nameCn && h.name !== h.nameCn ? h.name : '', year ? `${year}年` : '', h.score > 0 ? `★ ${h.score.toFixed(1)}` : '', shared ? '用户补充' : '']
-                  .filter(Boolean)
-                  .join(' · ')
                 return (
-                  <div key={h.bgmId} className="sugg-item add-hit">
-                    <div className="add-hit-main">
-                      {h.cover && <img className="add-hit-cover" alt="" loading="lazy" {...coverImageProps(h.cover)} />}
-                      <div className="add-hit-text">
-                        <div className="add-hit-title">{mainTitle}</div>
-                        {sub && <div className="add-hit-sub">{sub}</div>}
-                      </div>
+                  <AnimeSearchResultRow key={h.bgmId} hit={h}>
+                    {finding && !shared && renderTry?.(h)}
+                    <div className={backfill ? undefined : 'add-hit-write'}>
+                      {tracked ? (
+                        <span className="tagx mine">{ADD_COPY.tracked}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={pendingAdd || backfillBusyId != null}
+                          aria-busy={pendingAdd || undefined}
+                          onClick={() => (backfill ? backfillHit(h) : runSearchTrackAdd(account, h))}
+                        >
+                          {pendingAdd || (backfill && backfillBusyId === h.bgmId) ? <Spinner size={14} /> : <Ic name="plus" cls="ic ic-sm" />}
+                          {actionLabel}
+                        </button>
+                      )}
                     </div>
-                    <div className="add-hit-acts">
-                      {finding && !shared && renderTry?.(h)}
-                      <div className={backfill ? undefined : 'add-hit-write'}>
-                        {tracked ? (
-                          <span className="tagx mine">{ADD_COPY.tracked}</span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={pendingAdd || backfillBusyId != null}
-                            aria-busy={pendingAdd || undefined}
-                            onClick={() => (backfill ? backfillHit(h) : runSearchTrackAdd(account, h))}
-                          >
-                            {pendingAdd || (backfill && backfillBusyId === h.bgmId) ? <Spinner size={14} /> : <Ic name="plus" cls="ic ic-sm" />}
-                            {actionLabel}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  </AnimeSearchResultRow>
                 )
               })}
             </div>

@@ -198,6 +198,9 @@ try {
   const listing = '/api/catalog?q=' + encodeURIComponent(renamed.title) + '&sort=date&limit=1'
   assert.deepEqual((await read<CatalogResult>(request(listing))).items.map(item => item.bgmId), [8100])
   assert.deepEqual((await read<CatalogResult>(request(listing + '&offset=1'))).items.map(item => item.bgmId), [id])
+  const locateInCatalog = (keyword: string) => read<CatalogResult>(request('/api/catalog?sort=date&locate=' + encodeURIComponent(keyword)))
+  assert.deepEqual((await locateInCatalog(renamed.title)).items.map(item => item.bgmId), [8100, id], 'full names still include related works in the catalog')
+  assert.deepEqual((await locateInCatalog('银河信')).items.map(item => item.bgmId), [8100, id], 'a title fragment can match both Bangumi and shared works')
   assert.equal(fixture.metrics.externalRequests, 0)
   console.log('PASS shared anime publishing, public cover upload and removal, private cover isolation, image validation, edit permission, revisions and visibility')
 

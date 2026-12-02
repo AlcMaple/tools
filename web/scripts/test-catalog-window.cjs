@@ -22,6 +22,7 @@ async function fixture() {
   const requests = []
   const resume = { active: false, owner: 1, removed: new Set(), delayOffset: -1 }
   const paging = { active: false, after: null, trackFailures: 0 }
+  const locating = { active: false, reject: false }
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -32,7 +33,7 @@ async function fixture() {
       const offset = Number(url.searchParams.get('offset'))
       const limit = Number(url.searchParams.get('limit'))
       const sort = url.searchParams.get('sort')
-      if (resume.active) {
+      if (resume.active || locating.active) {
         const q = url.searchParams.get('q')
         const year = Number(url.searchParams.get('year'))
         const maxEps = Number(url.searchParams.get('maxEps'))
@@ -40,17 +41,27 @@ async function fixture() {
         const include = JSON.parse(url.searchParams.get('include') || '[]')
         const exclude = JSON.parse(url.searchParams.get('exclude') || '[]')
         const around = JSON.parse(url.searchParams.get('around') || 'null')
-        const list = rows.slice(0, 540).filter(i => !resume.removed.has(i.bgmId) && (!q || i.bgmId % 3 === 0))
+        const keyword = url.searchParams.get('locate')
+        const picks = keyword === '同名试验' ? [27000, 300] : keyword === '唯一结果' ? [3] : [300]
+        const outdated = keyword === '旧版服务'
+        const hasMatches = ['同名试验', '唯一结果', '延迟响应'].includes(keyword)
+        const list = rows.slice(0, locating.active ? TOTAL : 540).filter(i => !resume.removed.has(i.bgmId) && (!q || i.bgmId % 3 === 0)
+          && (keyword === null || outdated || hasMatches && picks.includes(i.bgmId)))
         if (sort === 'date') list.reverse()
         const data = { ready: true, total: list.length, covered: 0, admin: false, genres: [], planningReady: true }
         const id = around?.find(candidate => list.some(i => i.bgmId === candidate))
         const start = id === undefined ? offset : Math.max(0, Math.min(list.findIndex(i => i.bgmId === id) - Math.floor(limit / 2), list.length - limit))
-        requests.push({ sort, q, year, maxEps, finished, include, exclude, around, offset, limit, start })
+        requests.push({ sort, q, year, maxEps, finished, include, exclude, around, offset, limit, start, ...(locating.active ? { keyword } : {}) })
+        if (around && locating.reject) return json({ error: '定位服务暂不可用' }, 503)
+        if (keyword === '延迟响应') await delay(650)
         if (!around && resume.delayOffset === offset) await delay(600)
         return json({
-          ...data,
+          ...data, ...(keyword && !outdated ? { locate: keyword } : {}),
           position: around ? id === undefined ? null : { id, offset: start } : undefined,
-          items: around && id === undefined ? [] : list.slice(start, start + limit),
+          items: around && id === undefined ? [] : list.slice(start, start + limit).map(item => {
+            if (!locating.active || (item.bgmId !== 27000 && item.bgmId !== 300)) return item
+            return { ...item, nameCn: '同名试验', date: item.bgmId === 27000 ? '2001-01-02' : '2002-02-01' }
+          }),
         })
       }
       requests.push({ sort, offset, limit })
@@ -90,7 +101,7 @@ async function fixture() {
     }
   })
   await new Promise(ok => server.listen(0, '127.0.0.1', ok))
-  return { origin: 'http://127.0.0.1:' + server.address().port, resume, paging, requests, close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }) }
+  return { origin: 'http://127.0.0.1:' + server.address().port, resume, paging, locating, requests, close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }) }
 }
 
 function locate(target) {
@@ -114,7 +125,7 @@ function locate(target) {
 }
 
 async function browser(fixture, data) {
-  const { origin, resume, paging, requests: recorded } = fixture
+  const { origin, resume, paging, locating, requests: recorded } = fixture
   const executable = process.env.CHROME_BIN || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
     : process.platform === 'win32'
@@ -196,6 +207,90 @@ async function browser(fixture, data) {
       await read('location.hash="/anime";true')
     }
     const closeTab = () => send('Target.closeTarget', { targetId })
+    const fill = (selector, value) => read(`(() => {
+      const input = document.querySelector(${JSON.stringify(selector)})
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)})
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      return true
+    })()`)
+    if (!process.argv.includes('--resume-only') && !process.argv.includes('--paging-only')) {
+      locating.active = true
+      try {
+        await openCatalog()
+        await waitFor(async () => (await snap())?.mounted > 0, 'locate starts with the full catalog')
+        await fill('.catalog-toolbar input', '已有番名筛选')
+        await read('document.querySelector(".catalog-toolbar .seg button:last-child").click();true')
+        const summary = 'document.querySelector(".catalog-page .sketch-hero-body p").textContent'
+        await waitFor(async () => (await read(summary)) === '搜到 10000 部', 'existing filter and latest order applied')
+        const open = () => read('document.querySelector(".catalog-locate-trigger").click();true')
+        const search = keyword => fill('.catalog-locate-search input', keyword)
+        const matches = 'document.querySelectorAll(".catalog-locate-result")'
+        await open()
+        assert.equal(await read('document.activeElement.getAttribute("aria-label")'), '要定位的番名')
+        const composition = type => read(`document.activeElement.dispatchEvent(new CompositionEvent(${JSON.stringify(type)}, { bubbles: true }));true`)
+        await composition('compositionstart')
+        await search('mingzhentankena')
+        await delay(400)
+        assert(!recorded.some(r => r.keyword === 'mingzhentankena'), 'no lookup before the IME commits')
+        await composition('compositionend')
+        const error = 'document.querySelector(".catalog-locate-status [role=alert]")'
+        await search('旧版服务')
+        await waitFor(() => read(error + '?.textContent.includes("定位搜索暂不可用")'), 'an old server response must never fill the candidate list')
+        assert.equal(await read(matches + '.length'), 0)
+        await search('找不到的番')
+        await waitFor(() => read('document.querySelector(".catalog-locate-status").textContent.includes("没有匹配")'), 'empty locate result')
+        assert.equal(await read(summary), '搜到 10000 部')
+        await search('延迟响应')
+        await waitFor(() => recorded.some(r => r.keyword === '延迟响应'), 'previous search request starts')
+        await search('同名试验')
+        await waitFor(() => read(matches + '.length === 2'), 'typing shows two choices without submitting')
+        await delay(450)
+        assert.deepEqual(await read('Array.from(' + matches + ', item => item.querySelector(".add-hit-title").textContent)'), ['同名试验', '同名试验'])
+        assert(await read(matches + '[0].textContent.includes("2002-02-01") && ' + matches + '[1].textContent.includes("2001-01-02")'))
+        assert.equal(recorded.filter(r => r.around).length, 0, 'no jump until a choice is made')
+        const chosen = matches + '[1].querySelector(".catalog-locate-action")'
+        assert.equal(await read(chosen + '.textContent'), '定位')
+        locating.reject = true
+        await read(chosen + '.click();true')
+        await waitFor(() => read(error + '?.textContent.includes("定位服务暂不可用")'), 'failed jump leaves usable choices')
+        assert.equal((await snap()).y, 0)
+        assert.equal(recorded.filter(r => r.around).length, 1)
+        locating.reject = false
+        await read(chosen + '.click();true')
+        const target = 'document.querySelector(".catalog-grid .poster.is-located")'
+        const visible = () => read(`(() => { const card = ${target}; return !!card && card.getBoundingClientRect().bottom > 0 && card.getBoundingClientRect().top < innerHeight })()`)
+        await waitFor(visible, 'selected card is visible in the original list')
+        await settled()
+        assert.equal(await read('!!document.querySelector(".catalog-locate-dialog")'), false)
+        assert.equal(await read('document.activeElement === ' + target + '.querySelector(".poster-title")'), true)
+        assert(await read('Array.from(' + target + '.parentElement.querySelectorAll(".poster-title")).some(title => title.textContent !== "同名试验")'))
+        assert.equal(await read(summary), '搜到 10000 部')
+        assert.deepEqual(recorded.filter(r => r.around).map(r => [r.around, r.q, r.sort, r.keyword]), [
+          [[27000], '已有番名筛选', 'date', null], [[27000], '已有番名筛选', 'date', null],
+        ])
+        assert(await read('!!document.querySelector(".catalog-before") && !!document.querySelector(".catalog-page > .trk-more")'))
+        assert.equal(await read('document.querySelector(".catalog-toolbar input").value'), '已有番名筛选')
+        await closeTab()
+        recorded.length = 0
+        await openCatalog()
+        await waitFor(async () => (await snap())?.mounted > 0, 'the next window starts from the first page')
+        await open()
+        await search('唯一结果')
+        await waitFor(() => read(matches + '.length === 1'), 'a single match still presents a locate action')
+        assert.equal((await snap()).y, 0, 'typing never jumps on its own')
+        assert.equal(await read('!!' + target), false, 'the card is marked only after choosing Locate')
+        await read(matches + '[0].querySelector(".catalog-locate-action").click();true')
+        await waitFor(async () => !await read('!!document.querySelector(".catalog-locate-dialog")') && await visible(), 'clicking Locate jumps to the single match')
+        assert.equal(recorded.filter(r => r.around).length, 0, 'jumping to a loaded target reuses the window')
+        console.log('PASS locate: live candidates, stale and ignored responses, explicit actions, preserved list and continued browsing')
+        await closeTab()
+      } finally {
+        locating.active = false
+        locating.reject = false
+        recorded.length = 0
+      }
+      if (process.argv.includes('--locate-only')) return
+    }
     if (!process.argv.includes('--resume-only')) {
       paging.active = true
       let releasePage
@@ -318,12 +413,6 @@ async function browser(fixture, data) {
     const resumeButton = 'document.querySelector(".catalog-resume button")'
     const catalogReady = () => waitFor(async () => (await snap())?.mounted > 0 && await read('document.querySelector(".catalog-grid")?.getAttribute("aria-busy") === "false"'), 'catalog is ready')
     const click = (selector, content) => read(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(e => e.textContent.trim() === ${JSON.stringify(content)}).click();true`)
-    const fill = (selector, value) => read(`(() => {
-      const input = document.querySelector(${JSON.stringify(selector)})
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)})
-      input.dispatchEvent(new Event("input", { bubbles: true }))
-      return true
-    })()`)
     const swipe = async (distance) => {
       await rpc('Input.synthesizeScrollGesture', {
         x: 190, y: 435, yDistance: distance, speed: 6400, gestureSourceType: 'touch', preventFling: true,

@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
-import { createAgentUiFixture } from './agent-ui-fixture'
+import { createAgentUiFixture, fixtureBrowserEnv } from './agent-ui-fixture'
 import type { CatalogItem } from '../server/bgm/catalog'
 
-type Reply = { ready: boolean; total: number; items: CatalogItem[] }
+type Reply = { ready: boolean; total: number; items: CatalogItem[]; locate?: string }
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
 const fixture = await createAgentUiFixture()
@@ -46,10 +46,10 @@ if (process.argv.includes('--serve')) {
 } else {
   const profile = mkdtempSync(join(tmpdir(), 'catalog-search-year-browser-'))
   try {
-    const request = async (q: string, year: number, offset = 0, limit = 48, sort = 'score'): Promise<Reply> => {
+    const request = async (q: string, year: number, offset = 0, limit = 48, sort = 'score', params: Record<string, string> = {}, cookie = ''): Promise<Reply> => {
       const url = new URL('/api/catalog', fixture.origin)
-      url.search = new URLSearchParams({ q, year: String(year), offset: String(offset), limit: String(limit), sort }).toString()
-      const response = await fixture.originalFetch(url)
+      url.search = new URLSearchParams({ q, year: String(year), offset: String(offset), limit: String(limit), sort, ...params }).toString()
+      const response = await fixture.originalFetch(url, { headers: cookie ? { cookie } : {} })
       assert.equal(response.status, 200)
       return await response.json() as Reply
     }
@@ -102,6 +102,11 @@ if (process.argv.includes('--serve')) {
     extra.transaction(() => {
       for (let n = 0; n < 121; n++) add.run(9000 + n, 'Other Year ' + n, '芙莉莲干扰条目' + n, '[]', '2026-01-01', 10, '[]', 0, 1, 100)
       for (let n = 0; n < 31; n++) add.run(9200 + n, 'K Series ' + n, '', '[]', '2026-01-01', 9, '[]', 0, 1, 100)
+      add.run(9301, 'Firstbroadcast', '镜中剧院', '["早班别称"]', '2000-01-01', 7, '["剧场版"]', 0, 1, 100)
+      add.run(9302, 'Secondbroadcast', '镜中剧院', '[]', '2015-01-01', 8, '[]', 0, 1, 100)
+      add.run(9303, 'Restrictedbroadcast', '镜中剧院', '[]', '2018-01-01', 9, '[]', 1, 1, 100)
+      add.run(9304, 'Nextbroadcast', '镜中剧院 第二季', '[]', '2020-01-01', 9, '[]', 0, 1, 100)
+      add.run(9305, 'Otherbroadcast', '镜中迷案', '[]', '2020-02-01', 8, '[]', 0, 1, 100)
       add.run(9999, 'Late Matching Year', '芙莉莲尾部年份目标', '[]', '1998-01-01', 1, '[]', 0, 1, 100)
     })()
     extra.close()
@@ -112,14 +117,38 @@ if (process.argv.includes('--serve')) {
     const capped = await localIds('k')
     assert.equal(capped.length, 30)
     assert.equal(capped[0], 38069, 'case-insensitive exact title must win before the 30-result cut')
+    const lookup = { locate: '镜中剧院' }
+    const firstChoice = await request('', 0, 0, 1, 'date', lookup)
+    assert.equal(firstChoice.locate, lookup.locate, 'the response identifies the location search')
+    assert.equal(firstChoice.total, 4, 'locations include related title matches and apply guest visibility before paging')
+    assert.deepEqual(ids(firstChoice), [9302])
+    assert.deepEqual(ids(await request('', 0, 1, 1, 'date', lookup)), [9301])
+    const related = await localIds(lookup.locate)
+    assert.deepEqual(ids(await request('', 0, 0, 48, 'date', lookup)), related.filter(id => id !== 9303), 'related matches keep the same ranking as Add in the current catalog')
+    assert.deepEqual(ids(await request('', 0, 0, 48, 'date', { locate: '镜中剧' })), [9304, 9302, 9301, 9305], 'location uses the same fuzzy matching as Add')
+    assert.deepEqual(ids(await request('Firstbroadcast', 0, 0, 48, 'score', lookup)), [9301], 'location keeps the active name filter')
+    assert.deepEqual(ids(await request('', 2000, 0, 48, 'score', lookup)), [9301])
+    assert.deepEqual(ids(await request('', 0, 0, 48, 'score', { ...lookup, include: '["剧场版"]' })), [9301])
+    assert.deepEqual(ids(await request('', 0, 0, 48, 'score', { locate: '早班别称' })), [9301])
+    const login = await fixture.originalFetch(fixture.origin + '/__agent-test/login/alice', { redirect: 'manual' })
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]
+    assert.deepEqual(ids(await request('', 0, 0, 48, 'date', lookup, cookie)), related)
+    assert.equal((await request('', 0, 0, 48, 'date', lookup)).total, 4, 'signed-in results never enter the guest lookup cache')
+    const around = await request('', 0, 0, 48, 'date', { around: '[9301]' })
+    assert(around.total > firstChoice.total && ids(around).includes(9301) && ids(around).some(id => id !== 9301 && id !== 9302), 'the jump returns neighbors from the original list')
+    const { saveCatalogText } = await import('../server/bgm/catalog')
+    saveCatalogText(9301, { nameCn: '茶会秘录', tags: null })
+    assert.deepEqual(ids(await request('', 0, 0, 48, 'score', { locate: '茶会秘录' })), [9301])
+    saveCatalogText(9301, { nameCn: null, tags: null })
+    assert.equal((await request('', 0, 0, 48, 'score', { locate: '茶会秘录' })).total, 0)
+    console.log('PASS locate: common names, original filters, aliases, renamed titles, guest visibility and surrounding unfiltered cards')
     const reset = new Database(indexPath)
     reset.prepare('DELETE FROM anime WHERE bgm_id BETWEEN ? AND ?').run(9000, 9999)
     reset.close()
-    const env = { ...process.env }
-    delete env.ELECTRON_RUN_AS_NODE
+    const env = fixtureBrowserEnv(fixture.browserOrigin)
     const electron = createRequire(import.meta.url)('electron') as string
     const runner = fileURLToPath(new URL('./catalog-search-year-browser.cjs', import.meta.url))
-    const child = spawn(electron, [runner, fixture.browserOrigin, profile], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(electron, [runner, profile], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout.on('data', data => { output += String(data); process.stdout.write(data) })
     child.stderr.on('data', data => process.stderr.write(data))

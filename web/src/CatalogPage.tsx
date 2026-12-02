@@ -8,6 +8,7 @@ import { coverImageProps, coverUrl, fetchCatalog, sourceById, SOURCES } from './
 import { Poster, type PosterWatch } from './CalendarPage'
 import { CatalogEditDialog } from './CatalogEditDialog'
 import { CatalogDetailsDialog } from './CatalogDetailsDialog'
+import { CatalogLocateDialog } from './CatalogLocateDialog'
 import { requestAnimeWatch } from './FindAnime'
 import { Select } from './Select'
 import { Ic, Spinner } from './SketchIcon'
@@ -16,7 +17,7 @@ import { useTrackToggle } from './useTrackToggle'
 import { CatalogDiscovery, type DiscoveryFilters } from './CatalogDiscovery'
 import { useAuth } from './auth'
 import { RelatedAnimeDialog } from './RelatedAnimeDialog'
-import { CatalogGrid } from './CatalogGrid'
+import { CatalogGrid, type CatalogJump } from './CatalogGrid'
 import { WatchSourceDialog } from './tracks/TrackCard'
 import { watchEp } from './tracks/common'
 import { RequestTransportError } from './request'
@@ -44,7 +45,7 @@ function readBookmark(key: string): CatalogBookmark | null {
 interface CachedView { items: CatalogItem[]; total: number; admin: boolean; genres: string[]; planningReady: boolean }
 const viewCache = new Map<string, CachedView>()
 const VIEW_CACHE_MAX = 12
-interface CatalogWindow { key: string; start: number; end: number; items: CatalogItem[]; restoreId?: number; revision: number }
+interface CatalogWindow { key: string; start: number; end: number; items: CatalogItem[]; jump?: CatalogJump; revision: number }
 const EMPTY_WINDOW: CatalogWindow = { key: '', start: 0, end: 0, items: [], revision: 0 }
 type PageDirection = 'before' | 'after'
 type Load = { kind: 'first' | PageDirection } | { kind: 'resume'; bookmark: CatalogBookmark }
@@ -157,6 +158,8 @@ export function CatalogPage(): JSX.Element {
   const [planningReady, setPlanningReady] = useState(false)
   const [genres, setGenres] = useState<string[]>([])
   const viewKey = filterKey(owner, q, filters)
+  const [locator, setLocator] = useState<{ key: string; trigger: HTMLButtonElement } | null>(null)
+  useEffect(() => { setLocator(current => current?.key === viewKey ? current : null) }, [viewKey])
   const [admin, setAdmin] = useState(false)
   const [details, setDetails] = useState<{ id: number; owner: number } | null>(null)
   const [coverPreview, setCoverPreview] = useState<{ item: CatalogItem; owner: number; trigger: HTMLButtonElement } | null>(null)
@@ -250,7 +253,7 @@ export function CatalogPage(): JSX.Element {
           lastQueries.delete(owner)
           setQuery('')
           setQ('')
-          setRange(prev => ({ key: nextKey, start, end: start + r.items.length, items: r.items, restoreId: id, revision: prev.revision + 1 }))
+          setRange(prev => ({ key: nextKey, start, end: start + r.items.length, items: r.items, jump: { id }, revision: prev.revision + 1 }))
         } else if (kind === 'first') {
           if (authReady && !authError) {
             viewCache.delete(key)
@@ -330,6 +333,37 @@ export function CatalogPage(): JSX.Element {
     setQuery(next)
   }
 
+  const openLocator = (trigger: HTMLButtonElement): void => {
+    const appliedQuery = query.trim()
+    setQ(appliedQuery)
+    setLocator({ key: filterKey(owner, appliedQuery, filters), trigger })
+  }
+
+  const locate = async (id: number, signal: AbortSignal): Promise<void> => {
+    const loaded = !stale && !currentFailures.first && items.some(item => item.bgmId === id)
+    const page = loaded ? null : await fetchCatalog({ ...filters, q, offset: 0, limit: PAGE, around: [id] }, signal)
+    if (signal.aborted) return
+    const jump: CatalogJump = { id, locate: true }
+    if (page) {
+      if (!page.planningReady && (maxEps > 0 || finished)) throw new Error('篇幅与播出状态筛选暂不可用')
+      const position = page.position
+      if (!position || position.id !== id || !page.items.some(item => item.bgmId === id)) throw new Error('这部番已不在当前列表中')
+      const start = position.offset
+      setRange(prev => ({ ...prev, key: viewKey, start, end: start + page.items.length, items: page.items, jump }))
+      setFailures({ key: viewKey })
+      setPlanningReady(!!page.planningReady)
+      setGenres(page.genres)
+      setAdmin(page.admin)
+      setTotal(page.total)
+    } else {
+      setRange(prev => ({ ...prev, jump }))
+    }
+    controller.current?.abort()
+    controller.current = null
+    setLoading(null)
+    setLocator(null)
+  }
+
   // 页头的扇面跟着当前列表走：筛了年份 / 搜了名字，叠着的就是那几部
   const fan = useMemo(() => {
     const covers: CatalogItem[] = []
@@ -348,6 +382,8 @@ export function CatalogPage(): JSX.Element {
 
   return (
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
+      {locator?.key === viewKey && <CatalogLocateDialog filters={filters} query={q} trigger={locator.trigger}
+        onLocate={locate} onClose={() => setLocator(null)} failureReason={catalogFailureReason} />}
       {coverPreview && coverPreview.owner === owner && <CatalogCoverPreview item={coverPreview.item} trigger={coverPreview.trigger} onClose={() => setCoverPreview(null)} />}
       {details && details.owner === (user?.id ?? 0) && <CatalogDetailsDialog
         key={`${details.owner}:${details.id}`} id={details.id} onClose={() => setDetails(null)}
@@ -363,17 +399,20 @@ export function CatalogPage(): JSX.Element {
             <p className="muted small mt8">{summary || ' '}</p>
           </div>
           <div className="row catalog-toolbar">
-            <div className="searchbar searchbar-clearable">
-              <Ic name="search" cls="ic" />
-              <input
-                spellCheck={false}
-                autoComplete="off"
-                value={query}
-                onChange={(e) => changeQuery(e.target.value)}
-                placeholder="搜番名、日文名或别名…"
-                aria-label="搜索全部番剧"
-              />
-              {query && <button type="button" className="search-clear" onClick={() => changeQuery('')} aria-label="清空搜索"><Ic name="x" cls="ic ic-sm" /></button>}
+            <div className="catalog-title-search">
+              <div className="searchbar searchbar-clearable">
+                <Ic name="search" cls="ic" />
+                <input
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={query}
+                  onChange={(e) => changeQuery(e.target.value)}
+                  placeholder="搜番名、日文名或别名…"
+                  aria-label="搜索全部番剧"
+                />
+                {query && <button type="button" className="search-clear" onClick={() => changeQuery('')} aria-label="清空搜索"><Ic name="x" cls="ic ic-sm" /></button>}
+              </div>
+              <button type="button" className="btn catalog-locate-trigger" aria-label="定位番剧" aria-haspopup="dialog" onClick={event => openLocator(event.currentTarget)}>定位</button>
             </div>
             <div className="catalog-year">
               <Select options={YEAR_OPTIONS} value={String(year)} onChange={(id) => updateFilters({ year: Number(id) })} placeholder="全部年份" />
@@ -453,7 +492,7 @@ export function CatalogPage(): JSX.Element {
       ) : items.length === 0 ? (
         <div className="page-state"><p className="faint small">{maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
       ) : (
-        <CatalogGrid key={`${range.key}:${range.revision}`} items={items} stale={stale} restoreId={range.restoreId}
+        <CatalogGrid key={`${range.key}:${range.revision}`} items={items} stale={stale} jump={range.jump}
           atStart={range.start === 0} onBrowse={bookmarkKey && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
           render={item => (
           <Poster
@@ -467,6 +506,7 @@ export function CatalogPage(): JSX.Element {
             meta={metaOf(item)}
             onCoverPreview={trigger => setCoverPreview({ item, owner, trigger })}
             onDetails={() => setDetails({ id: item.bgmId, owner: user?.id ?? 0 })}
+            located={!stale && range.jump?.locate && range.jump.id === item.bgmId}
             details={item.tags.length > 0 ? <div className="catalog-tags">{[...new Set(item.tags)].map(tag => <span key={tag}>{tag}</span>)}</div> : undefined}
             onRelated={item.shared ? undefined : () => setRelatedId(item.bgmId)}
             coverExtra={admin && !item.shared && (

@@ -74,7 +74,7 @@ export interface CatalogItem {
   edited?: { nameCn: boolean; tags: boolean; cover: boolean }
 }
 
-export interface CatalogResult { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady?: boolean; position?: CatalogPosition | null }
+export interface CatalogResult { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady?: boolean; position?: CatalogPosition | null; locate?: string }
 
 export interface RelatedAnimeResult { ready: boolean; source: CatalogItem; items: (CatalogItem & { relation: string })[]; truncated: boolean }
 
@@ -163,8 +163,10 @@ export function saveCatalogGenres(genres: { tag: string; visible: boolean }[]): 
   return catalogGenres({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ genres }) })
 }
 
-export async function fetchCatalog(params: { q: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }, signal?: AbortSignal): Promise<CatalogResult> {
+export async function fetchCatalog(params: { q: string; locate?: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }, signal?: AbortSignal): Promise<CatalogResult> {
   const query = new URLSearchParams({ q: params.q, year: String(params.year), sort: params.sort, offset: String(params.offset), limit: String(params.limit) })
+  const locate = params.locate?.trim().slice(0, 80)
+  if (locate) query.set('locate', locate)
   if (params.maxEps) query.set('maxEps', String(params.maxEps))
   if (params.finished) query.set('finished', '1')
   if (params.include?.length) query.set('include', JSON.stringify(params.include))
@@ -188,6 +190,7 @@ export async function fetchCatalog(params: { q: string; year: number; sort: 'sco
     if (!result || typeof result.ready !== 'boolean' || !Number.isSafeInteger(result.total) || result.total < 0 || !Array.isArray(result.items)) {
       throw new Error('目录返回的数据不完整')
     }
+    if (locate && result.locate !== locate) throw new Error('定位搜索暂不可用，请刷新后再试')
     if (!result.ready) throw new Error('番剧目录暂未就绪')
     if (!params.around && result.items.length === 0 && result.total > params.offset) throw new Error('没有收到这一批番剧')
     return result
