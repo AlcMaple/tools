@@ -1,17 +1,19 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useAuth } from './auth'
+import { isCatalogAnimeId } from '../shared/shared-anime'
 import { CatalogDownloads } from './CatalogDownloads'
 import { Ic } from './SketchIcon'
 
-export function CatalogDialog({ section, title, meta, busy, children, actions, trigger, onClose }: {
-  section: '下载资源' | '作品简介'
+export function CatalogDialog({ section, title, meta, busy, children, actions, trigger, closeLabel, onClose }: {
+  section: '下载资源' | '作品简介' | '补充公开资料' | '编辑公开资料'
   title: string
   meta?: string
   busy?: boolean
   children: ReactNode
   actions?: ReactNode
   trigger?: HTMLButtonElement
+  closeLabel?: string
   onClose: () => void
 }): JSX.Element | null {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -53,7 +55,7 @@ export function CatalogDialog({ section, title, meta, busy, children, actions, t
       </div>
       <footer className="catalog-details-actions">
         {actions}
-        <button type="button" className="btn btn-ghost" onClick={onClose}>{actions ? '返回列表' : '返回'}</button>
+        <button type="button" className="btn btn-ghost" onClick={onClose}>{closeLabel ?? (actions ? '返回列表' : '返回')}</button>
       </footer>
     </dialog>, document.body,
   )
@@ -72,7 +74,7 @@ export function CatalogDownloadDialog({ id, title, season, trigger, onClose }: D
 
 export function CatalogDownloadButton({ id, title, season }: DownloadSubject): JSX.Element | null {
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
-  if (id <= 0) return null
+  if (!isCatalogAnimeId(id)) return null
   return <>
     <button type="button" className="download-entry" aria-haspopup="dialog" aria-label={`下载《${title}》的资源`} onClick={e => setTrigger(e.currentTarget)}>
       <Ic name="download" cls="ic ic-sm" />下载

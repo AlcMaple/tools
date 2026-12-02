@@ -8,6 +8,7 @@ import { CatalogExternalWatch } from '../CatalogExternalWatch'
 import { toast } from '../Toast'
 import { externalWatchHref, useExternalWatch } from '../externalWatch'
 import { episodeLabel, specialAt, type EpisodeLayout } from '../../shared/episode-layout'
+import { isCatalogAnimeId, isSharedAnimeId } from '../../shared/shared-anime'
 import { SeasonStamp } from './SeasonStamp'
 import { TagInput } from './TagInput'
 import { SEG_CLS, SEG_ORDER, STAMP_CLS, STATUS_META, USER_TAG_MAX, allTagsOf, tagLimitToast, sourceEp, watchEp } from './common'
@@ -34,6 +35,7 @@ export function TrackCard({
   onAskRemove,
   onMarkGood,
   onBackfill,
+  onSharedDetails,
   canEditExternalWatch,
   onWriteReview,
   onMakePoster,
@@ -51,6 +53,7 @@ export function TrackCard({
   onAskRemove: () => void
   onMarkGood: () => void
   onBackfill: () => void
+  onSharedDetails: () => void
   canEditExternalWatch: boolean
   onWriteReview: () => void
   onMakePoster?: () => void
@@ -187,7 +190,7 @@ export function TrackCard({
         {/* 标签：BGM 标签只读；自定义标签卡片上直接增删（原型稿形态） */}
         <div className="tagx-row">
           {t.bgmTags.map((x) => (
-            <span key={`b-${x}`} className="tagx" title="来自 Bangumi（不可编辑）">
+            <span key={`b-${x}`} className="tagx" title={isSharedAnimeId(t.bgmId) ? '公开标签' : '来自 Bangumi（不可编辑）'}>
               {x}
             </span>
           ))}
@@ -213,7 +216,9 @@ export function TrackCard({
         </div>
 
         <div className={`trk-actions${canReview ? ' has-review' : ''}`}>
-          {t.bgmId < 0 ? (
+          {isSharedAnimeId(t.bgmId) ? (
+            <button type="button" className="btn btn-sm" onClick={onSharedDetails}>作品资料</button>
+          ) : t.bgmId < 0 ? (
             <button type="button" className="btn btn-sm btn-primary" onClick={onBackfill} title="从这条标题回填 BGM 条目">
               <Ic name="refresh" cls="ic ic-sm" />
               回填 BGM
@@ -380,7 +385,7 @@ function TrackMenu({
             </button>
           ))}
           <div className="trk-menu-sep" />
-          {t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
+          {isCatalogAnimeId(t.bgmId) && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
           {canEditExternalWatch && t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('external-watch')}>设置外链</button>}
           <button type="button" role="menuitem" className="trk-menu-item trk-menu-shortcut" onClick={run(onMarkGood)}>
             {t.goodEpisodes.length > 0 ? `鉴赏神回（${t.goodEpisodes.length}）` : '鉴赏神回'}
@@ -402,7 +407,7 @@ function TrackMenu({
         </div>
       </Popover>
       {/* 菜单项随浮层卸载，关闭弹窗时把焦点交回卡片上的「更多」 */}
-      {panel === 'download' && t.bgmId > 0 && trigger.current &&
+      {panel === 'download' && isCatalogAnimeId(t.bgmId) && trigger.current &&
         <CatalogDownloadDialog id={t.bgmId} title={t.titleCn || t.title} trigger={trigger.current} onClose={() => setPanel(null)} />}
       {panel === 'external-watch' && canEditExternalWatch && t.bgmId > 0 &&
         <CatalogExternalWatch bgmId={t.bgmId} title={t.titleCn || t.title} onClose={closePanel} />}

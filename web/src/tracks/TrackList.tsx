@@ -5,6 +5,7 @@ import { ExternalWatchEditButton } from '../CatalogExternalWatch'
 import { ContinueWatchAction } from './TrackCard'
 import { watchEp } from './common'
 import { SeasonStamp } from './SeasonStamp'
+import { isSharedAnimeId } from '../../shared/shared-anime'
 
 // ── 列表行（只读速览）────────────────────────────────────────────────────────
 // 列表只负责让用户快速扫过追番，不提供改集数 / 改状态 / 改最爱等编辑控件。
@@ -16,6 +17,7 @@ export function TrackListRow({
   onContinue,
   onMarkGood,
   onBackfill,
+  onSharedDetails,
   canEditExternalWatch,
 }: {
   t: Track
@@ -24,6 +26,7 @@ export function TrackListRow({
   onContinue: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
   onMarkGood: () => void
   onBackfill: () => void
+  onSharedDetails: () => void
   canEditExternalWatch: boolean
 }): JSX.Element {
   const title = t.titleCn || t.title
@@ -47,7 +50,12 @@ export function TrackListRow({
       </div>
 
       <div className="trk-list-actions">
-        {t.bgmId < 0 ? (
+        {isSharedAnimeId(t.bgmId) ? (
+          <>
+            <button type="button" className="btn btn-sm" onClick={onSharedDetails}>作品资料</button>
+            <CatalogDownloadButton id={t.bgmId} title={title} />
+          </>
+        ) : t.bgmId < 0 ? (
           <button type="button" className="btn btn-sm btn-primary" onClick={onBackfill} title="从这条标题回填 BGM 条目">
             <Ic name="refresh" cls="ic ic-sm" />
             回填 BGM

@@ -73,7 +73,12 @@ if (process.argv.includes('--serve')) {
     const subjectFile = join(process.cwd(), 'subjects.jsonlines'), episodeFile = join(process.cwd(), 'episodes.jsonlines')
     writeFileSync(subjectFile, JSON.stringify({ id: 8001, type: 2, name: '本地归档样本', date: '2020-01-01', infobox: '|播放结束=2020年3月28日' }) + '\n')
     writeFileSync(episodeFile, [{ subject_id: 8001, type: 0 }, { subject_id: 8001, type: 0 }, { subject_id: 8001, type: 1 }].map(x => JSON.stringify(x)).join('\n'))
-    const built = spawnSync('npm', ['run', 'sync:index', '--', '--file', subjectFile, '--episode-file', episodeFile, '--force'], { cwd: repoWeb, env: { ...process.env }, encoding: 'utf8' })
+    const args = ['run', 'sync:index', '--', '--file', subjectFile, '--episode-file', episodeFile, '--force']
+    const npmCli = process.env.npm_execpath
+    // Windows 要先释放夹具的 SQLite 句柄才允许替换文件，目录快照仍在内存中等待重新读取。
+    if (process.platform === 'win32') (await import('../server/bgm/anime-index')).openOfflineIndex()?.close()
+    const built = spawnSync(npmCli ? process.execPath : 'npm', npmCli ? [npmCli, ...args] : args, { cwd: repoWeb, env: { ...process.env }, encoding: 'utf8' })
+    if (built.error) throw built.error
     assert.equal(built.status, 0, built.stdout + built.stderr)
     const imported = new Database(path, { readonly: true })
     assert.deepEqual(imported.prepare('SELECT eps,end_date FROM anime WHERE bgm_id=8001').get(), { eps: 2, end_date: '2020-03-28' })

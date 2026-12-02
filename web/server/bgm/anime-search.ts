@@ -8,7 +8,7 @@ export interface AnimeHit {
   score: number
 }
 
-export type AnimeSearchTable = 'anime' | 'bgm_search_additions'
+export type AnimeSearchTable = 'anime' | 'bgm_search_additions' | 'shared_anime'
 
 // 转义 LIKE 的通配符，避免用户输入里的 % _ 当成通配（也顺手挡注入）
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (m) => '\\' + m)
@@ -32,7 +32,7 @@ function queryGrams(q: string): string[] {
 
 /**
  * 在同构的动漫表里搜索 —— 二元组命中，排序：精确 > 前缀 > 整串子串 > 部分命中，
- * 同档按「命中片段数」再按 BGM 评分。表名只允许两张已知表，不能由请求参数拼 SQL。
+ * 同档按「命中片段数」再按评分。表名只允许已知的站内表，不能由请求参数拼 SQL。
  */
 export function searchAnimeTable(
   db: DB,
@@ -47,7 +47,7 @@ export function searchAnimeTable(
   const singleAscii = /^[a-z0-9]$/i.test(q)
   const grams = singleAscii ? [q] : queryGrams(q)
   if (!grams.length) return []
-  if (table !== 'anime' && table !== 'bgm_search_additions') {
+  if (table !== 'anime' && table !== 'bgm_search_additions' && table !== 'shared_anime') {
     throw new Error(`不支持的动漫搜索表：${String(table)}`)
   }
 

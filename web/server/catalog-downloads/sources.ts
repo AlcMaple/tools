@@ -1,5 +1,6 @@
 import { load } from 'cheerio'
 import { infoHash, type DownloadResults, type DownloadSearch, type Release } from '../../shared/catalog-downloads'
+import { isSharedAnimeId } from '../../shared/shared-anime'
 import { httpsLink } from './links'
 import { aniSeasonFits, gardenSearchNames, matchesRelease, releaseCoverage, seasonFits, subjectNames, unknownCoverage, verifiedCoverage, videoExtension, type DownloadSubject } from './match'
 import { cachedSource, SourceError, sourceReason } from './source-cache'
@@ -69,10 +70,11 @@ function gardenRelease(subject: DownloadSubject, row: GardenRow, keywordSearch: 
 async function findGarden(subject: DownloadSubject, page: number, notices: Set<string>, custom?: GardenKeywords): Promise<DownloadResults> {
   const id = subject.item.bgmId
   const suggestions = gardenSearchNames(subject)
-  let search: DownloadSearch = custom ? { mode: 'keywords', keywords: custom.keywords } : { mode: 'subject', suggestions }
+  let search: DownloadSearch = custom ? { mode: 'keywords', keywords: custom.keywords }
+    : isSharedAnimeId(id) ? { mode: 'names', keywords: suggestions } : { mode: 'subject', suggestions }
   let list: GardenPage
   try {
-    const first = custom ? undefined : await gardenList(listUrl(id, 1), notices)
+    const first = search.mode === 'subject' ? await gardenList(listUrl(id, 1), notices) : undefined
     if (first && !first.resources.length) {
       if (!suggestions.length) return { items: [], search }
       search = { mode: 'names', keywords: suggestions }

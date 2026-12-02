@@ -5,6 +5,7 @@ import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
 import { ExternalWatchEditButton } from '../CatalogExternalWatch'
 import { toast } from '../Toast'
+import { isPrivateAnimeId, isSharedAnimeId } from '../../shared/shared-anime'
 import { TagInput } from './TagInput'
 import { SEASON_MONTHS, addedAtOf, seasonOf, seasonStamp } from './TrackTimeline'
 import { SEG_CLS, SEG_ORDER, SHORT_DAY, STATUS_META, USER_TAG_MAX, allTagsOf, tagLimitToast } from './common'
@@ -17,6 +18,8 @@ export function EditModal({
   onPatch,
   onUploadCover,
   onBackfill,
+  onPublish,
+  onSharedDetails,
   canEditExternalWatch,
   onClose,
 }: {
@@ -25,6 +28,8 @@ export function EditModal({
   onPatch: (bgmId: number, p: TrackPatch) => void
   onUploadCover: (bgmId: number, file: File) => Promise<void>
   onBackfill: () => void
+  onPublish: () => void
+  onSharedDetails: () => void
   canEditExternalWatch: boolean
   onClose: () => void
 }): JSX.Element {
@@ -173,11 +178,15 @@ export function EditModal({
                 </button>
               ))}
             </div>
-            {t.bgmId < 0
-              ? <button className="btn btn-sm btn-ghost edit-backfill" type="button" onClick={onBackfill}><Ic name="refresh" cls="ic ic-sm" />回填 BGM</button>
+            {isPrivateAnimeId(t.bgmId)
+              ? <div className="track-edit-resources">
+                  <button className="btn btn-sm btn-ghost edit-backfill" type="button" onClick={onBackfill}><Ic name="refresh" cls="ic ic-sm" />回填 BGM</button>
+                  <button className="btn btn-sm" type="button" onClick={onPublish}>补充公开资料</button>
+                </div>
               : <div className="track-edit-resources">
                   <CatalogDownloadButton id={t.bgmId} title={title} />
-                  {canEditExternalWatch && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
+                  {isSharedAnimeId(t.bgmId) && <button type="button" className="btn btn-sm" onClick={onSharedDetails}>作品资料</button>}
+                  {canEditExternalWatch && t.bgmId > 0 && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
                 </div>}
           </div>
         </div>
@@ -261,10 +270,10 @@ export function EditModal({
         </div>
 
         <div className="field">
-          <span className="field-label">类型标签（BGM 的不可改 · 自定义的点一下删）</span>
+          <span className="field-label">{isSharedAnimeId(t.bgmId) ? '公开标签与个人标签' : '类型标签（BGM 的不可改 · 自定义的点一下删）'}</span>
           <div className="tagx-row">
             {t.bgmTags.map((x) => (
-              <span key={`b-${x}`} className="tagx" title="来自 Bangumi（不可编辑）">
+              <span key={`b-${x}`} className="tagx" title={isSharedAnimeId(t.bgmId) ? '公开标签' : '来自 Bangumi（不可编辑）'}>
                 {x}
               </span>
             ))}

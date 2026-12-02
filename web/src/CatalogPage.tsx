@@ -57,7 +57,7 @@ function asCalendarItem(item: CatalogItem): CalendarItem {
 
 function metaOf(item: CatalogItem): string[] {
   const year = /^\d{4}/.exec(item.date)?.[0]
-  const fields = [year && Number(year) > 0 ? `${year}年` : '', item.eps > 0 ? `${item.eps}集` : '', item.score > 0 ? `★ ${item.score.toFixed(1)}` : ''].filter(Boolean)
+  const fields = [year && Number(year) > 0 ? `${year}年` : '', item.eps > 0 ? `${item.eps}集` : '', item.score > 0 ? `★ ${item.score.toFixed(1)}` : '', item.shared ? '用户补充' : ''].filter(Boolean)
   return fields.length ? fields : ['未定档']
 }
 
@@ -322,6 +322,7 @@ export function CatalogPage(): JSX.Element {
         canTrack={track.canTrack} tracked={track.tracked.has(details.id)} trackError={track.error}
         onTrack={item => track.toggle(asCalendarItem(item), 0, 'plan')}
         onWatch={item => { const own = track.tracksById.get(item.bgmId); setDetails(null); requestAnimeWatch(asCalendarItem(item), own ? watchEp(own) : undefined) }}
+        onSharedSaved={() => { viewCache.clear(); load({ kind: 'first' }) }}
       />}
       <header className="sketch-hero">
         <div className="sketch-hero-body">
@@ -424,13 +425,13 @@ export function CatalogPage(): JSX.Element {
             canTrack={track.canTrack}
             tracked={track.tracked.has(item.bgmId)}
             onToggle={(i, w) => track.toggle(i, w, 'plan')}
-            watch={posterWatch}
+            watch={item.shared ? undefined : posterWatch}
             meta={metaOf(item)}
             onCoverPreview={trigger => setCoverPreview({ item, owner, trigger })}
             onDetails={() => setDetails({ id: item.bgmId, owner: user?.id ?? 0 })}
             details={item.tags.length > 0 ? <div className="catalog-tags">{[...new Set(item.tags)].map(tag => <span key={tag}>{tag}</span>)}</div> : undefined}
-            onRelated={() => setRelatedId(item.bgmId)}
-            coverExtra={admin && (
+            onRelated={item.shared ? undefined : () => setRelatedId(item.bgmId)}
+            coverExtra={admin && !item.shared && (
               <button type="button" className="catalog-edit-btn" onClick={() => setEditing(item)} aria-label="编辑卡片" title="编辑卡片">
                 <Ic name="pencil" cls="ic ic-sm" />
               </button>

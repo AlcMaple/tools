@@ -592,6 +592,11 @@
   {
     "file": "server/index.ts",
     "method": "get",
+    "path": "/api/catalog/:id/shared"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "get",
     "path": "/api/catalog/external-watch"
   },
   {
@@ -658,6 +663,11 @@
     "file": "server/index.ts",
     "method": "put",
     "path": "/api/catalog/:id/external-watch"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "put",
+    "path": "/api/catalog/:id/shared"
   },
   {
     "file": "server/index.ts",
@@ -1063,6 +1073,11 @@
     "file": "server/tracks.ts",
     "method": "post",
     "path": "/:customBgmId/backfill"
+  },
+  {
+    "file": "server/tracks.ts",
+    "method": "post",
+    "path": "/:customBgmId/publish"
   },
   {
     "file": "server/tracks.ts",

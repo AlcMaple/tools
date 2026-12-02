@@ -1,5 +1,6 @@
 import { fetchApi, readApi } from './request'
 import type { DownloadPanelData, DownloadResults, ManualDownloads } from '../shared/catalog-downloads'
+import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
 import type { CatalogPosition } from '../shared/catalog-position'
 import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 import type { EpisodeDetails, EpisodeLayout } from '../shared/episode-layout'
@@ -69,6 +70,7 @@ export interface CatalogItem {
   eps: number
   tags: string[]
   cover: string
+  shared?: { canEdit: boolean }
   edited?: { nameCn: boolean; tags: boolean; cover: boolean }
 }
 
@@ -550,14 +552,38 @@ export async function editTrackGoodEpisodes(
   return { marks, issue: matches ? undefined : `暂未确认保存，${detail}` }
 }
 
-// 把负数手动条目归并到用户从搜索结果选中的真实 BGM 条目；服务端会重新取权威详情。
-export async function backfillTrack(customBgmId: number, bgmId: number): Promise<Track> {
+export async function backfillTrack(customBgmId: number, bgmId: number, expectedOwner?: number): Promise<Track> {
   const res = await fetch(`/api/tracks/${customBgmId}/backfill`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ bgmId }),
+    body: JSON.stringify({ bgmId, expectedOwner }),
   })
   return json<Track>(res)
+}
+
+export class SharedAnimeConflict extends Error {
+  constructor(message: string, readonly existingId: number) { super(message) }
+}
+
+export async function publishTrackAnime(privateId: number, expectedOwner: number, fields: SharedAnimeFields): Promise<Track> {
+  return readApi(`/api/tracks/${privateId}/publish`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...fields, expectedOwner }),
+  }, async response => {
+    if (response.ok) return response.json() as Promise<Track>
+    const body = await response.json().catch(() => ({})) as { error?: string; existingId?: number }
+    if (response.status === 409 && typeof body.existingId === 'number') throw new SharedAnimeConflict(body.error ?? '已有公开条目', body.existingId)
+    throw new Error(body.error || `发布失败（HTTP ${response.status}）`)
+  })
+}
+
+export async function fetchSharedAnime(id: number, signal: AbortSignal): Promise<SharedAnime> {
+  return json<SharedAnime>(await fetchApi(`/api/catalog/${id}/shared`, { signal }))
+}
+
+export async function saveSharedAnime(id: number, expectedOwner: number, revision: string, fields: SharedAnimeFields): Promise<SharedAnime> {
+  return json<SharedAnime>(await fetchApi(`/api/catalog/${id}/shared`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...fields, expectedOwner, revision }),
+  }))
 }
 
 export async function deleteTrack(bgmId: number): Promise<void> {

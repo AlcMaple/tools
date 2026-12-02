@@ -1,6 +1,8 @@
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { isCatalogPositionIds } from '../shared/catalog-position'
 import { downloadKeywords } from '../shared/catalog-downloads'
+import { isCatalogAnimeId } from '../shared/shared-anime'
+import { findSharedAnime, readSharedFields, searchSharedAnime, sharedAnimeCount, sharedAnimeData, SharedAnimeError, updateSharedAnime } from './shared-anime'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { isAdminUid } from './admin'
@@ -193,6 +195,7 @@ app.get('/api/catalog', async (c) => {
     limit: Math.min(Math.max(num('limit', 48), 1), 96),
     adult: !!session,
     admin: !!session && isAdminUid(session.uid),
+    viewerId: session?.uid,
     include,
     exclude,
     maxEps,
@@ -213,12 +216,38 @@ app.get('/api/catalog/:id/related', async c => {
 app.get('/api/catalog/:id/details', async (c) => {
   c.header('Cache-Control', 'no-store')
   const id = Number(c.req.param('id'))
-  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
+  if (!isCatalogAnimeId(id)) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
   const session = await getSession(c)
-  const result = getCatalogDetails(id, !!session)
+  const result = getCatalogDetails(id, !!session, session?.uid, !!session && isAdminUid(session.uid))
   if (!result.ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!result.detail) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
   return c.json(result.detail)
+})
+
+app.get('/api/catalog/:id/shared', async c => {
+  c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const row = findSharedAnime(Number(c.req.param('id')))
+  if (!row) return c.json({ error: '没有找到这部作品' }, 404)
+  if (row.author_id !== session.uid && !isAdminUid(session.uid)) return c.json({ error: '只有发布者或管理员可以编辑公开资料' }, 403)
+  return c.json(sharedAnimeData(row))
+})
+
+app.put('/api/catalog/:id/shared', bodyLimit({ maxSize: 32 * 1024 }), async c => {
+  c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '番剧资料格式不正确' }, 400)
+  if (body.expectedOwner !== session.uid) return c.json({ error: '账号已变化，请重新打开编辑' }, 409)
+  try {
+    const id = Number(c.req.param('id'))
+    return c.json(updateSharedAnime.immediate(id, session.uid, isAdminUid(session.uid), body.revision, readSharedFields(body)))
+  } catch (error) {
+    if (error instanceof SharedAnimeError) return c.json({ error: error.message }, error.status)
+    throw error
+  }
 })
 
 app.get('/api/catalog/external-watch', async (c) => {
@@ -248,7 +277,7 @@ async function catalogSubjectTarget(c: Context, edit = false) {
   const canEdit = !!session && isAdminUid(session.uid)
   if (edit && !canEdit) return session ? c.json({ error: '只有管理员能编辑' }, 403) : c.json({ error: '未登录' }, 401)
   const id = Number(c.req.param('id'))
-  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
+  if (!isCatalogAnimeId(id)) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
   const season = c.req.query('season')
   if (season !== undefined && !isSeasonKey(season)) return c.json({ error: '季度不合法' }, 400)
   const { ready, subject } = downloadSubject(id, session?.uid, season)
@@ -391,43 +420,46 @@ app.get('/api/search', async (c) => {
   const onlineRequested = c.req.query('mode') === 'online' || c.req.query('online') === '1'
   const st = indexStatus()
   c.header('Cache-Control', 'no-store')
+  const adult = !!(await getSession(c))
+  const shared = q.trim() ? searchSharedAnime(q, 30, adult) : []
+  const ready = st.ready || sharedAnimeCount(adult) > 0
 
   // 在线搜索是独立入口：索引缺失、过期或已有本地结果都不影响用户主动去 BGM 查最新条目。
   if (onlineRequested) {
-    const base = { ready: st.ready, total: st.count, builtAt: st.builtAt }
+    const base = { ready, total: st.count, builtAt: st.builtAt }
     if (!q.trim()) return c.json({ ...base, source: 'online', data: [] })
     const online = await searchOnline(q)
     done('online', online.hits.length)
-    return c.json({ ...base, source: 'online', data: online.hits, onlineError: online.error })
+    return c.json({ ...base, source: 'online', data: [...online.hits, ...shared], onlineError: online.error })
   }
 
   if (!st.ready) {
     const hostname = new URL(c.req.url).hostname
     const localRequest = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
-    if (process.env.NODE_ENV !== 'production' && localRequest) {
+    if (!shared.length && process.env.NODE_ENV !== 'production' && localRequest) {
       const deployed = await searchFromDeployedWeb(q)
       if (deployed) {
         done('dev-deployed', Array.isArray(deployed.data) ? deployed.data.length : 0)
         return c.json(deployed)
       }
     }
-    done('not-ready', 0)
-    return c.json({ ready: false, data: [] })
+    done(ready ? 'local' : 'not-ready', shared.length)
+    return c.json({ ready, data: shared, source: 'local' })
   }
   // builtAt/total 是给运维看的：q 传空就只回这两个数，等于一个「索引同步到哪天了」的健康检查
   const base = { ready: true, total: st.count, builtAt: st.builtAt }
   const local = searchAnime(q, 30)
   if (local.length || !q.trim()) {
-    done('local', local.length)
-    return c.json({ ...base, source: 'local', data: local })
+    done('local', local.length + shared.length)
+    return c.json({ ...base, source: 'local', data: [...local, ...shared] })
   }
   const learned = searchAdditions(q, 30)
   if (learned.length) {
-    done('learned', learned.length)
-    return c.json({ ...base, source: 'learned', data: learned })
+    done('learned', learned.length + shared.length)
+    return c.json({ ...base, source: 'learned', data: [...learned, ...shared] })
   }
-  done('local', 0)
-  return c.json({ ...base, source: 'local', data: [] })
+  done('local', shared.length)
+  return c.json({ ...base, source: 'local', data: shared })
 })
 
 // 快慢搜索都记录 DOM 提交耗时；浏览器时钟只和同端日志关联，不能直接减服务端时间。

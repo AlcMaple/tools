@@ -3,11 +3,13 @@
 // **写入一律是字段级 patch,绝不整条替换**:body 里没给的字段保持原样,沉默 ≠ 置空。
 // 这样桌面端推富记录过来时,网页端只写自己拥有的那几个字段,对方的鉴赏神回 / 绑定之类不会被抹掉。
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { stream } from 'hono/streaming'
 import type { Context } from 'hono'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isRecentAir } from '../shared/anime-age'
+import { isCatalogAnimeId, isPrivateAnimeId, isSharedAnimeId, sharedAnimeIdFor, type SharedAnimeFields } from '../shared/shared-anime'
 import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 import { chapterIndex, episodeDetailsOf, epsOf } from './bgm/anime-index'
 import type { EpisodeLayout } from '../shared/episode-layout'
@@ -20,7 +22,7 @@ import {
   pacedRequest,
   type BgmCollectionAnime,
 } from './bgm/collections'
-import { fetchSubjectDetail } from './bgm/detail'
+import { fetchSubjectDetail, type SubjectDetail } from './bgm/detail'
 import { noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
 import {
   enrichSearchAddition,
@@ -31,6 +33,7 @@ import { db } from './db'
 import { coversDir } from './data-dir'
 import { getSession } from './auth'
 import { publicAnimeForAction } from './community'
+import { findSharedAnime, publishSharedAnime, readSharedFields, sharedAnimeData, sharedAnimeForTrack, SharedAnimeError } from './shared-anime'
 
 const tracks = new Hono()
 
@@ -43,9 +46,8 @@ const USER_TAG_MAX_COUNT = 12
 const MAX_TRACKS = 5000 // 单次同步 / 导入的条数上限（正常用户几百条封顶）
 const MAX_EXTRA_BYTES = 16 * 1024 // 单条 extra 的空间上限
 
-const isCustomBgmId = (bgmId: number): boolean => Number.isInteger(bgmId) && bgmId < 0
-
 interface TrackRow {
+  id: number
   bgm_id: number
   status: string
   episode: number
@@ -177,6 +179,7 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
   const extra = parseExtra(r.extra)
   const subjectType = subjectTypeOf(extra)
   const layout = chapters?.layouts.get(r.bgm_id)
+  const shared = findSharedAnime(r.bgm_id)
   return {
     bgmId: r.bgm_id,
     status: r.status,
@@ -185,15 +188,15 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
     totalEpisodes: r.total_episodes,
     ...(subjectType === 'anime' && layout && r.total_episodes === layout.main + layout.specials.length
       ? { episodeLayout: layout, ...(extra.episodeTotalMode === 'manual' ? { episodeTotalManual: true } : {}) } : {}),
-    title: r.title,
-    titleCn: r.title_cn,
+    title: shared ? (shared.name || shared.name_cn) : r.title,
+    titleCn: shared?.name_cn ?? r.title_cn,
     cover: r.cover,
     airWeekday: r.air_weekday,
-    airDate: r.air_date,
+    airDate: shared?.date || r.air_date,
     score: r.score,
-    bgmTags: parseList(r.bgm_tags),
+    bgmTags: parseList(shared?.tags ?? r.bgm_tags),
     userTags: parseList(r.user_tags),
-    aliases: parseList(r.aliases),
+    aliases: parseList(shared?.aliases ?? r.aliases),
     observeCount: r.observe_count,
     // 网页版当前只展示动画，但全量同步必须保留漫画 / 小说。普通列表带上类别让前端过滤，
     // 不能在服务端 SELECT 时丢掉，否则桌面端下一次整包拉取会误删隐藏类别。
@@ -463,7 +466,7 @@ async function requireUid(c: Context): Promise<number | null> {
  * 查的是本机 SQLite 单行主键命中，微秒级，不会拖慢「追番」按钮。
  */
 function initialTotal(bgmId: number, airDate: string): number | null {
-  if (isCustomBgmId(bgmId)) return null
+  if (bgmId <= 0) return findSharedAnime(bgmId)?.eps ?? null
   if (isRecentAir(airDate)) return null
   return epsOf(bgmId) || null
 }
@@ -493,7 +496,7 @@ const detailScheduled = new Set<string>()
 // provisionalTitle：从同好处加入、索引里查不到官方名时先借用分享者那条的标题（可能是对方的自定义标题）。
 // 补全时只要标题仍是这份临时值就换成官方的；读者在等待期间自己改过就以读者为准
 function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title: string; titleCn: string }): void {
-  if (isCustomBgmId(bgmId)) return
+  if (bgmId <= 0) return
   const existing = oneStmt.get(uid, bgmId) as TrackRow | undefined
   if (!existing || (!needsDetail(existing) && !provisionalTitle)) return
   const key = `${uid}:${bgmId}`
@@ -911,7 +914,7 @@ tracks.post('/add', async (c) => {
   if (!uid) return c.json({ error: '登录后才能加入追番', code: 'AUTH_REQUIRED' }, 401)
   const body = await c.req.json<Record<string, unknown>>().catch(() => null)
   if (!body || typeof body !== 'object' || Array.isArray(body)
-    || typeof body.bgmId !== 'number' || !Number.isSafeInteger(body.bgmId) || body.bgmId <= 0) {
+    || typeof body.bgmId !== 'number' || !isCatalogAnimeId(body.bgmId)) {
     return c.json({ error: '加番请求格式不正确', code: 'INVALID_TRACK' }, 400)
   }
   if (body.expectedOwner !== uid) return c.json({ error: '账号已变化，请重新打开加番', code: 'OWNER_CHANGED' }, 409)
@@ -926,6 +929,8 @@ tracks.post('/add', async (c) => {
   }
 
   const now = Date.now()
+  const shared = findSharedAnime(bgmId)
+  if (isSharedAnimeId(bgmId) && !shared) return c.json({ error: '公开资料已不存在，请重新搜索', code: 'CATALOG_NOT_FOUND' }, 404)
   const candidate = verifySearchAdditionToken(body.searchAdditionToken, bgmId, now)
   const saved = db.transaction(() => {
     // 丢了回执或两页同时点加番时，只返回现有记录，不重置进度、状态或自定义封面。
@@ -933,9 +938,9 @@ tracks.post('/add', async (c) => {
     if (existing) return { row: existing, created: false }
     insertStmt.run({
       user_id: uid, bgm_id: bgmId, status: 'plan', episode: 0,
-      total_episodes: initialTotal(bgmId, airDate), title, title_cn: titleCn, cover,
-      air_weekday: airWeekday || weekdayFromDate(airDate), air_date: airDate, score,
-      bgm_tags: '[]', user_tags: '[]', aliases: '[]', extra: '{}', observe_count: 0, updated_at: now,
+      total_episodes: initialTotal(bgmId, airDate), title: shared ? (shared.name || shared.name_cn) : title, title_cn: shared?.name_cn ?? titleCn, cover: shared ? '' : cover,
+      air_weekday: shared ? weekdayFromDate(shared.date) : airWeekday || weekdayFromDate(airDate), air_date: shared?.date ?? airDate, score: shared ? 0 : score,
+      bgm_tags: shared?.tags ?? '[]', user_tags: '[]', aliases: shared?.aliases ?? '[]', extra: '{}', observe_count: 0, updated_at: now,
     })
     if (candidate) saveSearchAddition(candidate, now)
     bumpRev(uid)
@@ -955,7 +960,9 @@ tracks.put('/:bgmId', async (c) => {
   if (!uid) return c.json({ error: '未登录' }, 401)
 
   const bgmId = Number(c.req.param('bgmId'))
-  if (!Number.isInteger(bgmId) || bgmId === 0) return c.json({ error: 'bgmId 不合法' }, 400)
+  if (!Number.isSafeInteger(bgmId) || bgmId === 0) return c.json({ error: 'bgmId 不合法' }, 400)
+  const shared = findSharedAnime(bgmId)
+  if (isSharedAnimeId(bgmId) && !shared) return c.json({ error: '公开资料已不存在' }, 404)
 
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
   if ('communitySource' in body) {
@@ -990,9 +997,10 @@ tracks.put('/:bgmId', async (c) => {
     if (guard.ownerId !== uid) return c.json({ error: '账号已变化，请重新打开播放页' }, 409)
     playbackProgress = { ownerId: guard.ownerId, revision: guard.revision }
   }
-  const customCreation = isCustomBgmId(bgmId) && !oneStmt.get(uid, bgmId)
+  const customCreation = isPrivateAnimeId(bgmId) && !oneStmt.get(uid, bgmId)
+  if (customCreation && sharedAnimeForTrack(uid, bgmId) !== undefined) return c.json({ error: '这条手帐已关联公开资料，请刷新追番' }, 409)
   const customTitle = typeof body.title === 'string' ? body.title.trim() : ''
-  if (customCreation || (isCustomBgmId(bgmId) && 'title' in body)) {
+  if (customCreation || (isPrivateAnimeId(bgmId) && 'title' in body)) {
     if (!customTitle) return c.json({ error: '自定义番名不能为空' }, 400)
     if (customTitle.length > 200) return c.json({ error: '自定义番名过长' }, 400)
   }
@@ -1080,11 +1088,11 @@ tracks.put('/:bgmId', async (c) => {
       if (nextEpisode <= prev.episode) return { row: prev, fillDetail: false, orphanedCover: false }
     }
     if (!prev) {
-      const airDate = String(body.airDate ?? '')
-      const insertedTotal = isCustomBgmId(bgmId)
+      const airDate = shared?.date ?? String(body.airDate ?? '')
+      const insertedTotal = isPrivateAnimeId(bgmId)
         ? (hasTotal ? nextTotal : null)
         : initialTotal(bgmId, airDate)
-      const insertedEpisode = isCustomBgmId(bgmId) && hasEpisode
+      const insertedEpisode = isPrivateAnimeId(bgmId) && hasEpisode
         ? (insertedTotal != null ? Math.min(nextEpisode, insertedTotal) : nextEpisode)
         : 0
       insertStmt.run({
@@ -1093,15 +1101,15 @@ tracks.put('/:bgmId', async (c) => {
         status: nextStatus ?? 'watching',
         episode: insertedEpisode,
         total_episodes: insertedTotal,
-        title: isCustomBgmId(bgmId) ? customTitle : String(body.title ?? ''),
-        title_cn: String(body.titleCn ?? ''),
-        cover: String(body.cover ?? ''),
+        title: shared ? (shared.name || shared.name_cn) : isPrivateAnimeId(bgmId) ? customTitle : String(body.title ?? ''),
+        title_cn: shared?.name_cn ?? String(body.titleCn ?? ''),
+        cover: shared ? '' : String(body.cover ?? ''),
         air_weekday: Number(body.airWeekday) || weekdayFromDate(airDate),
         air_date: airDate,
-        score: Number(body.score) || 0,
-        bgm_tags: '[]',
+        score: shared ? 0 : Number(body.score) || 0,
+        bgm_tags: shared?.tags ?? '[]',
         user_tags: JSON.stringify(nextUserTags ?? []),
-        aliases: '[]',
+        aliases: shared?.aliases ?? '[]',
         extra: (hasGoodEpisodes || hasGoodEpisodeNotes || hasFavorite)
           ? JSON.stringify({
               goodEpisodes: normalizeGoodEpisodes(body.goodEpisodes),
@@ -1207,134 +1215,188 @@ tracks.put('/:bgmId', async (c) => {
   return c.json(toJson(result.row))
 })
 
-// 手动条目回填：只替换 bgmId 与 BGM 元数据，用户状态、进度、自定义标签和封面归属原卡保留。
-// 本地封面按 uid+bgmId 命名，迁移时在同一把文件锁下复制到新 ID，再提交 DB 主键变更。
+function sharedTrackDetail(fields: SharedAnimeFields): SubjectDetail {
+  return { name: fields.originalTitle || fields.title, nameCn: fields.title, date: fields.date,
+    tags: fields.tags, aliases: fields.aliases, eps: fields.episodes ?? 0, score: 0, cover: '' }
+}
+
+// 本地封面按 uid+bgmId 命名，旧图留到主键修改落库后，事务回滚时仍能读原封面。
+function linkPrivateTrack(uid: number, customBgmId: number, bgmId: number, detail: SubjectDetail, register?: (current: TrackRow) => void) {
+  const now = Date.now()
+  const oldCoverPath = coverFilePath(uid, customBgmId)
+  const newCoverPath = coverFilePath(uid, bgmId)
+  return withCoverFileLocks(uid, [customBgmId, bgmId], async () => {
+    const source = oneStmt.get(uid, customBgmId) as TrackRow | undefined
+    if (!source) return { kind: 'missing' as const }
+    if (oneStmt.get(uid, bgmId)) return { kind: 'duplicate' as const }
+
+    const sourceHasCoverSentinel = source.cover === coverSentinel(customBgmId)
+    const sourceHasLocalCover = sourceHasCoverSentinel && !!source.cover_mime
+    let localBytes: Buffer | null = null
+    if (sourceHasLocalCover) {
+      try {
+        const bytes = await readFile(oldCoverPath)
+        await writeFile(newCoverPath, bytes)
+        localBytes = bytes
+      } catch (error) {
+        localBytes = null
+        await unlink(newCoverPath).catch(() => {})
+        if (isSharedAnimeId(bgmId)) throw error
+      }
+    }
+
+    const apply = db.transaction(() => {
+      const current = oneStmt.get(uid, customBgmId) as TrackRow | undefined
+      if (!current) return { kind: 'missing' as const }
+      if (oneStmt.get(uid, bgmId)) return { kind: 'duplicate' as const }
+      register?.(current)
+
+      const keepLocalCover = localBytes !== null
+        && current.cover === coverSentinel(customBgmId)
+        && !!current.cover_mime
+      const hasUserCover = !!current.cover && (current.cover !== coverSentinel(customBgmId) || keepLocalCover)
+      const title = detail.name.trim() || current.title
+      const titleCn = detail.nameCn.trim()
+      const airDate = detail.date || current.air_date
+      const airWeekday = detail.date ? weekdayFromDate(detail.date) || current.air_weekday : current.air_weekday
+      const bgmTotal = isSharedAnimeId(bgmId) ? detail.eps : epsOf(bgmId, detail.eps)
+      const totalEpisodes = bgmTotal > 0 ? Math.max(bgmTotal, current.episode) : current.total_episodes
+      const nextCover = keepLocalCover
+        ? coverSentinel(bgmId)
+        : hasUserCover
+          ? current.cover
+          : detail.cover
+      const nextMime = keepLocalCover ? current.cover_mime : ''
+
+      db.prepare(`
+        UPDATE tracks
+        SET bgm_id = ?,
+            title = ?, title_cn = ?,
+            cover = ?, cover_mime = ?,
+            air_weekday = ?, air_date = ?, score = ?,
+            bgm_tags = ?, aliases = ?, total_episodes = ?, updated_at = ?
+        WHERE user_id = ? AND bgm_id = ?
+      `).run(
+        bgmId,
+        title,
+        titleCn,
+        nextCover,
+        nextMime,
+        airWeekday,
+        airDate,
+        detail.score > 0 ? detail.score : current.score,
+        detail.tags.length ? JSON.stringify(detail.tags) : current.bgm_tags,
+        detail.aliases.length ? JSON.stringify(detail.aliases) : current.aliases,
+        totalEpisodes,
+        now,
+        uid,
+        customBgmId,
+      )
+      if (bgmId > 0 && (detail.name.trim() || titleCn)) saveSearchAddition({
+        bgmId,
+        name: detail.name.trim(),
+        nameCn: titleCn,
+        date: detail.date,
+        score: detail.score,
+      }, now)
+      bumpRev(uid)
+      return {
+        kind: 'ok' as const,
+        keepLocalCover,
+        row: oneStmt.get(uid, bgmId) as TrackRow,
+      }
+    })
+    let applied: ReturnType<typeof apply>
+    try {
+      applied = apply.immediate()
+    } catch (error) {
+      if (localBytes !== null) await unlink(newCoverPath).catch(() => {})
+      throw error
+    }
+    if (applied.kind === 'ok') {
+      if (localBytes !== null && !applied.keepLocalCover) await unlink(newCoverPath).catch(() => {})
+      if (sourceHasCoverSentinel) await unlink(oldCoverPath).catch(() => {})
+    } else if (localBytes !== null) {
+      await unlink(newCoverPath).catch(() => {})
+    }
+    return applied
+  })
+}
+
 tracks.post('/:customBgmId/backfill', async (c) => {
   const uid = await requireUid(c)
   if (!uid) return c.json({ error: '未登录' }, 401)
 
   const customBgmId = Number(c.req.param('customBgmId'))
-  if (!isCustomBgmId(customBgmId)) return c.json({ error: '这不是自定义条目' }, 400)
+  if (!isPrivateAnimeId(customBgmId)) return c.json({ error: '这不是待补充的手动条目' }, 400)
 
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
-  const bgmId = Number(body.bgmId)
-  if (!Number.isInteger(bgmId) || bgmId <= 0) return c.json({ error: 'BGM ID 不合法' }, 400)
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null)
+  const bgmId = Number(body?.bgmId)
+  if (!isCatalogAnimeId(bgmId)) return c.json({ error: '作品编号不正确' }, 400)
   if (!oneStmt.get(uid, customBgmId)) return c.json({ error: '自定义条目已经不在手帐里了' }, 404)
-  if (oneStmt.get(uid, bgmId)) return c.json({ error: '这部 BGM 已经在手帐里了，请先处理重复条目' }, 409)
+  if (oneStmt.get(uid, bgmId)) return c.json({ error: '这部作品已经在手帐里，请先处理重复条目' }, 409)
 
-  let detail: Awaited<ReturnType<typeof fetchSubjectDetail>>
-  try {
-    detail = await fetchSubjectDetail(bgmId, 8000)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'BGM 详情读取失败'
-    return c.json({ error: `BGM 详情没接上：${message}` }, 502)
+  let detail: SubjectDetail
+  if (isSharedAnimeId(bgmId)) {
+    if (body?.expectedOwner !== uid) return c.json({ error: '账号已变化，请重新打开回填' }, 409)
+    const shared = findSharedAnime(bgmId)
+    if (!shared) return c.json({ error: '没有找到这部作品的公开资料' }, 404)
+    detail = sharedTrackDetail(sharedAnimeData(shared))
+  } else {
+    try {
+      detail = await fetchSubjectDetail(bgmId, 8000)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'BGM 详情读取失败'
+      return c.json({ error: `BGM 详情没接上：${message}` }, 502)
+    }
   }
 
-  const now = Date.now()
-  const oldCoverPath = coverFilePath(uid, customBgmId)
-  const newCoverPath = coverFilePath(uid, bgmId)
   try {
-    const result = await withCoverFileLocks(uid, [customBgmId, bgmId], async () => {
-      const source = oneStmt.get(uid, customBgmId) as TrackRow | undefined
-      if (!source) return { kind: 'missing' as const }
-      if (oneStmt.get(uid, bgmId)) return { kind: 'duplicate' as const }
-
-      const sourceHasCoverSentinel = source.cover === coverSentinel(customBgmId)
-      const sourceHasLocalCover = sourceHasCoverSentinel && !!source.cover_mime
-      let localBytes: Buffer | null = null
-      if (sourceHasLocalCover) {
-        try {
-          const bytes = await readFile(oldCoverPath)
-          await writeFile(newCoverPath, bytes)
-          localBytes = bytes
-        } catch {
-          localBytes = null
-          await unlink(newCoverPath).catch(() => {})
-        }
-      }
-
-      const apply = db.transaction(() => {
-        const current = oneStmt.get(uid, customBgmId) as TrackRow | undefined
-        if (!current) return { kind: 'missing' as const }
-        if (oneStmt.get(uid, bgmId)) return { kind: 'duplicate' as const }
-
-        const keepLocalCover = localBytes !== null
-          && current.cover === coverSentinel(customBgmId)
-          && !!current.cover_mime
-        const hasUserCover = !!current.cover && (current.cover !== coverSentinel(customBgmId) || keepLocalCover)
-        const title = detail.name.trim() || current.title
-        const titleCn = detail.nameCn.trim()
-        const airDate = detail.date || current.air_date
-        const airWeekday = detail.date ? weekdayFromDate(detail.date) || current.air_weekday : current.air_weekday
-        const bgmTotal = epsOf(bgmId, detail.eps)
-        const totalEpisodes = bgmTotal > 0 ? Math.max(bgmTotal, current.episode) : current.total_episodes
-        const nextCover = keepLocalCover
-          ? coverSentinel(bgmId)
-          : hasUserCover
-            ? current.cover
-            : detail.cover
-        const nextMime = keepLocalCover ? current.cover_mime : ''
-
-        db.prepare(`
-          UPDATE tracks
-          SET bgm_id = ?,
-              title = ?, title_cn = ?,
-              cover = ?, cover_mime = ?,
-              air_weekday = ?, air_date = ?, score = ?,
-              bgm_tags = ?, aliases = ?, total_episodes = ?, updated_at = ?
-          WHERE user_id = ? AND bgm_id = ?
-        `).run(
-          bgmId,
-          title,
-          titleCn,
-          nextCover,
-          nextMime,
-          airWeekday,
-          airDate,
-          detail.score > 0 ? detail.score : current.score,
-          detail.tags.length ? JSON.stringify(detail.tags) : current.bgm_tags,
-          detail.aliases.length ? JSON.stringify(detail.aliases) : current.aliases,
-          totalEpisodes,
-          now,
-          uid,
-          customBgmId,
-        )
-        if (detail.name.trim() || titleCn) saveSearchAddition({
-          bgmId,
-          name: detail.name.trim(),
-          nameCn: titleCn,
-          date: detail.date,
-          score: detail.score,
-        }, now)
-        bumpRev(uid)
-        return {
-          kind: 'ok' as const,
-          keepLocalCover,
-          row: oneStmt.get(uid, bgmId) as TrackRow,
-        }
-      })
-      let applied: ReturnType<typeof apply>
-      try {
-        applied = apply.immediate()
-      } catch (error) {
-        if (localBytes !== null) await unlink(newCoverPath).catch(() => {})
-        throw error
-      }
-      if (applied.kind === 'ok') {
-        if (localBytes !== null && !applied.keepLocalCover) await unlink(newCoverPath).catch(() => {})
-        if (sourceHasCoverSentinel) await unlink(oldCoverPath).catch(() => {})
-      } else if (localBytes !== null) {
-        await unlink(newCoverPath).catch(() => {})
-      }
-      return applied
-    })
-
+    const result = await linkPrivateTrack(uid, customBgmId, bgmId, detail)
     if (result.kind === 'missing') return c.json({ error: '自定义条目已经不在手帐里了' }, 404)
-    if (result.kind === 'duplicate') return c.json({ error: '这部 BGM 已经在手帐里了，请先处理重复条目' }, 409)
+    if (result.kind === 'duplicate') return c.json({ error: '这部作品已经在手帐里，请先处理重复条目' }, 409)
     return c.json(toJson(result.row))
   } catch (error) {
     const message = error instanceof Error ? error.message : '自定义条目回填失败'
     return c.json({ error: `回填没有完成：${message}` }, 500)
+  }
+})
+
+tracks.post('/:customBgmId/publish', bodyLimit({ maxSize: 32 * 1024 }), async c => {
+  const uid = await requireUid(c)
+  if (!uid) return c.json({ error: '登录后才能发布资料' }, 401)
+  const privateId = Number(c.req.param('customBgmId'))
+  if (!isPrivateAnimeId(privateId)) return c.json({ error: '请从待补充的手动条目发布' }, 400)
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '番剧资料格式不正确' }, 400)
+  if (body.expectedOwner !== uid) return c.json({ error: '账号已变化，请重新打开编辑' }, 409)
+
+  const priorPublication = (): TrackRow | undefined => {
+    const id = sharedAnimeForTrack(uid, privateId)
+    return id === undefined ? undefined : oneStmt.get(uid, id) as TrackRow | undefined
+  }
+  const source = oneStmt.get(uid, privateId) as TrackRow | undefined
+  if (!source) {
+    const previous = priorPublication()
+    return previous ? c.json(toJson(previous)) : c.json({ error: '自定义条目已经不在手帐里了' }, 404)
+  }
+  if (subjectTypeOf(parseExtra(source.extra)) !== 'anime') return c.json({ error: '只有番剧可以发布公开资料' }, 400)
+  try {
+    const fields = readSharedFields(body)
+    const id = sharedAnimeIdFor(source.id)
+    const result = await linkPrivateTrack(uid, privateId, id, sharedTrackDetail(fields), current => {
+      if (current.id !== source.id || subjectTypeOf(parseExtra(current.extra)) !== 'anime') throw new SharedAnimeError('手帐条目已变化，请重新打开编辑', 409)
+      publishSharedAnime(id, uid, privateId, fields)
+    })
+    if (result.kind === 'ok') return c.json(toJson(result.row), 201)
+    const previous = priorPublication()
+    if (previous) return c.json(toJson(previous))
+    if (result.kind === 'duplicate') return c.json({ error: '这部作品已经在手帐里' }, 409)
+    return c.json({ error: '自定义条目已经不在手帐里了' }, 404)
+  } catch (error) {
+    if (error instanceof SharedAnimeError) return c.json({ error: error.message, existingId: error.existingId }, error.status)
+    console.error('[tracks] 发布公开番剧资料失败', error)
+    return c.json({ error: '番剧资料保存失败' }, 500)
   }
 })
 

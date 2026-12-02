@@ -579,6 +579,21 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 
 .catalog-details-status { position: absolute; bottom: calc(100% + 6px); left: 18px; right: 18px; margin: 0; padding: 10px 12px; background: var(--card); color: var(--sakura); border: 1px solid var(--sakura); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
 
+.shared-anime-entry { margin-bottom: 10px; }
+.shared-anime-form { display: grid; gap: 14px; }
+.shared-anime-fields, .shared-anime-names, .shared-anime-lists { display: grid; gap: 10px; }
+.shared-anime-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.shared-anime-names, .shared-anime-lists { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.shared-anime-name-hint { grid-column: 1 / -1; }
+.shared-anime-form textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; resize: vertical; }
+.shared-anime-form textarea:focus-visible, .shared-anime-entry:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.shared-anime-form textarea::-webkit-scrollbar-track { margin-block: 6px; }
+@media (max-width: 480px) {
+  .shared-anime-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shared-anime-names, .shared-anime-lists { grid-template-columns: minmax(0, 1fr); }
+  .shared-anime-entry { min-height: 44px; }
+}
+
 .catalog-downloads ul { margin: 0; padding: 0; list-style: none; }
 .catalog-downloads section h3 { margin: 18px 0 2px; color: var(--teal); }
 .download-row { display: grid; gap: 5px; padding: 12px 0; overflow-wrap: anywhere; }

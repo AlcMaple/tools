@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { reportSlowSearch, searchAnime, searchAnimeOnline, type AnimeHit, type AnimeSearchMode } from '../api'
+import { isSharedAnimeId } from '../../shared/shared-anime'
 import type { AuthUser } from '../auth'
 import { Ic, Spinner } from '../SketchIcon'
 import { runSearchTrackAdd, watchSearchTrackAdds, type SearchTrackAddStatus } from '../tracksSync'
@@ -13,24 +14,24 @@ const STALE_AFTER_DAYS = 10
 const SLOW_SEARCH_MS = 3000
 
 const ADD_COPY = {
-  subtitle: '哼，先把想看的贴好。找得到 BGM 就认领，找不到也能先留一张手帐。',
-  backfillSubtitle: '先把这张手帐和 BGM 对上，进度、标签和封面都会留下。',
-  searchPlaceholder: '想找哪部番？番名、日文原名或罗马音都可以……',
+  subtitle: '按番名搜索，也可以先记一条手帐',
+  backfillSubtitle: '可关联 Bangumi 或站内公开条目，进度、标签和个人封面会留在手帐里',
+  searchPlaceholder: '搜中文名、作品原名或别名',
   loadingLocal: '纱雾正在翻目录……',
   loadingOnline: '纱雾去 Bangumi 门口问问……',
   idle: '把番名写进来，纱雾帮你翻目录……',
   noIndex: '番剧目录还没整理好……晚点再来，别催。',
   stale: (days: number) => `索引已经 ${days} 天没更新……纱雾先照现有的找，新番可能还没翻到。`,
   noResults: (query: string) => `没有找到「${query}」……换个名字再试试？`,
-  online: '这是 Bangumi 刚翻回来的结果，纱雾先贴给你看……',
+  online: 'Bangumi 在线搜索已完成',
   onlineNoResults: (query: string) => `Bangumi 也没找到「${query}」……换个名字再试试？`,
   onlineAction: '在线搜',
   localAction: '离线搜',
   network: 'Bangumi 的回信没接上，纱雾先放一边……',
-  searchTab: '找 BGM 条目',
+  searchTab: '搜索条目',
   customTab: '自己记一条',
-  customTitle: 'BGM 还没来？先写在这里',
-  customSubtitle: '新番刚冒头也没关系，先留住这份心情，等 BGM 收录后再回填。',
+  customTitle: '先记下番名',
+  customSubtitle: '稍后可以关联已有条目，或补充公开资料',
   customPlaceholder: '番名写在这里……',
   customSubmit: '贴进手帐',
   customEmpty: '先写个标题嘛……',
@@ -63,6 +64,7 @@ export function AddSearchModal({
   onAddCustom,
   backfill,
   onBackfill,
+  onPublish,
   initialQuery,
   renderTry,
   onClose,
@@ -72,6 +74,7 @@ export function AddSearchModal({
   onAddCustom: (title: string) => Promise<void>
   backfill?: BackfillTarget
   onBackfill?: (customBgmId: number, hit: AnimeHit) => Promise<void>
+  onPublish?: () => void
   initialQuery?: string
   // 传了就是全局「找番」：结果行多一个「试看」，不提供自记条目
   renderTry?: (hit: AnimeHit) => JSX.Element
@@ -334,7 +337,7 @@ export function AddSearchModal({
               aria-selected={tab === 'custom'}
               aria-controls="customAddPanel"
               className={`add-mode-tab${tab === 'custom' ? ' on' : ''}`}
-              title="BGM 还没收录时，先按标题记一条"
+              title="先按番名记一条手帐"
               onClick={openCustom}
             >
               <Ic name="plus" cls="ic ic-sm" />
@@ -380,6 +383,9 @@ export function AddSearchModal({
                 </button>
               )}
             </div>
+            {backfill && onPublish && <button type="button" className="btn btn-sm shared-anime-entry" disabled={backfillBusyId != null} onClick={onPublish}>
+              <Ic name="edit" cls="ic ic-sm" />补充公开资料
+            </button>}
           </div>
         )}
 
@@ -439,7 +445,7 @@ export function AddSearchModal({
             <p className="faint small">
               {mode === 'local' && !ready ? ADD_COPY.noIndex : ADD_COPY.idle}
             </p>
-          ) : onlineError ? (
+          ) : onlineError && results.length === 0 ? (
             <p className="form-note err" role="alert">
               {onlineError}
               <br />
@@ -465,7 +471,7 @@ export function AddSearchModal({
             /* 定高列表（原型稿 #addList）：容器不随结果条数变高变矮，多出来的走竖向滚动 */
             <div id="addList">
               {backfillError && <p className="form-note err add-backfill-error">{backfillError}</p>}
-              {source === 'online' && (
+              {onlineError ? <p className="form-note err" role="alert">{onlineError}</p> : source === 'online' && (
                 <p className="faint small add-source-note">{ADD_COPY.online}</p>
               )}
               {results.map((h) => {
@@ -480,7 +486,8 @@ export function AddSearchModal({
                 const year = resultYear(h)
                 // 主标题要一眼可读：中文译名优先；副信息（原名 / 年份 / 评分）弱化成第二行
                 const mainTitle = h.nameCn || h.name
-                const sub = [h.nameCn && h.name !== h.nameCn ? h.name : '', year ? `${year}年` : '', h.score > 0 ? `★ ${h.score.toFixed(1)}` : '']
+                const shared = isSharedAnimeId(h.bgmId)
+                const sub = [h.nameCn && h.name !== h.nameCn ? h.name : '', year ? `${year}年` : '', h.score > 0 ? `★ ${h.score.toFixed(1)}` : '', shared ? '用户补充' : '']
                   .filter(Boolean)
                   .join(' · ')
                 return (
@@ -490,7 +497,7 @@ export function AddSearchModal({
                       {sub && <div className="add-hit-sub">{sub}</div>}
                     </div>
                     <div className="add-hit-acts">
-                      {finding && renderTry?.(h)}
+                      {finding && !shared && renderTry?.(h)}
                       <div className={backfill ? undefined : 'add-hit-write'}>
                         {tracked ? (
                           <span className="tagx mine">{ADD_COPY.tracked}</span>
