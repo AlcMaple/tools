@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { reportSlowSearch, searchAnime, searchAnimeOnline, type AnimeHit, type AnimeSearchMode } from '../api'
+import { coverImageProps, reportSlowSearch, searchAnime, searchAnimeOnline, type AnimeHit, type AnimeSearchMode } from '../api'
 import { isSharedAnimeId } from '../../shared/shared-anime'
 import type { AuthUser } from '../auth'
 import { Ic, Spinner } from '../SketchIcon'
@@ -492,9 +492,12 @@ export function AddSearchModal({
                   .join(' · ')
                 return (
                   <div key={h.bgmId} className="sugg-item add-hit">
-                    <div className="add-hit-text">
-                      <div className="add-hit-title">{mainTitle}</div>
-                      {sub && <div className="add-hit-sub">{sub}</div>}
+                    <div className="add-hit-main">
+                      {h.cover && <img className="add-hit-cover" alt="" loading="lazy" {...coverImageProps(h.cover)} />}
+                      <div className="add-hit-text">
+                        <div className="add-hit-title">{mainTitle}</div>
+                        {sub && <div className="add-hit-sub">{sub}</div>}
+                      </div>
                     </div>
                     <div className="add-hit-acts">
                       {finding && !shared && renderTry?.(h)}

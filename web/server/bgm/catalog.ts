@@ -21,7 +21,8 @@ import { dataDir } from '../data-dir'
 import { getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
 import { publicAddress } from '../agent/external-runtime'
-import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
+import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeCoverUrl, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
+import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES, sniffCoverMime } from '../../shared/cover-image'
 import { openOfflineIndex, searchAnime } from './anime-index'
 
 // 实测口径：约 3 万部 × 2 次请求（条目 + 图片），8 秒一部约 2.8 天补完，远低于 BGM 对单 IP 的容忍度
@@ -134,7 +135,8 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
 
 function toSharedItem(row: SharedAnimeRow, viewerId?: number, admin = false): CatalogItem {
   return { bgmId: row.bgm_id, name: row.name || row.name_cn, nameCn: row.name_cn, date: row.date, score: 0,
-    eps: row.eps ?? 0, tags: parseTags(row.tags, 12), cover: '', shared: { canEdit: admin || (viewerId !== undefined && viewerId === row.author_id) } }
+    eps: row.eps ?? 0, tags: parseTags(row.tags, 12), cover: sharedAnimeCoverUrl(row.bgm_id),
+    shared: { canEdit: admin || (viewerId !== undefined && viewerId === row.author_id) } }
 }
 
 // 索引文件可能存在但是空的（构建中断 / 新机器上的占位文件），当成「还没整理好」，别让查询 500
@@ -338,8 +340,7 @@ export class CatalogEditError extends Error {
 }
 
 const MAX_TAGS = 10
-const COVER_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const COVER_MAX_BYTES = 4 * 1024 * 1024
+const COVER_MIME = new Set<string>(COVER_IMAGE_TYPES)
 const COVER_FETCH_UA = 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)'
 const coverFile = (id: number): string => join(catalogCoversDir, String(id))
 
@@ -408,7 +409,7 @@ function storeCover(id: number, bytes: Uint8Array, mime: string): Promise<void> 
 export async function saveCatalogCover(id: number, file: File): Promise<void> {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   if (!COVER_MIME.has(file.type)) throw new CatalogEditError('只支持 PNG / JPEG / WebP / GIF')
-  if (file.size > COVER_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
+  if (file.size > COVER_IMAGE_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
   await storeCover(id, new Uint8Array(await file.arrayBuffer()), file.type)
 }
 
@@ -418,16 +419,6 @@ const IS_DEV = process.env.NODE_ENV !== 'production' && !process.env.VERCEL
 // 本地开发走 Clash fake-ip 时 DNS 给的是 198.18.x，直连它就是走 TUN，开发环境放行
 function allowedAddress(address: string): boolean {
   return publicAddress(address) || (IS_DEV && isIP(address) === 4 && /^198\.(18|19)\./.test(address))
-}
-
-// 图床回的 Content-Type 不可靠（百科图床按 Accept 换格式），按文件头认
-function sniffImage(b: Uint8Array): string {
-  const at = (i: number, ...sig: number[]): boolean => sig.every((v, k) => b[i + k] === v)
-  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return 'image/png'
-  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg'
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'image/gif'
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp'
-  return ''
 }
 
 // 地址是管理员填的，仍要挡住内网：每一跳都解析并校验，再把连接固定到校验过的那个地址上。
@@ -465,11 +456,12 @@ async function downloadCover(start: string): Promise<{ bytes: Uint8Array; mime: 
       let size = 0
       for await (const part of res.body) {
         size += part.byteLength
-        if (size > COVER_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
+        if (size > COVER_IMAGE_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
         chunks.push(part)
       }
       const bytes = Buffer.concat(chunks, size)
-      const mime = sniffImage(bytes)
+      // 图床会按 Accept 换格式，响应的 Content-Type 不一定和实际图片一致。
+      const mime = sniffCoverMime(bytes)
       if (!mime) throw new CatalogEditError('这个地址不是 PNG / JPEG / WebP / GIF 图片')
       return { bytes, mime }
     } finally {

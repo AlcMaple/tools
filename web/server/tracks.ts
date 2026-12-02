@@ -3,12 +3,12 @@
 // **写入一律是字段级 patch,绝不整条替换**:body 里没给的字段保持原样,沉默 ≠ 置空。
 // 这样桌面端推富记录过来时,网页端只写自己拥有的那几个字段,对方的鉴赏神回 / 绑定之类不会被抹掉。
 import { Hono } from 'hono'
-import { bodyLimit } from 'hono/body-limit'
 import { stream } from 'hono/streaming'
 import type { Context } from 'hono'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isRecentAir } from '../shared/anime-age'
+import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../shared/cover-image'
 import { isCatalogAnimeId, isPrivateAnimeId, isSharedAnimeId, sharedAnimeIdFor, type SharedAnimeFields } from '../shared/shared-anime'
 import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 import { chapterIndex, episodeDetailsOf, epsOf } from './bgm/anime-index'
@@ -33,7 +33,7 @@ import { db } from './db'
 import { coversDir } from './data-dir'
 import { getSession } from './auth'
 import { publicAnimeForAction } from './community'
-import { findSharedAnime, publishSharedAnime, readSharedFields, sharedAnimeData, sharedAnimeForTrack, SharedAnimeError } from './shared-anime'
+import { findSharedAnime, publishSharedAnime, readSharedAnimeSubmission, sharedAnimeBodyLimit, sharedAnimeCoverUrl, sharedAnimeData, sharedAnimeForTrack, SharedAnimeError } from './shared-anime'
 
 const tracks = new Hono()
 
@@ -74,8 +74,7 @@ const coverFilePath = (uid: number, bgmId: number): string => join(coversDir, `$
 // app 拉取时会原样拿到它、上传时又原样推回来 —— 同步那边要靠它把「推回自己的路径」和
 // 「用网图顶替掉本地图」区分开，所以抽成函数，别再各处手写这个字符串。
 const coverSentinel = (bgmId: number): string => `/api/tracks/${bgmId}/cover-file`
-const COVER_UPLOAD_MAX_BYTES = 4 * 1024 * 1024
-const COVER_UPLOAD_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const COVER_UPLOAD_MIME = new Set<string>(COVER_IMAGE_TYPES)
 
 /** 观望次数取值：先认正式字段，再认老同步数据留在 extra 里的那份（app 曾经只写那儿）。 */
 function asObserve(value: unknown, extra: unknown): number {
@@ -191,6 +190,7 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
     title: shared ? (shared.name || shared.name_cn) : r.title,
     titleCn: shared?.name_cn ?? r.title_cn,
     cover: r.cover,
+    ...(shared ? { publicCover: sharedAnimeCoverUrl(r.bgm_id) } : {}),
     airWeekday: r.air_weekday,
     airDate: shared?.date || r.air_date,
     score: r.score,
@@ -1362,31 +1362,27 @@ tracks.post('/:customBgmId/backfill', async (c) => {
   }
 })
 
-tracks.post('/:customBgmId/publish', bodyLimit({ maxSize: 32 * 1024 }), async c => {
+tracks.post('/:customBgmId/publish', sharedAnimeBodyLimit, async c => {
   const uid = await requireUid(c)
   if (!uid) return c.json({ error: '登录后才能发布资料' }, 401)
   const privateId = Number(c.req.param('customBgmId'))
   if (!isPrivateAnimeId(privateId)) return c.json({ error: '请从待补充的手动条目发布' }, 400)
-  const body = await c.req.json<Record<string, unknown>>().catch(() => null)
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '番剧资料格式不正确' }, 400)
-  if (body.expectedOwner !== uid) return c.json({ error: '账号已变化，请重新打开编辑' }, 409)
-
   const priorPublication = (): TrackRow | undefined => {
     const id = sharedAnimeForTrack(uid, privateId)
     return id === undefined ? undefined : oneStmt.get(uid, id) as TrackRow | undefined
   }
-  const source = oneStmt.get(uid, privateId) as TrackRow | undefined
-  if (!source) {
-    const previous = priorPublication()
-    return previous ? c.json(toJson(previous)) : c.json({ error: '自定义条目已经不在手帐里了' }, 404)
-  }
-  if (subjectTypeOf(parseExtra(source.extra)) !== 'anime') return c.json({ error: '只有番剧可以发布公开资料' }, 400)
   try {
-    const fields = readSharedFields(body)
+    const { fields, cover } = await readSharedAnimeSubmission(c.req, uid)
+    const source = oneStmt.get(uid, privateId) as TrackRow | undefined
+    if (!source) {
+      const previous = priorPublication()
+      return previous ? c.json(toJson(previous)) : c.json({ error: '自定义条目已经不在手帐里了' }, 404)
+    }
+    if (subjectTypeOf(parseExtra(source.extra)) !== 'anime') return c.json({ error: '只有番剧可以发布公开资料' }, 400)
     const id = sharedAnimeIdFor(source.id)
     const result = await linkPrivateTrack(uid, privateId, id, sharedTrackDetail(fields), current => {
       if (current.id !== source.id || subjectTypeOf(parseExtra(current.extra)) !== 'anime') throw new SharedAnimeError('手帐条目已变化，请重新打开编辑', 409)
-      publishSharedAnime(id, uid, privateId, fields)
+      publishSharedAnime(id, uid, privateId, fields, cover)
     })
     if (result.kind === 'ok') return c.json(toJson(result.row), 201)
     const previous = priorPublication()
@@ -1436,7 +1432,7 @@ tracks.post('/:bgmId/cover', async (c) => {
   const file = body?.file
   if (!(file instanceof File)) return c.json({ error: '没有收到图片' }, 400)
   if (!COVER_UPLOAD_MIME.has(file.type)) return c.json({ error: '只支持 PNG / JPEG / WebP / GIF' }, 400)
-  if (file.size > COVER_UPLOAD_MAX_BYTES) return c.json({ error: '图片不能超过 4MB' }, 400)
+  if (file.size > COVER_IMAGE_MAX_BYTES) return c.json({ error: '图片不能超过 4MB' }, 400)
 
   const bytes = new Uint8Array(await file.arrayBuffer())
   const updated = await withCoverFileLock(uid, bgmId, async () => {
@@ -1776,7 +1772,7 @@ export const trackInternals = {
   STATUSES,
   MAX_TRACKS,
   MAX_EXTRA_BYTES,
-  COVER_UPLOAD_MAX_BYTES,
+  COVER_UPLOAD_MAX_BYTES: COVER_IMAGE_MAX_BYTES,
   COVER_UPLOAD_MIME,
   coverFilePath,
   coverSentinel,

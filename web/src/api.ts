@@ -40,7 +40,7 @@ export function coverUrl(raw: string, bgmId?: number): string {
     (raw.startsWith('/api/tracks/') || raw.startsWith('/api/community/'))
     && raw.endsWith('/cover-file')
   ) return raw
-  if (/^\/api\/catalog\/\d+\/cover-file(\?v=\d+)?$/.test(raw)) return raw
+  if (/^\/api\/catalog\/-?\d+\/cover-file(?:\?v=[0-9a-f-]+)?$/.test(raw)) return raw
   try {
     const url = new URL(raw)
     if (url.username || url.password) return ''
@@ -242,6 +242,7 @@ export interface Track {
   title: string
   titleCn: string
   cover: string
+  publicCover?: string
   airWeekday: number
   airDate: string
   score: number
@@ -565,25 +566,35 @@ export class SharedAnimeConflict extends Error {
   constructor(message: string, readonly existingId: number) { super(message) }
 }
 
-export async function publishTrackAnime(privateId: number, expectedOwner: number, fields: SharedAnimeFields): Promise<Track> {
+const SHARED_ANIME_COVER_UPLOAD_TIMEOUT_MS = 20 * 60_000
+
+function sharedAnimePayload(data: SharedAnimeFields & { expectedOwner: number; revision?: string }, cover?: File | null): RequestInit {
+  if (!cover) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, ...(cover === null ? { removeCover: true } : {}) }) }
+  const form = new FormData()
+  form.append('data', JSON.stringify(data))
+  form.append('cover', cover)
+  return { body: form }
+}
+
+export async function publishTrackAnime(privateId: number, expectedOwner: number, fields: SharedAnimeFields, cover?: File | null): Promise<Track> {
   return readApi(`/api/tracks/${privateId}/publish`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...fields, expectedOwner }),
+    method: 'POST', ...sharedAnimePayload({ ...fields, expectedOwner }, cover),
   }, async response => {
     if (response.ok) return response.json() as Promise<Track>
     const body = await response.json().catch(() => ({})) as { error?: string; existingId?: number }
     if (response.status === 409 && typeof body.existingId === 'number') throw new SharedAnimeConflict(body.error ?? '已有公开条目', body.existingId)
     throw new Error(body.error || `发布失败（HTTP ${response.status}）`)
-  })
+  }, cover ? SHARED_ANIME_COVER_UPLOAD_TIMEOUT_MS : undefined)
 }
 
 export async function fetchSharedAnime(id: number, signal: AbortSignal): Promise<SharedAnime> {
   return json<SharedAnime>(await fetchApi(`/api/catalog/${id}/shared`, { signal }))
 }
 
-export async function saveSharedAnime(id: number, expectedOwner: number, revision: string, fields: SharedAnimeFields): Promise<SharedAnime> {
+export async function saveSharedAnime(id: number, expectedOwner: number, revision: string, fields: SharedAnimeFields, cover?: File | null): Promise<SharedAnime> {
   return json<SharedAnime>(await fetchApi(`/api/catalog/${id}/shared`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...fields, expectedOwner, revision }),
-  }))
+    method: 'PUT', ...sharedAnimePayload({ ...fields, expectedOwner, revision }, cover),
+  }, cover ? SHARED_ANIME_COVER_UPLOAD_TIMEOUT_MS : undefined))
 }
 
 export async function deleteTrack(bgmId: number): Promise<void> {
@@ -1060,6 +1071,7 @@ export interface AnimeHit {
   nameCn: string // 中文译名
   date: string // 放送日期
   score: number
+  cover?: string
   /** 只在 BGM 在线候选上存在；加番成功后由服务端验签，客户端不能自行构造共享数据。 */
   searchAdditionToken?: string
 }

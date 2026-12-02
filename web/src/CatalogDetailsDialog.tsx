@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchCatalogDetails, type CatalogDetails, type CatalogItem } from './api'
+import { coverImageProps, fetchCatalogDetails, type CatalogDetails, type CatalogItem } from './api'
 import { Ic, Spinner } from './SketchIcon'
 import { CatalogDownloads } from './CatalogDownloads'
 import { CatalogDialog } from './CatalogDialog'
@@ -32,6 +32,7 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
   }, [id, refresh])
   const item = detail?.item
   const originalTitle = item?.nameCn && item.name !== item.nameCn ? item.name : ''
+  const cover = item?.shared && item.cover ? coverImageProps(item.cover) : null
   if (editingShared && item?.shared?.canEdit && user) return <SharedAnimeEditor id={id} ownerId={user.id} title={item.nameCn || item.name}
     onClose={() => setEditingShared(false)} onSaved={() => {
       setRefresh(prev => prev + 1)
@@ -50,15 +51,18 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
         </>}
         {item && <button type="button" className="btn" onClick={() => setDownloads(open => !open)}><Ic name={downloads ? 'back' : 'download'} cls="ic ic-sm" />{downloads ? '返回简介' : '下载资源'}</button>}
       </>}>
-        {downloads && item ? <CatalogDownloads id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <>
-          {(originalTitle || detail.aliases.length > 0) && <dl className="catalog-details-names">
-            {originalTitle && <><dt>作品原名</dt><dd>{originalTitle}</dd></>}
-            {detail.aliases.length > 0 && <><dt>别名</dt><dd>{detail.aliases.join(' / ')}</dd></>}
-          </dl>}
-          {item && item.tags.length > 0 && <div className="catalog-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
-          <h3>简介</h3>
-          {detail.summaryStatus === 'available' ? <p className="catalog-details-summary">{detail.summary}</p> : <p className="muted">{detail.summaryStatus === 'empty' ? '这部作品暂时没有简介' : '简介暂未就绪'}</p>}
-        </>}
+        {downloads && item ? <CatalogDownloads id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <div className={cover ? 'shared-anime-cover' : undefined}>
+          {cover && <img className="dlg-cover shared-anime-cover-thumb" alt="公开封面" {...cover} />}
+          <div>
+            {(originalTitle || detail.aliases.length > 0) && <dl className="catalog-details-names">
+              {originalTitle && <><dt>作品原名</dt><dd>{originalTitle}</dd></>}
+              {detail.aliases.length > 0 && <><dt>别名</dt><dd>{detail.aliases.join(' / ')}</dd></>}
+            </dl>}
+            {item && item.tags.length > 0 && <div className="catalog-tags">{item.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
+            <h3>简介</h3>
+            {detail.summaryStatus === 'available' ? <p className="catalog-details-summary">{detail.summary}</p> : <p className="muted">{detail.summaryStatus === 'empty' ? '这部作品暂时没有简介' : '简介暂未就绪'}</p>}
+          </div>
+        </div>}
     </CatalogDialog>
   )
 }

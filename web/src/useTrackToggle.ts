@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CalendarItem, Track, TrackStatus } from './api'
 import { deleteTrack, putTrack } from './api'
+import { isSharedAnimeId } from '../shared/shared-anime'
 import { useAuth } from './auth'
 import { toast } from './Toast'
 import { loadTracks, runTrackMutation } from './tracksSync'
@@ -66,7 +67,7 @@ export function useTrackToggle(): {
           status,
           title: item.name,
           titleCn: item.name_cn,
-          cover: item.cover,
+          ...(isSharedAnimeId(item.id) ? {} : { cover: item.cover }),
           airWeekday: weekday,
           score: item.score,
         })

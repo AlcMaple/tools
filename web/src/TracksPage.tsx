@@ -748,8 +748,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
           date: publishingTrack.airDate, episodes: publishingTrack.totalEpisodes }}
         onClose={() => setPublishing(null)}
         onUseExisting={id => backfill(publishingTrack.bgmId, id)}
-        onPublish={async fields => {
-          const updated = await runTracksMutation(user.username, () => publishTrackAnime(publishingTrack.bgmId, user.id, fields))
+        onPublish={async (fields, cover) => {
+          const updated = await runTracksMutation(user.username, () => publishTrackAnime(publishingTrack.bgmId, user.id, fields, cover))
           adoptLinkedTrack(publishingTrack.bgmId, updated)
           toast('公开资料已发布')
         }} />}

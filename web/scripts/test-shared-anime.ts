@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { createAgentUiFixture } from './agent-ui-fixture'
-import { isSharedAnimeId, type SharedAnimeFields } from '../shared/shared-anime'
+import { isSharedAnimeId, type SharedAnime, type SharedAnimeFields } from '../shared/shared-anime'
 import type { AnimeHit, CatalogDetails, CatalogResult, Track } from '../src/api'
 
 process.env.NODE_ENV = 'test'
@@ -31,6 +32,41 @@ const read = async <T>(response: Promise<Response>, status = 200): Promise<T> =>
 
 const fields: SharedAnimeFields = { title: '星河信笺', originalTitle: 'Letter from the Stars', aliases: ['星光邮局'], summary: '一部关于星际邮差的短篇动画',
   date: '1985-04-03', endDate: '1985-07-01', episodes: 12, tags: ['科幻', '短篇'] }
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhioAAAAASUVORK5CYII=', 'base64')
+const gif = Buffer.from('R0lGODlhAQABAPAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==', 'base64')
+
+// 用 GIF 注释控制字节数，浏览器仍只需解码一个像素。
+function gifAtSize(size: number): Buffer {
+  const image = Buffer.alloc(size, 0x20)
+  const trailer = gif.length - 1
+  gif.copy(image, 0, 0, trailer)
+  image[trailer] = 0x21
+  image[trailer + 1] = 0xfe
+  const terminator = size - 2
+  let offset = trailer + 2
+  while (offset < terminator) {
+    const available = terminator - offset
+    const length = available === 257 ? 254 : Math.min(255, available - 1)
+    image[offset] = length
+    offset += length + 1
+  }
+  image[terminator] = 0
+  image[size - 1] = 0x3b
+  return image
+}
+
+function requestWithCover(path: string, cookie: string, method: 'POST' | 'PUT', data: unknown, image = gif): Promise<Response> {
+  const boundary = 'public-cover-fixture'
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="data"\r\n\r\n${JSON.stringify(data)}\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="cover"; filename="cover.gif"\r\nContent-Type: image/gif\r\n\r\n`),
+    image,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ])
+  return fixture.originalFetch(fixture.origin + path, {
+    method, headers: { cookie, Connection: 'close', 'Content-Type': `multipart/form-data; boundary=${boundary}` }, body,
+  })
+}
 const privateId = -4101
 const track = (id: number): string => `/api/tracks/${id}`
 const createPrivate = (id: number, cookie: string, title: string): Promise<Track> => read(request(track(id), cookie, 'PUT', {
@@ -43,7 +79,6 @@ try {
   const privateTrack = await createPrivate(privateId, alice, '私下记的番名')
   assert.equal(privateTrack.episode, 4)
   assert.equal((await search(privateTrack.title)).data.length, 0)
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhioAAAAASUVORK5CYII=', 'base64')
   const boundary = 'shared-anime-cover-fixture'
   const upload = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="private.png"\r\nContent-Type: image/png\r\n\r\n`),
@@ -60,6 +95,8 @@ try {
   assert.equal((await publish(body, bob)).status, 409)
   assert.deepEqual(await read(publish({ ...body, title: ' ', originalTitle: '' }), 400), { error: '请填写中文名或作品原名' })
   assert.equal((await publish({ ...body, summary: ' ' })).status, 400)
+  assert.equal((await requestWithCover(track(privateId) + '/publish', alice, 'POST', body, Buffer.from('<svg>fake gif</svg>'))).status, 400)
+  assert.equal((await search(fields.title)).data.length, 0)
   const [one, two] = await Promise.all([publish(body), publish(body)])
   assert.deepEqual([one.status, two.status].sort(), [200, 201])
   const saved = await one.json() as Track
@@ -79,6 +116,7 @@ try {
   const catalogPath = '/api/catalog/' + id
   const publicDetail = await read<CatalogDetails>(request(catalogPath + '/details'))
   assert.deepEqual([publicDetail.summary, publicDetail.item.cover, publicDetail.item.shared?.canEdit], [fields.summary, '', false])
+  assert.equal((await request(catalogPath + '/cover-file')).status, 404)
   assert.deepEqual(publicDetail.item.tags, fields.tags)
   assert.equal(JSON.stringify(publicDetail).includes('私人标签'), false)
   assert.equal((await search(fields.aliases[0])).data.find(hit => hit.bgmId === id)?.nameCn, fields.title)
@@ -99,21 +137,40 @@ try {
   const linked = await read<Track>(request(track(duplicatePrivateId) + '/backfill', admin, 'POST', { bgmId: id, expectedOwner: adminId }))
   assert.deepEqual([linked.bgmId, linked.episode, linked.userTags[0]], [id, 4, '私人标签'])
 
-  const editor = await read<{ revision: string }>(request(catalogPath + '/shared', alice))
+  const editor = await read<SharedAnime>(request(catalogPath + '/shared', alice))
+  assert.equal(editor.cover, '')
   assert.equal((await request(catalogPath + '/shared', bob)).status, 403)
   const renamed = { ...fields, title: '银河信笺', summary: '修订后的作品简介', revision: editor.revision }
-  assert.equal((await request(catalogPath + '/shared', bob, 'PUT', { ...renamed, expectedOwner: fixture.bob })).status, 403)
-  const update = await read<{ revision: string }>(request(catalogPath + '/shared', alice, 'PUT', { ...renamed, expectedOwner: fixture.alice }))
+  assert.equal((await requestWithCover(catalogPath + '/shared', bob, 'PUT', { ...renamed, expectedOwner: fixture.bob })).status, 403)
+  const update = await read<SharedAnime>(requestWithCover(catalogPath + '/shared', alice, 'PUT', { ...renamed, expectedOwner: fixture.alice }))
   assert.notEqual(update.revision, editor.revision)
-  assert.equal((await request(catalogPath + '/shared', alice, 'PUT', { ...renamed, expectedOwner: fixture.alice })).status, 409)
+  assert.equal((await requestWithCover(catalogPath + '/shared', alice, 'PUT', { ...renamed, expectedOwner: fixture.alice }, png)).status, 409)
+  assert.ok(update.cover.startsWith(catalogPath + '/cover-file?v='))
+  const publishedCover = await request(update.cover)
+  assert.equal(publishedCover.status, 200)
+  assert.equal(publishedCover.headers.get('content-type'), 'image/gif')
+  assert.equal(publishedCover.headers.get('x-content-type-options'), 'nosniff')
+  assert.deepEqual(Buffer.from(await publishedCover.arrayBuffer()), gif)
+  const etag = publishedCover.headers.get('etag')!
+  const requestKnownCover = (): Promise<Response> => fixture.originalFetch(fixture.origin + update.cover, { headers: { 'If-None-Match': etag } })
+  assert.equal((await requestKnownCover()).status, 304)
+  assert.equal((await search(renamed.title)).data.find(hit => hit.bgmId === id)?.cover, update.cover)
   const current = await read<{ data: Track[] }>(request('/api/tracks', bob))
-  assert.deepEqual(current.data.filter(item => item.bgmId === id).map(item => [item.titleCn, item.episode]), [[renamed.title, 0]])
-  assert.equal((await read<CatalogDetails>(request(catalogPath + '/details'))).summary, renamed.summary)
-  const restricted = await read<{ revision: string }>(request(catalogPath + '/shared', admin, 'PUT', { ...renamed, tags: ['R18'], revision: update.revision, expectedOwner: adminId }))
+  assert.deepEqual(current.data.filter(item => item.bgmId === id).map(item => [item.titleCn, item.episode, item.cover, item.publicCover]), [[renamed.title, 0, '', update.cover]])
+  assert.deepEqual(Buffer.from(await (await request(saved.cover, alice)).arrayBuffer()), png)
+  const editedDetail = await read<CatalogDetails>(request(catalogPath + '/details'))
+  assert.deepEqual([editedDetail.summary, editedDetail.item.cover], [renamed.summary, update.cover])
+  const restricted = await read<SharedAnime>(request(catalogPath + '/shared', admin, 'PUT', { ...renamed, tags: ['R18'], revision: update.revision, expectedOwner: adminId }))
+  assert.equal(restricted.cover, update.cover)
   assert.equal((await request(catalogPath + '/details')).status, 404)
+  assert.equal((await requestKnownCover()).status, 404)
+  assert.equal((await request(update.cover, bob)).status, 200)
   assert.ok(!(await search(renamed.title)).data.some(hit => hit.bgmId === id))
   assert.ok((await search(renamed.title, bob)).data.some(hit => hit.bgmId === id))
-  await read(request(catalogPath + '/shared', admin, 'PUT', { ...renamed, revision: restricted.revision, expectedOwner: adminId }))
+  const cleared = await read<SharedAnime>(request(catalogPath + '/shared', admin, 'PUT', { ...renamed, revision: restricted.revision, expectedOwner: adminId, removeCover: true }))
+  assert.equal(cleared.cover, '')
+  assert.equal((await requestKnownCover()).status, 404)
+  assert.equal((await search(renamed.title)).data.find(hit => hit.bgmId === id)?.cover, '')
 
   const originalOnlyId = -4104
   const originalOnlyTitle = '夜明けの鏡'
@@ -142,7 +199,7 @@ try {
   assert.deepEqual((await read<CatalogResult>(request(listing))).items.map(item => item.bgmId), [8100])
   assert.deepEqual((await read<CatalogResult>(request(listing + '&offset=1'))).items.map(item => item.bgmId), [id])
   assert.equal(fixture.metrics.externalRequests, 0)
-  console.log('PASS shared anime publishing, Chinese and original names, public tags, preservation of private progress and covers, catalog filters, adding, linking, edit permission, revisions and visibility')
+  console.log('PASS shared anime publishing, public cover upload and removal, private cover isolation, image validation, edit permission, revisions and visibility')
 
   if (process.argv.includes('--browser')) {
     const { chromium } = createRequire(import.meta.url)(process.env.SHARED_ANIME_BROWSER_MODULE || 'playwright') as typeof import('playwright')
@@ -168,14 +225,22 @@ try {
       const original = dialog.getByLabel('作品原名', { exact: true })
       const tags = dialog.getByLabel('公开标签', { exact: true })
       assert.equal(await nameCn.inputValue(), title)
+      await dialog.getByText('这张图片会和作品一起公开，最大 100 MB', { exact: true }).waitFor()
       await original.fill(originalTitle)
       await dialog.getByLabel('简介', { exact: true }).fill('一部旧动画，讲的是寻找丢失钟声的旅程')
       await dialog.getByLabel('别名', { exact: true }).fill('失落钟声旧版')
       await tags.fill('OVA\n悬疑')
       assert(await dialog.locator('.shared-anime-form').evaluate(el => el.scrollWidth <= el.clientWidth))
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), dialog.getByRole('button', { name: '选择图片' }).click()])
+      await chooser.setFiles({ name: 'cover.gif', mimeType: 'image/gif', buffer: gifAtSize(5 * 1024 * 1024) })
+      const preview = dialog.getByRole('img', { name: '公开封面预览' })
+      assert.match(await preview.getAttribute('src') ?? '', /^blob:/)
       await dialog.getByRole('button', { name: '发布资料', exact: true }).click()
       await card.getByRole('button', { name: '作品资料' }).waitFor()
       await card.getByRole('button', { name: '作品资料' }).click()
+      const publishedImage = dialog.getByRole('img', { name: '公开封面', exact: true })
+      const before = await publishedImage.getAttribute('src')
+      assert.match(before ?? '', /^\/api\/catalog\/-\d+\/cover-file\?v=/)
       const editorRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/shared'), { timeout: 8000 })
       await dialog.getByRole('button', { name: '编辑公开资料' }).click()
       const editorResponse = await editorRead.catch(async (error: unknown) => {
@@ -187,10 +252,15 @@ try {
       assert.equal(await summary.inputValue({ timeout: 8000 }), '一部旧动画，讲的是寻找丢失钟声的旅程')
       assert.equal(await original.inputValue(), originalTitle)
       assert.equal(await tags.inputValue(), 'OVA\n悬疑')
+      assert.equal(await preview.getAttribute('src'), before)
       await summary.fill('钟声失落后，主角踏上寻找它的旅程')
       await tags.fill('OVA\n悬疑\n原创')
+      const [replacement] = await Promise.all([page.waitForEvent('filechooser'), dialog.getByRole('button', { name: '更换封面' }).click()])
+      await replacement.setFiles({ name: 'cover.png', mimeType: 'image/png', buffer: png })
       await dialog.getByRole('button', { name: '保存资料', exact: true }).click()
       await dialog.getByText('钟声失落后，主角踏上寻找它的旅程', { exact: true }).waitFor()
+      const after = await publishedImage.getAttribute('src')
+      assert.ok(after && after !== before)
       await page.keyboard.press('Escape')
 
       await page.setViewportSize({ width: 1180, height: 840 })
@@ -200,17 +270,53 @@ try {
       const hit = page.locator('.add-hit').filter({ hasText: title })
       assert.equal(await hit.locator('.add-hit-title').textContent(), title)
       assert.deepEqual((await hit.locator('.add-hit-sub').textContent())?.split(' · '), [originalTitle, '用户补充'])
+      assert.equal(await hit.locator('.add-hit-cover').evaluate(async image => {
+        await (image as HTMLImageElement).decode()
+        return image.getAttribute('src')
+      }), after)
       await hit.getByRole('button', { name: '加入', exact: true }).click()
       await hit.getByText('已加入', { exact: true }).waitFor()
+      assert.equal(await card.locator('.trk-cover img').getAttribute('src'), after)
       await page.goto(fixture.browserOrigin + '/#/anime')
+      const poster = page.getByRole('button', { name: `预览 ${title} 的封面`, exact: true }).locator('img')
+      assert.equal(await poster.evaluate(async image => {
+        await (image as HTMLImageElement).decode()
+        return image.getAttribute('src')
+      }), after)
       await page.getByRole('button', { name: `查看 ${title} 的简介` }).click()
       await dialog.getByText('钟声失落后，主角踏上寻找它的旅程', { exact: true }).waitFor()
       await dialog.getByText(originalTitle, { exact: true }).waitFor()
+      assert.equal(await publishedImage.getAttribute('src'), after)
       assert.deepEqual(await dialog.locator('.catalog-tags span').allTextContents(), ['OVA', '悬疑', '原创'])
       assert.equal(await dialog.getByRole('button', { name: '编辑公开资料' }).count(), 0)
       await dialog.getByRole('button', { name: '已在追番' }).waitFor()
       assert.deepEqual(browserErrors, [])
-      console.log('PASS Chromium mobile publishing and desktop discovery, adding and details from another account')
+      console.log('PASS Chromium mobile cover preview, publishing and replacement, desktop discovery and cover rendering from another account')
     } finally { await browser.close() }
+  }
+
+  if (process.argv.includes('--large-cover')) {
+    const idForBoundary = -4105
+    const coverTitle = '百兆封面样本'
+    const coverPayload = { ...body, title: coverTitle }
+    const publishCover = track(idForBoundary) + '/publish'
+    await createPrivate(idForBoundary, alice, coverTitle)
+    const limit = 100 * 1024 * 1024
+    assert.deepEqual(await read(requestWithCover(publishCover, alice, 'POST', coverPayload, gifAtSize(limit + 1)), 413),
+      { error: '封面不能超过 100 MB' })
+    const image = gifAtSize(limit)
+    const published = await read<Track>(requestWithCover(publishCover, alice, 'POST', coverPayload, image), 201)
+    assert.ok(published.publicCover)
+    const response = await request(published.publicCover)
+    assert.equal(response.status, 200)
+    const hash = createHash('sha256')
+    const reader = response.body!.getReader()
+    for (;;) {
+      const part = await reader.read()
+      if (part.done) break
+      hash.update(part.value)
+    }
+    assert.equal(hash.digest('hex'), createHash('sha256').update(image).digest('hex'))
+    console.log('PASS 100 MiB cover accepted intact and 100 MiB plus one byte rejected')
   }
 } finally { await fixture.close() }

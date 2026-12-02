@@ -93,7 +93,7 @@ export function TrackCard({
   const step = (delta: number): void => commitEpisode(t.episode + delta)
 
   const considering = t.status === 'considering'
-  const cover = coverImageProps(t.cover, t.bgmId)
+  const cover = coverImageProps(t.cover || t.publicCover || '', t.bgmId)
   // 真实 BGM 条目的看完 / 在看才有「写点评」入口；手动条目先回填，避免点到需要正数 bgmId 的接口。
   const canReview = t.bgmId > 0 && (t.status === 'done' || t.status === 'watching')
   // 0–5：翻旧的档位。次数再多也只到 5，痕迹不会无限堆下去。

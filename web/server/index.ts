@@ -1,8 +1,8 @@
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { isCatalogPositionIds } from '../shared/catalog-position'
 import { downloadKeywords } from '../shared/catalog-downloads'
-import { isCatalogAnimeId } from '../shared/shared-anime'
-import { findSharedAnime, readSharedFields, searchSharedAnime, sharedAnimeCount, sharedAnimeData, SharedAnimeError, updateSharedAnime } from './shared-anime'
+import { isCatalogAnimeId, isSharedAnimeId } from '../shared/shared-anime'
+import { findSharedAnime, readSharedAnimeCover, readSharedAnimeSubmission, searchSharedAnime, sharedAnimeBodyLimit, sharedAnimeCount, sharedAnimeCoverUrl, sharedAnimeData, SharedAnimeError, updateSharedAnime } from './shared-anime'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { isAdminUid } from './admin'
@@ -234,16 +234,14 @@ app.get('/api/catalog/:id/shared', async c => {
   return c.json(sharedAnimeData(row))
 })
 
-app.put('/api/catalog/:id/shared', bodyLimit({ maxSize: 32 * 1024 }), async c => {
+app.put('/api/catalog/:id/shared', sharedAnimeBodyLimit, async c => {
   c.header('Cache-Control', 'no-store')
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
-  const body = await c.req.json<Record<string, unknown>>().catch(() => null)
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '番剧资料格式不正确' }, 400)
-  if (body.expectedOwner !== session.uid) return c.json({ error: '账号已变化，请重新打开编辑' }, 409)
   try {
     const id = Number(c.req.param('id'))
-    return c.json(updateSharedAnime.immediate(id, session.uid, isAdminUid(session.uid), body.revision, readSharedFields(body)))
+    const { fields, revision, cover } = await readSharedAnimeSubmission(c.req, session.uid)
+    return c.json(updateSharedAnime.immediate(id, session.uid, isAdminUid(session.uid), revision, fields, cover))
   } catch (error) {
     if (error instanceof SharedAnimeError) return c.json({ error: error.message }, error.status)
     throw error
@@ -400,7 +398,16 @@ app.delete('/api/catalog/:id/cover', async (c) => {
 // R18 条目的手动封面同样只给登录用户
 app.get('/api/catalog/:id/cover-file', async (c) => {
   const id = Number(c.req.param('id'))
-  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: 'bgmId 不合法' }, 400)
+  if (!isCatalogAnimeId(id)) return c.json({ error: 'bgmId 不合法' }, 400)
+  if (isSharedAnimeId(id)) {
+    c.header('Cache-Control', 'private, no-cache')
+    const cover = readSharedAnimeCover(id, !!(await getSession(c)), c.req.header('If-None-Match'))
+    if (!cover) return c.json({ error: '没有封面' }, 404)
+    c.header('ETag', `"${cover.revision}"`)
+    if (cover.bytes === null) return c.body(null, 304)
+    c.header('Content-Type', cover.mime)
+    return c.body(cover.bytes)
+  }
   if (isAdultEntry(id) && !(await getSession(c))) return c.json({ error: '没有封面' }, 404)
   const cover = await readCatalogCover(id)
   if (!cover) return c.json({ error: '没有封面' }, 404)
@@ -421,7 +428,7 @@ app.get('/api/search', async (c) => {
   const st = indexStatus()
   c.header('Cache-Control', 'no-store')
   const adult = !!(await getSession(c))
-  const shared = q.trim() ? searchSharedAnime(q, 30, adult) : []
+  const shared = q.trim() ? searchSharedAnime(q, 30, adult).map(hit => ({ ...hit, cover: sharedAnimeCoverUrl(hit.bgmId) })) : []
   const ready = st.ready || sharedAnimeCount(adult) > 0
 
   // 在线搜索是独立入口：索引缺失、过期或已有本地结果都不影响用户主动去 BGM 查最新条目。

@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import type { HonoRequest, MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { exactDate } from '../shared/catalog-planning'
-import { isSharedAnimeId, type SharedAnime, type SharedAnimeFields } from '../shared/shared-anime'
+import { sniffCoverMime } from '../shared/cover-image'
+import { SHARED_ANIME_COVER_MAX_BYTES, SHARED_ANIME_COVER_MAX_MB, isSharedAnimeId, type SharedAnime, type SharedAnimeFields } from '../shared/shared-anime'
 import { db } from './db'
 import { searchAnimeTable, type AnimeHit } from './bgm/anime-search'
 
@@ -25,6 +28,12 @@ db.exec(`
     UNIQUE(title_key, year),
     UNIQUE(author_id, private_id)
   );
+  CREATE TABLE IF NOT EXISTS shared_anime_covers (
+    bgm_id INTEGER PRIMARY KEY REFERENCES shared_anime(bgm_id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    bytes BLOB NOT NULL
+  );
 `)
 
 export interface SharedAnimeRow {
@@ -33,8 +42,21 @@ export interface SharedAnimeRow {
 }
 
 export class SharedAnimeError extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404 | 409 = 400, readonly existingId?: number) { super(message) }
+  constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 413 = 400, readonly existingId?: number) { super(message) }
 }
+
+interface SharedAnimeCover { mime: string; bytes: Buffer }
+interface StoredSharedAnimeCover { revision: string; mime: string; bytes: Buffer<ArrayBuffer> | null }
+type CoverChange = SharedAnimeCover | null | undefined
+
+const METADATA_MAX_BYTES = 32 * 1024
+const coverTooLarge = `封面不能超过 ${SHARED_ANIME_COVER_MAX_MB} MB`
+const metadataLimit = bodyLimit({ maxSize: METADATA_MAX_BYTES, onError: c => c.json({ error: '番剧资料太长' }, 413) })
+const coverFormLimit = bodyLimit({ maxSize: SHARED_ANIME_COVER_MAX_BYTES + METADATA_MAX_BYTES + 8 * 1024,
+  onError: c => c.json({ error: coverTooLarge }, 413) })
+const hasCoverForm = (req: HonoRequest): boolean => /^multipart\/form-data(?:;|$)/i.test(req.header('Content-Type') ?? '')
+
+export const sharedAnimeBodyLimit: MiddlewareHandler = (c, next) => (hasCoverForm(c.req) ? coverFormLimit : metadataLimit)(c, next)
 
 const one = db.prepare('SELECT * FROM shared_anime WHERE bgm_id = ?')
 const origin = db.prepare('SELECT bgm_id FROM shared_anime WHERE author_id = ? AND private_id = ?')
@@ -51,6 +73,13 @@ const update = db.prepare(`UPDATE shared_anime SET name = @name, name_cn = @titl
   WHERE bgm_id = @id`)
 const bumpReaders = db.prepare(`UPDATE users SET tracks_rev = tracks_rev + 1, tracks_view_rev = tracks_view_rev + 1
   WHERE id IN (SELECT user_id FROM tracks WHERE bgm_id = ?)`)
+const coverRevision = db.prepare('SELECT revision FROM shared_anime_covers WHERE bgm_id = ?')
+const getCover = db.prepare(`SELECT c.revision, c.mime,
+  CASE WHEN '"' || c.revision || '"' <> ? THEN c.bytes END AS bytes FROM shared_anime_covers c
+  JOIN shared_anime a ON a.bgm_id = c.bgm_id WHERE c.bgm_id = ? AND (a.adult = 0 OR ? = 1)`)
+const upsertCover = db.prepare(`INSERT INTO shared_anime_covers (bgm_id, revision, mime, bytes) VALUES (?, ?, ?, ?)
+  ON CONFLICT(bgm_id) DO UPDATE SET revision = excluded.revision, mime = excluded.mime, bytes = excluded.bytes`)
+const removeCover = db.prepare('DELETE FROM shared_anime_covers WHERE bgm_id = ?')
 
 let version = 0
 export const sharedAnimeVersion = (): number => version
@@ -61,10 +90,19 @@ export const findSharedAnime = (id: number): SharedAnimeRow | undefined =>
 export const sharedAnimeForTrack = (uid: number, privateId: number): number | undefined =>
   (origin.get(uid, privateId) as { bgm_id: number } | undefined)?.bgm_id
 
+export function sharedAnimeCoverUrl(id: number): string {
+  const row = coverRevision.get(id) as { revision: string } | undefined
+  return row ? `/api/catalog/${id}/cover-file?v=${row.revision}` : ''
+}
+
+export function readSharedAnimeCover(id: number, adult: boolean, ifNoneMatch = ''): StoredSharedAnimeCover | undefined {
+  return getCover.get(ifNoneMatch, id, Number(adult)) as StoredSharedAnimeCover | undefined
+}
+
 export function sharedAnimeData(row: SharedAnimeRow): SharedAnime {
   return { id: row.bgm_id, revision: row.revision, title: row.name_cn, originalTitle: row.name,
     aliases: JSON.parse(row.aliases) as string[], summary: row.summary, date: row.date, endDate: row.end_date,
-    episodes: row.eps, tags: JSON.parse(row.tags) as string[] }
+    episodes: row.eps, tags: JSON.parse(row.tags) as string[], cover: sharedAnimeCoverUrl(row.bgm_id) }
 }
 
 export function searchSharedAnime(q: string, limit: number, adult: boolean, year = 0, ids?: readonly number[]): AnimeHit[] {
@@ -89,7 +127,7 @@ function readList(value: unknown, count: number, max: number, label: string): st
   return [...new Set(value.map(item => readText(item, max, label, true)))]
 }
 
-export function readSharedFields(input: Record<string, unknown>): SharedAnimeFields {
+function readSharedFields(input: Record<string, unknown>): SharedAnimeFields {
   const title = readText(input.title, 200, '中文名')
   const originalTitle = readText(input.originalTitle, 200, '作品原名')
   if (!title && !originalTitle) throw new SharedAnimeError('请填写中文名或作品原名')
@@ -107,6 +145,33 @@ export function readSharedFields(input: Record<string, unknown>): SharedAnimeFie
   return { title, originalTitle, summary, date, endDate, episodes, aliases: readList(input.aliases, 12, 120, '别名'), tags: readList(input.tags, 12, 20, '公开标签') }
 }
 
+export async function readSharedAnimeSubmission(req: HonoRequest, uid: number): Promise<{ fields: SharedAnimeFields; revision: unknown; cover: CoverChange }> {
+  let data: unknown
+  let file: File | undefined
+  if (hasCoverForm(req)) {
+    const form = await req.formData().catch(() => { throw new SharedAnimeError('封面上传表单格式不正确') })
+    const metadata = form.get('data')
+    if (typeof metadata !== 'string' || Buffer.byteLength(metadata) > METADATA_MAX_BYTES) throw new SharedAnimeError('番剧资料格式不正确或太长')
+    const covers = form.getAll('cover')
+    if (covers.length !== 1 || !(covers[0] instanceof File)) throw new SharedAnimeError('请上传一张封面图片')
+    file = covers[0]
+    try { data = JSON.parse(metadata) as unknown } catch { throw new SharedAnimeError('番剧资料格式不正确') }
+  } else data = await req.json<unknown>().catch(() => null)
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new SharedAnimeError('番剧资料格式不正确')
+  const input = data as Record<string, unknown>
+  if (input.expectedOwner !== uid) throw new SharedAnimeError('账号已变化，请重新打开编辑', 409)
+  const fields = readSharedFields(input)
+  const { revision } = input
+  if (!file) return { fields, revision, cover: input.removeCover === true ? null : undefined }
+  if (input.removeCover === true) throw new SharedAnimeError('请确认是更换还是移除封面')
+  if (file.size > SHARED_ANIME_COVER_MAX_BYTES) throw new SharedAnimeError(coverTooLarge, 413)
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+  const mime = sniffCoverMime(header)
+  if (!mime || header.length < 12) throw new SharedAnimeError('请选择 PNG、JPEG、WebP 或 GIF 图片')
+  return { fields, revision, cover: { mime, bytes: Buffer.from(await file.arrayBuffer()) } }
+}
+
 function valuesFor(id: number, fields: SharedAnimeFields) {
   const key = (fields.title || fields.originalTitle).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')
   const year = fields.date.slice(0, 4)
@@ -116,18 +181,23 @@ function valuesFor(id: number, fields: SharedAnimeFields) {
     adult: Number(fields.tags.some(tag => /^(?:r\s*18|18禁|里番)$/i.test(tag.normalize('NFKC')))), revision: randomUUID() }
 }
 
-export function publishSharedAnime(id: number, author: number, privateId: number, fields: SharedAnimeFields): void {
+export function publishSharedAnime(id: number, author: number, privateId: number, fields: SharedAnimeFields, cover: CoverChange): void {
   if (!isSharedAnimeId(id)) throw new SharedAnimeError('作品编号不正确')
-  insert.run({ ...valuesFor(id, fields), author, privateId })
+  const values = valuesFor(id, fields)
+  insert.run({ ...values, author, privateId })
+  if (cover) upsertCover.run(id, values.revision, cover.mime, cover.bytes)
   version++
 }
 
-export const updateSharedAnime = db.transaction((id: number, uid: number, admin: boolean, revision: unknown, fields: SharedAnimeFields): SharedAnime => {
+export const updateSharedAnime = db.transaction((id: number, uid: number, admin: boolean, revision: unknown, fields: SharedAnimeFields, cover: CoverChange): SharedAnime => {
   const row = findSharedAnime(id)
   if (!row) throw new SharedAnimeError('没有找到这部作品', 404)
   if (row.author_id !== uid && !admin) throw new SharedAnimeError('只有发布者或管理员可以编辑公开资料', 403)
   if (revision !== row.revision) throw new SharedAnimeError('资料已更新，请重新打开编辑', 409)
-  update.run(valuesFor(id, fields))
+  const values = valuesFor(id, fields)
+  update.run(values)
+  if (cover === null) removeCover.run(id)
+  else if (cover) upsertCover.run(id, values.revision, cover.mime, cover.bytes)
   bumpReaders.run(id)
   version++
   return sharedAnimeData(findSharedAnime(id)!)
