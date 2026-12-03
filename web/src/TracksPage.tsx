@@ -339,16 +339,24 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     toast(`『${t.titleCn || t.title}』已标为「${label}」`)
   }
 
-  const remove = (bgmId: number): void => {
+  const remove = async (track: Track): Promise<void> => {
     if (!user) return
     setError(null)
-    const t = tracks?.find((x) => x.bgmId === bgmId)
+    const { bgmId } = track
+    try {
+      await runTrackMutation(user.username, bgmId, () => {
+        if (auth.user?.id !== user.id) throw new Error('登录状态已变化，请重新打开手帐')
+        return deleteTrack(bgmId)
+      })
+    } catch (error) {
+      if (auth.user?.id === user.id) throw error
+      return
+    }
+    if (auth.user?.id !== user.id) return
     setTracks((prev) => (prev ? prev.filter((x) => x.bgmId !== bgmId) : prev))
-    setEditing(null)
-    setConfirming(null)
-    if (t) toast(`已移出『${t.titleCn || t.title}』`)
-    void runTrackMutation(user.username, bgmId, () => deleteTrack(bgmId))
-      .catch((e: Error) => setError(e.message))
+    setEditing(id => id === bgmId ? null : id)
+    setConfirming(id => id === bgmId ? null : id)
+    toast(`已移出『${track.titleCn || track.title}』`)
   }
 
   const importFromBgm = (
@@ -768,7 +776,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
       {confirmingTrack && (
         <ConfirmRemoveModal
           t={confirmingTrack}
-          onConfirm={() => remove(confirmingTrack.bgmId)}
+          onConfirm={() => remove(confirmingTrack)}
           onClose={() => setConfirming(null)}
         />
       )}

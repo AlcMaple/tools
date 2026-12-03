@@ -15,6 +15,9 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1360, height: 980, webPreferences: { contextIsolation: true, nodeIntegration: false } })
   const cdnRequests = []
   const session = window.webContents.session
+  let deletionRequests = 0
+  let holdDeletion
+  const firstDeletion = new Promise(resolve => { holdDeletion = resolve })
   session.protocol.handle('https', request => {
     if (request.url !== cdnCover) return new Response(null, { status: 404 })
     const referer = request.headers.get('referer') ?? (request.referrer === 'about:client' ? '' : request.referrer)
@@ -26,6 +29,13 @@ async function main() {
     })
   })
   session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (request, done) => {
+    if (request.method === 'DELETE' && request.url === origin + '/api/tracks/103') {
+      deletionRequests++
+      if (deletionRequests === 1) {
+        holdDeletion(() => done({ cancel: true }))
+        return
+      }
+    }
     done({ cancel: new URL(request.url).origin !== origin && request.url !== cdnCover })
   })
   const read = expression => window.webContents.executeJavaScript(expression)
@@ -170,6 +180,34 @@ async function main() {
   console.log('PASS tracks cover: CDN WebP decodes in the public notebook after logout')
   console.log('TRACKS_COVER_REFERER_COMPLETE')
   console.log('TRACKS_NAVIGATION_CASES=5')
+
+  await window.loadURL(origin + '/__agent-test/login/alice')
+  const record = "Array.from(document.querySelectorAll('main article')).find(card => card.textContent.includes('夏目友人帐'))"
+  const confirmation = "document.querySelector('[role=dialog][aria-label=\"移出追番\"]')"
+  const remove = `${confirmation}.querySelector('button.btn-danger')`
+  await waitFor(`Boolean(${record})`)
+  await click(`${record}.querySelector('[aria-label=\"更多操作\"]')`)
+  await click("Array.from(document.querySelectorAll('[role=menuitem]')).find(item => item.textContent.trim() === '移出追番')")
+  await click(remove)
+  const rejectDeletion = await firstDeletion
+  assert.equal(await read(`Boolean(${confirmation}) && Boolean(${record})`), true,
+    'keep the confirmation and track until the server acknowledges removal')
+  assert.equal(await read("Boolean(document.querySelector('.toast-note:not(.err)'))"), false,
+    'never announce removal while the request is pending')
+  assert.equal(await read(`${remove}.disabled`), true, 'disable duplicate confirmation during removal')
+  await click(remove)
+  assert.equal(deletionRequests, 1, 'one confirmation starts only one deletion')
+
+  rejectDeletion()
+  await waitFor(`document.querySelector('.toast-note.err') && !${remove}.disabled`)
+  assert.equal(await read(`Boolean(${record})`), true, 'failed removal keeps the track and allows a retry')
+  await click(remove)
+  await waitFor(`!${confirmation} && !(${record}) && document.querySelector('.toast-note:not(.err)')?.textContent.includes('已移出')`)
+  assert.equal(deletionRequests, 2)
+  await window.reload()
+  await waitFor("document.querySelectorAll('main article').length === 2")
+  assert.equal(await read(`Boolean(${record})`), false, 'acknowledged removal persists across reload')
+  console.log('TRACKS_REMOVAL_CONFIRMATION_COMPLETE')
   window.destroy()
 }
 

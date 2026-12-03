@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { coverImageProps, type Track, type TrackPatch } from '../api'
 import { Ic, Spinner } from '../SketchIcon'
@@ -306,16 +306,40 @@ export function ConfirmRemoveModal({
   onClose,
 }: {
   t: Track
-  onConfirm: () => void
+  onConfirm: () => Promise<void>
   onClose: () => void
 }): JSX.Element {
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+  const dismiss = useCallback((): void => {
+    if (!pending.current) onClose()
+  }, [onClose])
+
+  async function confirm(): Promise<void> {
+    if (pending.current) return
+    pending.current = true
+    setBusy(true)
+    setErrorMessage('')
+    try {
+      await onConfirm()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setErrorMessage(message)
+      toast(message, { err: true })
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') dismiss()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [dismiss])
 
   const title = t.titleCn || t.title
   // 会一并丢失的本地数据 —— 有才提，让用户据此判断
@@ -327,12 +351,12 @@ export function ConfirmRemoveModal({
     <div
       className="dlg-backdrop open"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) dismiss()
       }}
     >
-      <div role="dialog" aria-modal="true" aria-label="移出追番" className="dlg">
+      <div role="dialog" aria-modal="true" aria-label="移出追番" aria-busy={busy} className="dlg">
         <span className="tape tl sakura" />
-        <button type="button" className="dlg-close" onClick={onClose} aria-label="关闭" title="关闭">
+        <button type="button" className="dlg-close" onClick={dismiss} disabled={busy} aria-label="关闭" title="关闭">
           <Ic name="x" cls="ic" />
         </button>
         <h3 className="dlg-title">移出追番</h3>
@@ -340,12 +364,13 @@ export function ConfirmRemoveModal({
           确定把『<b style={{ color: 'var(--sakura)' }}>{title}</b>』从手帐里撕掉吗？
           {lost.length > 0 && <span className="faint">{lost.join(' 和 ')}会一并删除，无法恢复。</span>}
         </p>
+        <span className="sr-only" role="alert">{errorMessage}</span>
         <div className="dlg-actions">
-          <button className="btn btn-ghost" type="button" onClick={onClose}>
+          <button className="btn btn-ghost" type="button" onClick={dismiss} disabled={busy}>
             先留着
           </button>
-          <button className="btn btn-danger" type="button" onClick={onConfirm}>
-            <Ic name="x" cls="ic ic-sm" />
+          <button className="btn btn-danger" type="button" onClick={() => void confirm()} disabled={busy}>
+            {busy ? <Spinner size={14} /> : <Ic name="x" cls="ic ic-sm" />}
             移除
           </button>
         </div>
