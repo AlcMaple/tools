@@ -16,6 +16,7 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/girigiri-next.json',
 }
 const requests: URL[] = []
 let checks = 0
+let closeDb: (() => void) | undefined
 let handler: (url: URL) => Response | Promise<Response> = () => { throw new Error('UNEXPECTED_UPSTREAM') }
 const json = (info: unknown, code: number | string = 1, msg = '获取成功', status = 200): Response =>
   new Response(JSON.stringify({ code, msg, info }), { status, headers: { 'Content-Type': 'application/json' } })
@@ -195,6 +196,7 @@ try {
     await check('HTTP层搜索、播放签名、外跳、认证和错误码真实路由回归', async () => {
       const { Hono } = await import('hono')
       const { db } = await import('../server/db')
+      closeDb = () => db.close()
       const { issueSession } = await import('../server/auth')
       const { default: giri } = await import('../server/girigiri')
       const { default: player } = await import('../server/player')
@@ -209,7 +211,9 @@ try {
       assert.equal((await app.request('/api/girigiri/source-page?animeId=GV26595&ep=53')).status, 401)
       assert.equal((await app.request('/api/player/playlist?src=girigiri&id=GV26595&ep=53')).status, 401)
       assert.equal((await get('/api/girigiri/source-page?animeId=GV26595&ep=53')).headers.get('location'), 'https://ani.girigirilove.com/play/26595?sourceIndex=0&episodeIndex=52')
-      assert.equal((await get('/api/girigiri/source-page?animeId=GV27203&ep=999')).status, 404)
+      const detailFallback = await get('/api/girigiri/source-page?animeId=GV27203&ep=999')
+      assert.equal(detailFallback.status, 302)
+      assert.equal(detailFallback.headers.get('location'), 'https://ani.girigirilove.com/detail/27203')
       const playlist = await (await get('/api/player/playlist?src=girigiri&id=GV27203&ep=2')).json() as { first: { s: string; kind: string }; eps: number[] }
       assert.equal(playlist.first.s.length, 32)
       assert.equal(playlist.first.kind, 'hls')
@@ -224,7 +228,6 @@ try {
       const playbackError = await get('/api/player/playlist?src=girigiri&id=GV106&ep=1')
       assert.equal(playbackError.status, 429)
       assert.equal((await playbackError.json() as { code: string }).code, 'DAILY_QUOTA_EXCEEDED')
-      db.close()
     })
     await check('详情30秒过期后重取，不沿用旧版一小时播放页缓存', async () => {
       handler = () => json({ ...fixture.detail['27203'], vod_id: 107 })
@@ -241,5 +244,6 @@ try {
   }
 } finally {
   globalThis.fetch = realFetch
+  closeDb?.()
   rmSync(directory, { recursive: true, force: true })
 }

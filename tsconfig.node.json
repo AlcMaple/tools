@@ -2,6 +2,7 @@
   "compilerOptions": {
     "composite": true,
     "target": "ES2020",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "skipLibCheck": true,
@@ -14,6 +15,7 @@
     "electron.vite.config.*",
     "src/main/**/*",
     "src/preload/**/*",
+    "web/shared/girigiri-next.ts",
     "web/shared/xifan-next.ts",
     "web/shared/order-judge*.ts"
   ]

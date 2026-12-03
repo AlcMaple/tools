@@ -165,8 +165,7 @@ async function loadSiteData(binding: AnimeBinding, preferCache: boolean): Promis
     return { kind: 'xifan', info, lines }
   }
   if (binding.source === 'Girigiri') {
-    // 与稀饭同一套约定:只有追番记录填过总集数(= 不再更新的老番)才允许吃 7 天缓存。
-    const info = await window.girigiriApi.getWatch(url, preferCache)
+    const info = await window.girigiriApi.getWatch(url)
     if (info.error) throw new Error(info.error)
     const lines = info.sources.map((s) => ({
       name: s.name,
@@ -201,10 +200,10 @@ async function resolveStream(data: SiteData, lineIdx: number, ep: number): Promi
     if (!line) throw new Error('线路不存在,换一条线路试试')
     const epInfo = line.episodes.find((e) => e.idx === ep)
     if (!epInfo) throw new Error('这条线路没有这一集,换一条线路试试')
-    const url = await window.girigiriApi.resolveEpUrl(epInfo.url)
+    const url = await window.girigiriApi.resolveEpUrl(epInfo.url, false, ep)
     if (!url) throw new Error('未能取到这一集的播放地址')
     // girigiri **不都是 HLS**:部分老番线路给的是 .mp4 直链,按后缀决定播放方式
-    return { kind: 'url', url, isHls: /\.m3u8(\?|$)/i.test(url) }
+    return { kind: 'url', url, isHls: /\.m3u8(?:[?#]|$)/i.test(url) }
   }
   if (data.kind === 'aowu') {
     const line = data.info.sources[lineIdx]
@@ -295,6 +294,7 @@ export default function OnlinePlayer(): JSX.Element {
     entries[0]
 
   const [data, setData] = useState<SiteData | null>(null)
+  const startsPaused = data?.kind === 'girigiri'
   const [lineIdx, setLineIdx] = useState(0)
   const [ep, setEp] = useState<number | null>(null)
   const [view, setView] = useState<PlayerView>({ mode: 'none' })
@@ -703,12 +703,12 @@ export default function OnlinePlayer(): JSX.Element {
         fallbackTriedRef.current = true
         const seq = ++seqRef.current
         setView({ mode: 'loading' })
-        window.girigiriApi.resolveEpUrl(epInfo.url, true)
+        window.girigiriApi.resolveEpUrl(epInfo.url, true, ep)
           .then((real) => {
             if (seqRef.current !== seq) return
             if (real) {
               terminalMediaErrorRef.current = false
-              setView({ mode: 'video', url: real, isHls: /\.m3u8(\?|$)/i.test(real) })
+              setView({ mode: 'video', url: real, isHls: /\.m3u8(?:[?#]|$)/i.test(real) })
             }
             else tryNextLine()
           })
@@ -852,19 +852,21 @@ export default function OnlinePlayer(): JSX.Element {
     })
     hlsRef.current = hls
     hls.on(Hls.Events.ERROR, (_e, data) => {
-      // 只有 fatal 才走换线路兜底;非 fatal(单个分片超时等)hls.js 自己会重试。
+      // 非 fatal 事件由当前播放器自己处理，避免同一个失败再刷新线路。
       if (data.fatal && hlsRef.current === hls) onFatalRef.current()
     })
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      void video.play().catch(() => { /* 自动播放被拦就等用户点一下 */ })
-    })
+    if (!startsPaused) {
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        void video.play().catch(() => { /* 自动播放被拦就等用户点一下 */ })
+      })
+    }
     hls.loadSource(toMediaProxy(view.url))
     hls.attachMedia(video)
     return () => {
       if (hlsRef.current === hls) hlsRef.current = null
       hls.destroy()
     }
-  }, [view])
+  }, [view, startsPaused])
 
   // ── DASH(B 站):1080P 只存在于音视频分轨里(mp4 直链容器封顶 720P) ─────────────
   // 换集时沿用上次选的画质档,不用把 qn 塞进 effect 依赖(那会重建 player 打断播放)
@@ -1124,7 +1126,7 @@ export default function OnlinePlayer(): JSX.Element {
                   ref={setVideoEl}
                   // HLS 由 hls.js 经 MSE 喂,不设 src;mp4 直链走同源流代理直接喂。
                   src={view.isHls ? undefined : toMediaProxy(view.url)}
-                  autoPlay
+                  autoPlay={!startsPaused}
                   className="h-full w-full object-contain"
                   // HLS 的失败统一由 hls.js 的 fatal 事件兜底,别在这儿再触发一次换线路。
                   onError={view.isHls ? undefined : handleVideoError}
