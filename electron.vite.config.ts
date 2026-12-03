@@ -28,6 +28,8 @@ export default defineConfig({
     define: versionDefine
   },
   renderer: {
+    // Windows 上 Vite 可能把 localhost 绑定到 Electron 无法访问的 IPv6 回环
+    server: { host: '127.0.0.1' },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

@@ -25,32 +25,15 @@
 - [B 站源](docs/devlog/2026-B站源.md)
 - [接单评估](docs/devlog/2026-接单评估.md)
 
-## 当前未归类记录（2026-11）
+## 当前未归类记录（2026-12）
 
-## 2026-11-29 chore(web): 修正全量提交扫描的两处历史阻塞
+## 2026-12-03 fix(dev): 修复 Windows 桌面开发模式白屏
 
-- 播放诊断脚本从系统账户记录读取服务主目录，避免把服务器路径识别成个人目录
-- RAR5 样本移除扫描器无法读取的硬链接，保留 Unicode 文件名和符号链接的回归覆盖
+Windows 下运行 `npm run dev` 时，Electron 通过 IPv4 回环加载桌面页面，避免开发服务器监听在 IPv6 回环时出现 `ERR_CONNECTION_REFUSED` 和空白窗口
 
-## 2026-11-24 build(dev): 根目录一次安装桌面端和网页版依赖
+已在隔离的 Windows Electron 开发实例验证页面正常加载，也验证了默认端口被占时可以使用 Vite 分配的下一个可用端口
 
-在仓库根目录执行一次 `npm install` 即可开发两端；已有两套安装的工作副本首次用 `npm ci` 清掉旧包。根目录 `npm run dev` 启动桌面端，`npm run dev:web` 启动网页版
-
-两端各自声明依赖，共用根锁文件与 Vite 6；不同主版本的邮件库仍分开安装。网页部署只装 web workspace，桌面发布跳过 web workspace。本机保留同一份 Electron 程序，清理后两处依赖目录合计少约 198 MiB（开发缓存会随运行变化）
-
-## 2026-11-11 fix(dev): 删掉 Electron 程序后 npm run dev 能自动补回并启动
-
-**效果**：为腾空间删掉 `node_modules/electron/dist/Electron.app` 后，`npm run dev` / `npm run preview` 不再报 `spawn …/Electron ENOENT`，启动前会先把缺失的 Electron 程序补回来再启动
-
-**关键决策**：electron 包自带「程序缺了就补下」的逻辑，但只在 `require('electron')` 时触发；`electron-vite` 直接读 `node_modules/electron/path.txt` 去启动，绕过了它。所以 `predev` / `prepreview` 钩子只做一次 `require('electron')`，不自己写下载逻辑。`npm start` 走 electron 自己的命令行，本来就会补，没加钩子
-
-**边界 / 风险**：本机缓存 `~/Library/Caches/electron` 还在时直接解压；缓存也删了会按 `.npmrc` 的 npmmirror 镜像重新下载，需要联网，这条路径未实测
-
-## 2026-11-03 fix(homework): 复制可整组粘贴回
-
-**效果**：行内「复制三防阵容」现在带上防守方备注（末行 `备注：a / b`）。在「添加换防」或「编辑三防阵容」任一输入框里粘贴这段文本，会拆成防 1 / 防 2 / 防 3 三格，备注并入「防守方备注」（与已有备注去重合并）。其他文本粘贴行为不变
-
-**关键决策**：输入框是单行，粘贴多行会被浏览器压成一行，所以必须在 `onPaste` 里接管。只有「防 1、防 2、防 3 三行齐全、可选备注行、无其他行」才识别为三防格式，否则回落到原有的单队伍粘贴逻辑
+## 未归类记录（2026-10）
 
 ## 2026-10-26 docs(web): 部署文档补上接单评估数据与备份，并补登记附件下载路由
 
@@ -275,4 +258,5 @@
 
 ## 已归档的单次记录
 
+- [2026-11](docs/devlog/archive/2026-11.md)
 - [2026-07](docs/devlog/archive/2026-07.md)
