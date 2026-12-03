@@ -7,7 +7,7 @@
 //   - 跨站不做自动推断:每个站的关联都是用户第一次点它时亲手挑的。
 //
 // 播放形态按源分四种:
-//   - Xifan / Aowu:解析出 mp4 直链,包成同源的 mtmedia:// 走主进程流代理再喂 <video>
+//   - Xifan / Aowu:解析出媒体直链,包成 mtmedia:// 走主进程流代理再喂 <video>
 //     (直链直接喂会被 origin 拦,见 main/shared/media-proxy.ts)。
 //   - Girigiri:按后缀分流 —— 多数线路是 m3u8,由 hls.js 走 MSE;**少数老番线路给的是
 //     .mp4 直链**,走和稀饭一样的路径。别假设 girigiri 一定是 HLS。
@@ -108,7 +108,7 @@ function biliBangumiEmbedUrl(raw: string): string | null {
   return ep ? `https://player.bilibili.com/player.html?ep_id=${ep[1]}&autoplay=0` : null
 }
 
-// 包成同源代理 URL 再喂 <video>(scheme 要与 media-proxy.ts 的 MEDIA_PROXY_SCHEME 一致)。
+// 源站的 Range 和防盗链处理由主进程媒体代理负责。
 function toMediaProxy(url: string): string {
   if (!/^https?:\/\//i.test(url)) return url
   return `mtmedia://media/?u=${encodeURIComponent(url)}`
@@ -817,8 +817,7 @@ export default function OnlinePlayer(): JSX.Element {
       setView({ mode: 'error', err: new Error('当前环境不支持 HLS 播放') })
       return
     }
-    // 用默认 loader:mtmedia:// 上 XHR 和 fetch 都直通(该 scheme 没开 corsEnabled)
-    // 别为「自定义协议可能不支持 XHR」这种没验证的担心加配置。
+    // hls.js 的 XHR 由 mtmedia 协议处理，列表内的分片和密钥也由主进程代理。
     const noRetry = { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }
     const hls = new Hls({
       maxBufferLength: 90,

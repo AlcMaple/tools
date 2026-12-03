@@ -47,13 +47,9 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
   },
   {
-    // 在线播放媒体流代理:远端 mp4 / HLS 经主进程取流后用自定义协议回给 <video> 和 hls.js
-    // 绕开渲染进程 origin 对跨源媒体的拦截(见 shared/media-proxy.ts)。
-    //
-    // ⚠️ 别顺手加 `corsEnabled: true` —— 那是**主动 opt-in 进 CORS 检查**,加了之后 hls.js 取
-    // 播放列表/分片就必须让 handler 回 ACAO 头才放行。不加时这个 scheme 根本不过 CORS。
+    // hls.js 和 Shaka 从应用页面跨源请求媒体，Chromium 要求协议和代理响应都允许 CORS。
     scheme: MEDIA_PROXY_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true },
   },
 ])
 

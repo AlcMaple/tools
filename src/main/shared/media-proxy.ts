@@ -1,5 +1,5 @@
 /**
- * 在线播放的媒体流代理:远端 mp4 / HLS 在主进程用 Electron net 取回,再以**同源**的
+ * 在线播放的媒体流代理:远端 mp4 / HLS 在主进程用 Electron net 取回,再以自定义的
  * mtmedia:// 协议回给渲染进程的 <video> / hls.js。
  *
  * 为什么必须经主进程转一手:
@@ -33,7 +33,7 @@ export function disposeMediaProxyRequests(): void {
 }
 
 /**
- * 把 http(s) 直链包成同源代理 URL。非 http(s) 原样返回。
+ * 把 http(s) 直链包成媒体代理 URL。非 http(s) 原样返回。
  *
  * `referer` 防盗链用(B 站 upos/bilivideo 不带 Referer 一律 403),由取到地址的那一方在主进程
  * 钉进 URL —— 渲染层拿不到裸签名链,也就不可能忘了带头。
@@ -91,11 +91,29 @@ function rewritePlaylist(
 }
 
 export function registerMediaProxy(): void {
+  const rendererUrl = process.env.ELECTRON_RENDERER_URL
+  const rendererOrigin = rendererUrl ? new URL(rendererUrl).origin : 'file://'
   protocol.handle(MEDIA_PROXY_SCHEME, async (request) => {
+    const { initiatorOrigin } = request as Request & Pick<Electron.ProtocolRequest, 'initiatorOrigin'>
+    if (initiatorOrigin !== rendererOrigin) return new Response(null, { status: 403 })
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: {
+        'access-control-allow-origin': rendererOrigin,
+        'access-control-allow-methods': 'GET, HEAD',
+        'access-control-allow-headers': 'Range',
+      } })
+    }
+    const response = await serveMedia(request)
+    response.headers.set('access-control-allow-origin', rendererOrigin)
+    response.headers.set('access-control-expose-headers', 'Accept-Ranges, Content-Range, Retry-After')
+    return response
+  })
+
+  async function serveMedia(request: Request): Promise<Response> {
     const requestGeneration = proxyGeneration
     const params = new URL(request.url).searchParams
     const target = params.get('u')
-    if (!target || !/^https?:\/\//i.test(target)) return new Response(null, { status: 400 })
+    if (!target || !/^https?:\/\//i.test(target) || !URL.canParse(target)) return new Response(null, { status: 400 })
     // 防盗链 Referer 由生成代理 URL 的一方钉在 `r` 上(见 toMediaProxyUrl)
     const referer = params.get('r')
 
@@ -238,5 +256,5 @@ export function registerMediaProxy(): void {
       release()
       return new Response(null, { status: 502 })
     }
-  })
+  }
 }
