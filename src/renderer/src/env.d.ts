@@ -14,6 +14,7 @@ import type { OrderJudgeView, OrderJudgeOrganizeInput, OrderJudgeOrganizeResult,
 import type { Project } from '../../../web/shared/order-judge-api'
 import type { QuoteState } from '../../../web/shared/order-judge-sheet'
 import type { Maintenance } from '../../../web/shared/order-judge-maintenance'
+import type { PlaybackBindingEntry } from '../../../web/shared/playback-binding'
 
 export interface LibraryPath {
   path: string;
@@ -416,6 +417,7 @@ declare global {
       pullTracks: () => Promise<{
         rev: number
         data: unknown[]
+        playbackBindings?: PlaybackBindingEntry[]
         syncSchema: number
         accountId: number
         username: string
@@ -426,6 +428,7 @@ declare global {
         baseRev: number
         data: unknown[]
         deletedIds: number[]
+        playbackChanges?: PlaybackBindingEntry[]
       }) => Promise<
         | {
             ok: true
@@ -433,6 +436,7 @@ declare global {
             rev: number
             count: number
             data: unknown[]
+            playbackBindings?: PlaybackBindingEntry[]
             syncSchema: number
             accountId: number
             username: string

@@ -24,6 +24,7 @@ import BiliLoginModal from '../components/BiliLoginModal'
 import BiliSmsLoginModal from '../components/BiliSmsLoginModal'
 import ErrorPanel from '../components/ErrorPanel'
 import type { AnimeBinding } from '../stores/animeTrackStore'
+import { playbackEpisodeOffset } from '../../../../web/shared/playback-binding'
 import { animeTrackStore, useAnimeTrack } from '../stores/animeTrackStore'
 import { useSourceSearch } from '../hooks/useSourceSearch'
 import { usePlayerKeys } from '../hooks/usePlayerKeys'
@@ -62,9 +63,9 @@ interface PlayLine {
 
 /** 站点数据:线路 + 各线路集列表,连同解析播放地址所需的原始 watch 信息。 */
 type SiteData =
-  | { kind: 'xifan'; info: XifanWatchInfo; lines: PlayLine[] }
+  | { kind: 'xifan'; info: XifanWatchInfo; lines: PlayLine[]; offset: number }
   | { kind: 'aowu'; info: AowuWatchInfo; lines: PlayLine[] }
-  | { kind: 'girigiri'; info: GirigiriWatchInfo; lines: PlayLine[] }
+  | { kind: 'girigiri'; info: GirigiriWatchInfo; lines: PlayLine[]; offset: number }
   | { kind: 'bili'; info: BiliVideoInfo; lines: PlayLine[] }
 
 type PlayerView =
@@ -154,7 +155,16 @@ function epShort(e: PlayEp): string {
   return e.label || String(e.idx).padStart(2, '0')
 }
 
-async function loadSiteData(binding: AnimeBinding, preferCache: boolean): Promise<SiteData> {
+function trackEpisodes(episodes: PlayEp[], offset: number, limit: number): PlayEp[] {
+  return episodes.flatMap(episode => {
+    const idx = episode.idx - offset
+    if (idx < 1 || idx > limit) return []
+    const numbered = /^\s*(?:第|EP)?\s*\d+\s*[集话話]?\s*$/i.test(episode.label)
+    return [{ idx, label: offset && numbered ? `第${idx}集` : episode.label }]
+  })
+}
+
+async function loadSiteData(binding: AnimeBinding, preferCache: boolean, total?: number): Promise<SiteData> {
   const url = bindingUrl(binding)
   const bvid = biliBvid(url)
   if (bvid) {
@@ -165,27 +175,27 @@ async function loadSiteData(binding: AnimeBinding, preferCache: boolean): Promis
     const lines = [{ name: 'B 站', eps: info.pages.map((p) => ({ idx: p.page, label: p.part })) }]
     return { kind: 'bili', info, lines }
   }
+  const bindingOffset = playbackEpisodeOffset(binding.epOffset)
+  const offset = bindingOffset ?? 0
+  const limit = bindingOffset !== null && total && total > 0 ? total : Infinity
   if (binding.source === 'Xifan') {
     // 主进程按新站选集元数据解析，旧站绑定会提示重新确认。
     const info = await window.xifanApi.getWatch(url, preferCache)
     if (info.error) throw new Error(info.error)
-    const sources = info.sources.filter((source) => source.episodeNumbers.length > 0)
-    if (sources.length === 0) throw new Error('稀饭暂无可播放集数')
-    const lines = sources.map((source) => ({
-      name: source.name,
-      eps: source.episodeNumbers.map((idx) => ({ idx, label: source.epLabels[idx - 1] })),
-    }))
-    return { kind: 'xifan', info: { ...info, sources }, lines }
+    const playable = info.sources.map(source => ({
+      source, line: { name: source.name, eps: trackEpisodes(source.episodeNumbers.map(idx => ({ idx, label: source.epLabels[idx - 1] })), offset, limit) },
+    })).filter(item => item.line.eps.length > 0)
+    if (!playable.length) throw new Error('稀饭暂无可播放集数')
+    return { kind: 'xifan', info: { ...info, sources: playable.map(item => item.source) }, lines: playable.map(item => item.line), offset }
   }
   if (binding.source === 'Girigiri') {
     const info = await window.girigiriApi.getWatch(url)
     if (info.error) throw new Error(info.error)
-    const lines = info.sources.map((s) => ({
-      name: s.name,
-      eps: s.episodes.map((e) => ({ idx: e.idx, label: e.name })),
-    }))
-    if (lines.length === 0) throw new Error('没有解析到可播放的线路,换个源试试')
-    return { kind: 'girigiri', info, lines }
+    const playable = info.sources.map(source => ({
+      source, line: { name: source.name, eps: trackEpisodes(source.episodes.map(e => ({ idx: e.idx, label: e.name })), offset, limit) },
+    })).filter(item => item.line.eps.length > 0)
+    if (!playable.length) throw new Error('没有解析到可播放的线路,换个源试试')
+    return { kind: 'girigiri', info: { ...info, sources: playable.map(item => item.source) }, lines: playable.map(item => item.line), offset }
   }
   const info = await window.aowuApi.getWatch(url)
   if (info.error) throw new Error(info.error)
@@ -211,9 +221,10 @@ async function resolveStream(data: SiteData, lineIdx: number, ep: number, refres
   if (data.kind === 'girigiri') {
     const line = data.info.sources[lineIdx]
     if (!line) throw new Error('线路不存在,换一条线路试试')
-    const epInfo = line.episodes.find((e) => e.idx === ep)
+    const sourceEpisode = ep + data.offset
+    const epInfo = line.episodes.find((e) => e.idx === sourceEpisode)
     if (!epInfo) throw new Error('这条线路没有这一集,换一条线路试试')
-    const url = await window.girigiriApi.resolveEpUrl(epInfo.url, false, ep)
+    const url = await window.girigiriApi.resolveEpUrl(epInfo.url, false, sourceEpisode)
     if (!url) throw new Error('未能取到这一集的播放地址')
     // girigiri **不都是 HLS**:部分老番线路给的是 .mp4 直链,按后缀决定播放方式
     return { kind: 'url', url, isHls: isHlsMedia(url) }
@@ -228,7 +239,7 @@ async function resolveStream(data: SiteData, lineIdx: number, ep: number, refres
   if (!line) throw new Error('线路不存在,换一条线路试试')
   if (!line.epPage) throw new Error('这条线路没有可用的播放地址,换一条线路试试')
   // 新版地址按剧集 ID 签发，旧版按文件名推算的模板不再用于播放。
-  const real = await window.xifanApi.resolvePlayUrl(line.template, line.epPage, ep, refreshXifan)
+  const real = await window.xifanApi.resolvePlayUrl(line.template, line.epPage, ep + data.offset, refreshXifan)
   if (!real) throw new Error('未能解析到这一集的播放地址')
   return { kind: 'url', url: real, isHls: isHlsMedia(real) }
 }
@@ -337,7 +348,8 @@ export default function OnlinePlayer(): JSX.Element {
   const outageGenerationRef = useRef(0)
   const recoveredOutageRef = useRef(-1)
   const terminalMediaErrorRef = useRef(false)
-  const playbackSourceKey = `${bgmId}:${entry?.key ?? 'none'}:${entry?.binding?.sourceKey ?? 'none'}`
+  const entrySourceKey = entry?.binding && `${bindingUrl(entry.binding)}:${entry.binding.epOffset ?? ''}`
+  const playbackSourceKey = `${bgmId}:${entry?.key ?? 'none'}:${entrySourceKey ?? 'none'}`
   playbackKeyRef.current = `${playbackSourceKey}:${lineIdx}:${ep ?? 'none'}`
   const xifanLineName = data?.kind === 'xifan' ? data.lines[lineIdx]?.name : undefined
   const isXifanSelected = entry?.binding?.source === 'Xifan'
@@ -506,7 +518,6 @@ export default function OnlinePlayer(): JSX.Element {
 
   // ── 切换源(或绑定落地 / 手动重试)时决定播放器形态 ───────────────────────────
   const entryKey = entry?.key
-  const entrySourceKey = entry?.binding?.sourceKey
   useEffect(() => {
     // 每条分支之前先让旧异步结果失效并收掉旧媒体请求；自定义 / 未绑定分支也不能漏。
     const seq = ++seqRef.current
@@ -540,7 +551,7 @@ export default function OnlinePlayer(): JSX.Element {
     queueMicrotask(() => {
       if (seqRef.current !== seq) return
       logXifanPlayback('读取新版选集与线路')
-      void loadSiteData(entry.binding!, preferCache)
+      void loadSiteData(entry.binding!, preferCache, track?.totalEpisodes)
         .then((d) => {
           if (seqRef.current !== seq) return
           if (d.kind === 'xifan') {
@@ -746,12 +757,13 @@ export default function OnlinePlayer(): JSX.Element {
     }
     if (data.kind === 'girigiri' && !fallbackTriedRef.current) {
       const line = data.info.sources[lineIdx]
-      const epInfo = line?.episodes.find((e) => e.idx === ep)
+      const sourceEpisode = ep + data.offset
+      const epInfo = line?.episodes.find((e) => e.idx === sourceEpisode)
       if (epInfo) {
         fallbackTriedRef.current = true
         const seq = ++seqRef.current
         setView({ mode: 'loading' })
-        window.girigiriApi.resolveEpUrl(epInfo.url, true, ep)
+        window.girigiriApi.resolveEpUrl(epInfo.url, true, sourceEpisode)
           .then((real) => {
             if (seqRef.current !== seq) return
             if (real) {

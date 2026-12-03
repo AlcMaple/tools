@@ -6,7 +6,11 @@ import {
   type AnimeTrack,
 } from '../stores/animeTrackStore'
 import { ipcErrMsg, ModalShell } from '../pages/homework/shared'
-import { fromWebSyncTracks, keepLocalBindings, webTrackChanges, webTrackSyncFingerprint, type WebTrackChanges } from '../utils/webTrackSync'
+import {
+  fromWebSyncTracks, mergeWebTracks, playbackPullConflicts, playbackSyncBaseline, webPlaybackChanges, webTrackChanges, webTrackSyncFingerprint,
+  type PlaybackSyncBaseline, type WebTrackChanges,
+} from '../utils/webTrackSync'
+import { parsePlaybackBindings, type PlaybackBindingEntry } from '../../../../web/shared/playback-binding'
 
 type SyncState = 'idle' | 'syncing' | 'synced' | 'error'
 type Direction = 'push' | 'pull'
@@ -16,6 +20,7 @@ interface RemoteTracks {
   accountId: number
   origin: string
   tracks: AnimeTrack[]
+  playbackBindings?: PlaybackBindingEntry[]
 }
 
 interface ConfirmState {
@@ -23,14 +28,17 @@ interface ConfirmState {
   remote: RemoteTracks
   forceArmed: boolean
   localSnapshot: string
+  useWebPlayback: string[]
   changes?: WebTrackChanges
 }
 
 const accountScope = ({ accountId, origin }: Pick<RemoteTracks, 'accountId' | 'origin'>): string => `${origin}:${accountId}`
 const baselineKey = (remote: Pick<RemoteTracks, 'accountId' | 'origin'>): string => `maple-web-tracks-baseline:${accountScope(remote)}`
 const snapshotOf = webTrackSyncFingerprint
+const editSnapshotOf = (tracks: AnimeTrack[]): string =>
+  JSON.stringify([snapshotOf(tracks), tracks.map(track => [track.bgmId, track.bindings])])
 
-interface SyncBaseline { revision: number; snapshot: string; time: number | null }
+interface SyncBaseline { revision: number; snapshot: string; time: number | null; playback?: PlaybackSyncBaseline }
 
 function readBaseline(remote: Pick<RemoteTracks, 'accountId' | 'origin'>): SyncBaseline {
   const raw = localStorage.getItem(baselineKey(remote))
@@ -38,6 +46,12 @@ function readBaseline(remote: Pick<RemoteTracks, 'accountId' | 'origin'>): SyncB
   const parsed = JSON.parse(raw) as SyncBaseline
   if (!parsed || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || typeof parsed.snapshot !== 'string') {
     throw new Error('上次同步记录不完整，请重新拉取网页版追番')
+  }
+  if (parsed.playback) {
+    const entries = parsePlaybackBindings(parsed.playback.entries)
+    const keys = parsed.playback.matched
+    parsed.playback = entries && Array.isArray(keys) && keys.every(key => typeof key === 'string')
+      ? { entries, matched: keys } : undefined
   }
   return parsed
 }
@@ -50,6 +64,8 @@ export function WebTrackSyncBar(): JSX.Element | null {
   const [remoteRev, setRemoteRev] = useState<number | null>(null)
   const [lastRev, setLastRev] = useState(0)
   const [lastSnapshot, setLastSnapshot] = useState('')
+  const [lastPlayback, setLastPlayback] = useState<PlaybackSyncBaseline>()
+  const [remotePlayback, setRemotePlayback] = useState<PlaybackBindingEntry[]>()
   const [lastTime, setLastTime] = useState<number | null>(null)
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
   const statusTimer = useRef<number>()
@@ -79,6 +95,8 @@ export function WebTrackSyncBar(): JSX.Element | null {
         const baseline = readBaseline(remote)
         setLastRev(baseline.revision)
         setLastSnapshot(baseline.snapshot)
+        setLastPlayback(baseline.playback)
+        setRemotePlayback(remote.playbackBindings)
         setLastTime(baseline.time)
         setRemoteRev(remote.rev)
       })
@@ -102,7 +120,8 @@ export function WebTrackSyncBar(): JSX.Element | null {
   }
   if (!account?.loggedIn) return null
 
-  const localDirty = snapshotOf(tracks) !== lastSnapshot
+  const localMetadataDirty = snapshotOf(tracks) !== lastSnapshot
+  const localDirty = localMetadataDirty || (!!remotePlayback && webPlaybackChanges(tracks, remotePlayback, lastPlayback).length > 0)
   const cloudNewer = remoteRev !== null && remoteRev !== lastRev
   const busy = state === 'syncing' || !!confirm
 
@@ -118,13 +137,18 @@ export function WebTrackSyncBar(): JSX.Element | null {
     }
   }
 
-  const remember = (remote: RemoteTracks, rev: number, nextTracks: AnimeTrack[]): void => {
+  const remember = (
+    remote: RemoteTracks, rev: number, baselineTracks: AnimeTrack[], actualLocal: AnimeTrack[], entries?: PlaybackBindingEntry[],
+  ): void => {
     const now = Date.now()
-    const snapshot = snapshotOf(nextTracks)
-    localStorage.setItem(baselineKey(remote), JSON.stringify({ revision: rev, snapshot, time: now }))
+    const snapshot = snapshotOf(baselineTracks)
+    const playback = entries && playbackSyncBaseline(actualLocal, entries, accountScope(remote))
+    localStorage.setItem(baselineKey(remote), JSON.stringify({ revision: rev, snapshot, time: now, playback }))
     setLastRev(rev)
     setRemoteRev(rev)
     setLastSnapshot(snapshot)
+    setLastPlayback(playback)
+    setRemotePlayback(entries)
     setLastTime(now)
   }
 
@@ -133,15 +157,21 @@ export function WebTrackSyncBar(): JSX.Element | null {
     settle('syncing', '读取网页版…')
     try {
       const result = await window.webAccountApi.pullTracks()
-      const remote = { rev: result.rev, accountId: result.accountId, origin: result.origin, tracks: fromWebSyncTracks(result.data, result) }
-      const baseline = direction === 'push' ? readBaseline(remote) : { revision: lastRev, snapshot: lastSnapshot, time: lastTime }
+      const remote = {
+        rev: result.rev, accountId: result.accountId, origin: result.origin,
+        tracks: fromWebSyncTracks(result.data, result), playbackBindings: result.playbackBindings,
+      }
+      const baseline = readBaseline(remote)
       const local = animeTrackStore.list()
       const changes = direction === 'push' ? webTrackChanges(local, remote.tracks, baseline.snapshot, remote.rev === baseline.revision) : undefined
+      if (changes && remote.playbackBindings) changes.playbackChanges = webPlaybackChanges(local, remote.playbackBindings, baseline.playback)
       setLastRev(baseline.revision)
       setLastSnapshot(baseline.snapshot)
+      setLastPlayback(baseline.playback)
+      setRemotePlayback(remote.playbackBindings)
       setLastTime(baseline.time)
       setRemoteRev(result.rev)
-      setConfirm({ direction, remote, forceArmed: false, localSnapshot: snapshotOf(local), changes })
+      setConfirm({ direction, remote, forceArmed: false, localSnapshot: editSnapshotOf(local), useWebPlayback: [], changes })
       setState('idle')
       setMessage('')
     } catch (error: unknown) {
@@ -157,7 +187,7 @@ export function WebTrackSyncBar(): JSX.Element | null {
     setConfirm(null)
     settle('syncing', '上传到网页版…')
     try {
-      if (snapshotOf(local) !== localSnapshot) throw new Error('本地追番已变化，请重新确认上传')
+      if (editSnapshotOf(local) !== localSnapshot) throw new Error('本地追番已变化，请重新确认上传')
       const result = await window.webAccountApi.pushTracks({
         accountId: remote.accountId,
         baseRev: remote.rev,
@@ -168,7 +198,7 @@ export function WebTrackSyncBar(): JSX.Element | null {
         settle('error', result.error)
         return
       }
-      remember(remote, result.rev, local)
+      remember(remote, result.rev, local, local, result.playbackBindings)
       settle('synced', '网页版上传成功')
     } catch (error: unknown) {
       settle('error', ipcErrMsg(error, '上传网页版失败'))
@@ -185,10 +215,12 @@ export function WebTrackSyncBar(): JSX.Element | null {
       const active = await window.webAccountApi.status()
       if (!active.loggedIn || accountScope(active) !== accountScope(remote)) throw new Error('同步账号已变化，请重新读取网页版')
       const local = animeTrackStore.list()
-      if (snapshotOf(local) !== confirm.localSnapshot) throw new Error('本地追番已变化，请重新确认拉取')
-      animeTrackStore.replaceAll(keepLocalBindings(remote.tracks, local))
-      // 快照记网页那份：本机多出来的绑定显示为「本地未上传」，提醒用户传上去给另一台电脑。
-      remember(remote, remote.rev, remote.tracks)
+      if (editSnapshotOf(local) !== confirm.localSnapshot) throw new Error('本地追番已变化，请重新确认拉取')
+      const merged = mergeWebTracks(
+        remote.tracks, local, remote.playbackBindings ?? [], accountScope(remote), new Set(confirm.useWebPlayback),
+      )
+      animeTrackStore.replaceAll(merged)
+      remember(remote, remote.rev, remote.tracks, merged, remote.playbackBindings)
       settle('synced', '网页版拉取成功')
     } catch (error: unknown) {
       settle('error', ipcErrMsg(error, '应用网页版数据失败'))
@@ -247,7 +279,7 @@ export function WebTrackSyncBar(): JSX.Element | null {
         <WebSyncConfirmModal
           state={confirm}
           localTracks={tracks}
-          localDirty={localDirty}
+          localDirty={localMetadataDirty}
           lastRev={lastRev}
           setState={setConfirm}
           onPush={executePush}
@@ -277,6 +309,7 @@ function WebSyncConfirmModal({
 }): JSX.Element {
   const push = state.direction === 'push'
   const hasConflict = push ? state.remote.rev !== lastRev : localDirty
+  const playbackConflicts = push ? [] : playbackPullConflicts(localTracks, state.remote.playbackBindings ?? [], accountScope(state.remote))
 
   const confirmAction = (): void => {
     if (hasConflict && !state.forceArmed) {
@@ -298,7 +331,7 @@ function WebSyncConfirmModal({
         <div>
           <h3 className="text-base font-black tracking-tight">{push ? '上传到网页版' : '从网页版拉取'}</h3>
           <p className="text-[11px] text-on-surface-variant/60 mt-0.5 font-label">
-            {push ? '上传本机改动，保留只在网页版的追番' : '本地列表将按下方网页版条目覆盖'}
+            {push ? '上传追番改动和稀饭、Girigiri 片源' : '合并追番，保留本机手动绑定的片源和本机独有的条目'}
           </p>
         </div>
       </div>
@@ -314,13 +347,49 @@ function WebSyncConfirmModal({
               <p className="text-[11px] text-error/85 mt-0.5 font-label leading-relaxed">
                 {push
                   ? '可以先拉取核对，也可以继续上传本机改过的内容'
-                  : '继续拉取会覆盖当前本地修改，建议先上传'}
+                  : '两边都有的番会采用网页版的追番进度和资料，可先上传本机改动'}
               </p>
             </div>
           </div>
         )}
 
         {!!state.changes?.deletedIds.length && <p className="text-xs text-error">将同步删除 {state.changes.deletedIds.length} 条已在本机删除的追番</p>}
+        {state.remote.playbackBindings === undefined && (
+          <p className="text-xs text-on-surface-variant">网页版服务更新后可同步播放片源</p>
+        )}
+        {playbackConflicts.length > 0 && (
+          <div className="rounded-lg border border-outline-variant/20 px-3 py-2.5 text-xs">
+            <p className="font-medium">片源有差异，默认保留本机</p>
+            <div className="custom-scrollbar mt-2 max-h-36 space-y-2 overflow-y-auto">
+              {playbackConflicts.map(conflict => (
+                <label key={conflict.key} className="flex cursor-pointer items-start gap-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 shrink-0 accent-primary"
+                    checked={state.useWebPlayback.includes(conflict.key)}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked
+                      setState(prev => prev && {
+                        ...prev,
+                        useWebPlayback: checked
+                          ? [...prev.useWebPlayback, conflict.key]
+                          : prev.useWebPlayback.filter(key => key !== conflict.key),
+                      })
+                    }}
+                  />
+                  <span className="min-w-0">
+                    <span className="block">使用网页的 {conflict.source} · {conflict.title}</span>
+                    {(conflict.localName || conflict.webName) && (
+                      <span className="block text-on-surface-variant">
+                        本机 {conflict.localName || '未命名'} · 网页 {conflict.webName || '未命名'}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="rounded-xl border border-outline-variant/15 bg-surface-container px-4 py-4 grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
           <div>

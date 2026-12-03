@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { PlaybackBindingEntry } from '../../web/shared/playback-binding'
 
 contextBridge.exposeInMainWorld('versions', {
   node: () => process.versions.node,
@@ -395,7 +396,7 @@ contextBridge.exposeInMainWorld('webAccountApi', {
   logout: () => ipcRenderer.invoke('web-account:logout'),
   pullTracks: () => ipcRenderer.invoke('web-account:pull-tracks'),
   trackCover: (reference: string) => ipcRenderer.invoke('web-account:track-cover', reference),
-  pushTracks: (input: { accountId: number; baseRev: number; data: unknown[]; deletedIds: number[] }) =>
+  pushTracks: (input: { accountId: number; baseRev: number; data: unknown[]; deletedIds: number[]; playbackChanges?: PlaybackBindingEntry[] }) =>
     ipcRenderer.invoke('web-account:push-tracks', input),
 })
 

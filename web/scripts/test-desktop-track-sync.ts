@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { Hono } from 'hono'
+import { strFromU8, unzipSync } from 'fflate'
+import type { PlaybackBindingEntry } from '../shared/playback-binding'
 
 const temp = resolve(tmpdir())
 const dir = mkdtempSync(join(temp, 'maple-desktop-sync-'))
@@ -20,7 +22,10 @@ const { db } = await import('../server/db')
 try {
   const { issueSession } = await import('../server/auth')
   const { default: tracks } = await import('../server/tracks')
-  const { fromWebSyncTracks, webTrackChanges, webTrackSyncFingerprint } = await import('../../src/renderer/src/utils/webTrackSync')
+  const {
+    fromWebSyncTracks, mergeWebTracks, playbackPullConflicts, playbackSyncBaseline,
+    webTrackChanges, webTrackSyncFingerprint, webPlaybackChanges,
+  } = await import('../../src/renderer/src/utils/webTrackSync')
   const app = new Hono()
   const createUser = (name: string) => Number(db.prepare('INSERT INTO users(username,pass_hash,created_at) VALUES(?,?,?)').run(name, 'test', new Date().toISOString()).lastInsertRowid)
   const alice = createUser('alice'), bob = createUser('bob')
@@ -30,6 +35,10 @@ try {
     return c.text('ok')
   })
   app.route('/api/tracks', tracks)
+  app.route('/api/xifan', (await import('../server/xifan')).default)
+  app.route('/api/girigiri', (await import('../server/girigiri')).default)
+  app.route('/api/player', (await import('../server/player')).default)
+  app.route('/api/backup', (await import('../server/backup')).default)
   const cookieOf = async (name: string) => (await app.request('/test-auth/' + name)).headers.get('set-cookie')!.split(';')[0]
   const aliceCookie = await cookieOf('alice'), bobCookie = await cookieOf('bob')
   const request = (path: string, method = 'GET', value?: unknown, cookie = aliceCookie) =>
@@ -39,7 +48,10 @@ try {
   const read = async (cookie = aliceCookie) => {
     const response = await request(syncPath, 'GET', undefined, cookie)
     assert.equal(response.status, 200)
-    return await response.json() as { rev: number; count: number; data: Array<{ bgmId: number; extra: Record<string, unknown>; episode: number; cover: string; score: number }> }
+    return await response.json() as {
+      rev: number; count: number; playbackBindings: PlaybackBindingEntry[]
+      data: Array<{ bgmId: number; extra: Record<string, unknown>; episode: number; cover: string; score: number }>
+    }
   }
 
   const seed = db.prepare('INSERT INTO tracks(user_id,bgm_id,status,episode,total_episodes,title,score,user_tags,extra,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
@@ -134,6 +146,122 @@ try {
   assert.deepEqual(roundTrip.data.find(r => r.bgmId === 101)?.extra.futureWebFeature, webExtra.futureWebFeature)
   assert.equal(roundTrip.data.find(r => r.bgmId === -1021)?.extra.novelChapter, '后记')
   console.log('PASS complete legacy upload merges supplied fields without dropping newer metadata')
+
+  const localLinks = [
+    { source: 'Bilibili' as const, sourceKey: 'https://www.bilibili.com/video/BV1234567890', sourceTitle: 'B 站' },
+    { source: 'Aowu' as const, sourceKey: 'https://aowu.tv/w/test', sourceTitle: '嗷呜' },
+    { source: 'Custom' as const, sourceKey: 'https://private.example/play', sourceTitle: '自定义' },
+  ]
+  const oldDesktop = { source: 'Xifan' as const, sourceKey: 'https://next.xifanacg.com/anime/222?episode=1', sourceTitle: '旧桌面绑定' }
+  db.prepare("UPDATE tracks SET extra = json_set(extra, '$.bindings', json(?)) WHERE user_id = ? AND bgm_id = 101")
+    .run(JSON.stringify([oldDesktop, ...localLinks]), alice)
+  db.prepare("INSERT INTO xifan_binding(bgm_id,xifan_id,source_version) VALUES(101,111,'next')").run()
+  const pick = (entries: PlaybackBindingEntry[], bgmId: number, source: PlaybackBindingEntry['source']) =>
+    entries.find(entry => entry.bgmId === bgmId && entry.source === source)?.binding
+  const lookup = (source: string, cookie: string) => request(`/api/${source}/locate`, 'POST', { bgmId: 101 }, cookie)
+  const starting = await read()
+  assert.equal(pick(starting.playbackBindings, 101, 'xifan')?.id, '222')
+  assert.equal(pick((await read(bobCookie)).playbackBindings, 101, 'xifan')?.id, '111')
+  assert.equal((await (await lookup('xifan', '')).json()).bound.xifanId, 111)
+  assert.equal((await (await lookup('xifan', aliceCookie)).json()).bound.xifanId, 222)
+
+  assert.equal((await request('/api/xifan/bind', 'POST', { bgmId: 101, xifanId: 333 }, '')).status, 401)
+  assert.equal((await request('/api/xifan/bind', 'POST', { bgmId: 101, xifanId: 333, xifanName: '网页稀饭', epOffset: 18, accountId: bob })).status, 200)
+  assert.equal((await request('/api/girigiri/bind', 'POST', { bgmId: 101, girigiriId: 'GV789', epOffset: 4 })).status, 200)
+  assert.equal((await request('/api/girigiri/bind', 'POST', { bgmId: 600, girigiriId: 'GV890' })).status, 200)
+  const cloud = await read()
+  assert.equal(cloud.rev, starting.rev + 3)
+  assert.equal((await patch(starting.rev, { data: [], deletedIds: [] })).status, 409)
+  const aliceList = await (await request('/api/girigiri/bindings')).json()
+  assert.equal(aliceList.data[101].girigiriId, 'GV789')
+  assert.equal(aliceList.data[600].girigiriId, 'GV890')
+  const bobList = await (await request('/api/girigiri/bindings', 'GET', undefined, bobCookie)).json()
+  assert.equal(bobList.data[101].girigiriId, 'GV26595')
+  assert.equal(bobList.data[600], undefined)
+  assert.equal((await (await lookup('xifan', aliceCookie)).json()).bound.epOffset, 18)
+  const alicePage = await request('/api/player/page?src=girigiri&id=GV789&ep=5&bgmId=101')
+  assert.equal(alicePage.status, 200)
+  assert.match(await alicePage.text(), /src=xifan&id=333&ep=19&bgmId=101/)
+  const bobPage = await request('/api/player/page?src=girigiri&id=GV26595&ep=1&bgmId=101', 'GET', undefined, bobCookie)
+  assert.equal(bobPage.status, 200)
+  assert.match(await bobPage.text(), /src=xifan&id=111&ep=1&bgmId=101/)
+  console.log('PASS web playback and revisions are account scoped, including bindings outside the web track list')
+
+  const account = `${site.origin}:${alice}`
+  const webTracks = fromWebSyncTracks(cloud.data, site)
+  const webTrack = webTracks.find(track => track.bgmId === 101)!
+  const desktop = [
+    { ...webTrack, bindings: [oldDesktop, ...localLinks] },
+    { ...webTrack, bgmId: 600, title: '只在本机的追番', bindings: [...localLinks] },
+  ]
+  const mergedDesktop = mergeWebTracks(webTracks, desktop, cloud.playbackBindings, account)
+  const retained = mergedDesktop.find(track => track.bgmId === 101)!
+  assert.deepEqual(retained.bindings.slice(0, 4), [oldDesktop, ...localLinks])
+  assert.equal(retained.bindings.find(slot => slot.source === 'Girigiri')?.epOffset, 4)
+  const retainedLocal = mergedDesktop.find(track => track.bgmId === 600)!
+  assert.deepEqual(retainedLocal.bindings.slice(0, 3), localLinks)
+  assert.equal(retainedLocal.bindings[3].sourceKey, 'https://ani.girigirilove.com/detail/890')
+  assert.equal(webTrackChanges(mergedDesktop, webTracks, webTrackSyncFingerprint(webTracks), true).data.some(row => row.extra?.bindings !== undefined), false)
+
+  const [conflict] = playbackPullConflicts(desktop, cloud.playbackBindings, account)
+  assert.equal(conflict.key, '101:xifan')
+  const adopted = mergeWebTracks(webTracks, desktop, cloud.playbackBindings, account, new Set([conflict.key]))
+  const baselinePlayback = playbackSyncBaseline(adopted, cloud.playbackBindings, account)
+  assert.equal((await request('/api/xifan/bind', 'POST', { bgmId: 101, xifanId: 444, epOffset: 2 })).status, 200)
+  const webEdited = await read()
+  const following = mergeWebTracks(webTracks, adopted, webEdited.playbackBindings, account)
+  const xifanUrl = (rows: typeof following) => rows.find(track => track.bgmId === 101)?.bindings.find(slot => slot.source === 'Xifan')?.sourceKey
+  assert.equal(xifanUrl(adopted), 'https://next.xifanacg.com/anime/333')
+  assert.equal(xifanUrl(following), 'https://next.xifanacg.com/anime/444')
+  assert.equal(xifanUrl(mergeWebTracks(webTracks, adopted, webEdited.playbackBindings, `${site.origin}:${bob}`)), xifanUrl(adopted))
+  console.log('PASS pull keeps local-only titles and links and updates imported bindings for the same account')
+
+  const edited = following.map(track => track.bgmId === 101 ? {
+    ...track, bindings: [
+      ...track.bindings.filter(slot => slot.source !== 'Girigiri'),
+      { source: 'Girigiri' as const, sourceKey: 'https://bg.girigirilove.com/watch/GV902.html?key=test-only', sourceTitle: '桌面改绑' },
+    ],
+  } : track)
+  const changes = webPlaybackChanges(edited, webEdited.playbackBindings, baselinePlayback)
+  assert.deepEqual(changes, [{ bgmId: 101, source: 'girigiri', binding: { id: 'GV902', name: '桌面改绑', epOffset: 0 } }])
+  const invalidChange = { ...changes[0], source: 'Bilibili' } as unknown as PlaybackBindingEntry
+  assert.equal((await patch(webEdited.rev, { data: [{ bgmId: 101, episode: 11 }], deletedIds: [], playbackChanges: [invalidChange] })).status, 400)
+  assert.deepEqual(await read(), webEdited)
+  assert.equal((await patch(webEdited.rev, { data: [], deletedIds: [], playbackChanges: changes }, bob, aliceCookie)).status, 403)
+  assert.equal((await patch(webEdited.rev, { data: [], deletedIds: [], playbackChanges: changes })).status, 200)
+  const saved = await read()
+  assert.equal((await (await lookup('girigiri', aliceCookie)).json()).bound.girigiriId, 'GV902')
+  assert.equal(pick(saved.playbackBindings, 101, 'xifan')?.id, '444')
+  assert.doesNotMatch(JSON.stringify(saved), /test-only/)
+
+  const removeBase = playbackSyncBaseline(edited, saved.playbackBindings, account)
+  const removed = edited.map(track => track.bgmId === 101
+    ? { ...track, bindings: track.bindings.filter(slot => slot.source !== 'Girigiri') } : track)
+  const removal = webPlaybackChanges(removed, saved.playbackBindings, removeBase)
+  assert.deepEqual(removal, [{ bgmId: 101, source: 'girigiri', binding: null }])
+  assert.equal((await patch(saved.rev, { data: [], deletedIds: [], playbackChanges: removal })).status, 200)
+  assert.equal(pick((await read()).playbackBindings, 101, 'girigiri'), null)
+  assert.equal((await (await request('/api/girigiri/bindings')).json()).data[101], undefined)
+  assert.equal((await (await lookup('girigiri', '')).json()).bound.girigiriId, 'GV26595')
+  console.log('PASS desktop per-source upload and removal, input validation and isolation from shared defaults')
+
+  const exportResponse = await request('/api/backup/export')
+  assert.equal(exportResponse.status, 200)
+  const zip = unzipSync(new Uint8Array(await exportResponse.arrayBuffer()))
+  const exportData = JSON.parse(strFromU8(zip['data.json']))
+  assert.equal(pick(exportData.playbackBindings, 101, 'girigiri'), null)
+  assert.equal(pick(exportData.playbackBindings, 600, 'girigiri')?.id, 'GV890')
+  db.prepare('DELETE FROM account_playback_bindings WHERE user_id = ? AND bgm_id = 600').run(alice)
+  const importArchive = (cookie: string) => {
+    const payload = new FormData()
+    payload.append('file', new File([zip['data.json']], 'data.json'))
+    return app.request('/api/backup/import', { method: 'POST', headers: { Cookie: cookie }, body: payload })
+  }
+  assert.equal((await importArchive(bobCookie)).status, 200)
+  assert.equal(pick((await read(bobCookie)).playbackBindings, 600, 'girigiri'), undefined)
+  assert.equal((await importArchive(aliceCookie)).status, 200)
+  assert.equal(pick((await read()).playbackBindings, 600, 'girigiri')?.id, 'GV890')
+  console.log('PASS backup restores personal bindings only for the original account')
 } finally {
   globalThis.fetch = realFetch
   db.close()

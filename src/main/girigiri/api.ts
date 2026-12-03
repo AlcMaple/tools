@@ -1,4 +1,4 @@
-import { BASE_URL, GIRIGIRI_API_MAX_BYTES, GIRIGIRI_API_TIMEOUT_MS, GirigiriClient, GirigiriError, detailPageUrl, episodePageUrl, isGirigiriId } from '../../../web/shared/girigiri-next'
+import { BASE_URL, GIRIGIRI_API_MAX_BYTES, GIRIGIRI_API_TIMEOUT_MS, GirigiriClient, GirigiriError, detailPageUrl, episodePageUrl, girigiriPageId, girigiriPageUrl, isGirigiriId } from '../../../web/shared/girigiri-next'
 import { DESKTOP_USER_AGENT } from '../shared/download-types'
 import { netRequest } from '../shared/net-request'
 
@@ -26,25 +26,8 @@ export interface GiriEpisode { idx: number; name: string; url: string }
 export interface GiriSource { name: string; episodes: GiriEpisode[] }
 export interface GiriWatchInfo { title: string; sources: GiriSource[]; episodes: GiriEpisode[] }
 
-const PAGE_HOSTS = new Set(['ani.girigirilove.com', 'bg.girigirilove.com', 'girigirilove.com', 'www.girigirilove.com'])
-
 function invalidPage(): never {
   throw new GirigiriError('Girigiri 地址无效，请重新选择片源', 'GIRIGIRI_ID_INVALID')
-}
-
-function pageUrl(value: string): URL {
-  let url: URL
-  try { url = new URL(value, BASE_DOMAIN) } catch { return invalidPage() }
-  if (!['https:', 'http:'].includes(url.protocol) || !PAGE_HOSTS.has(url.hostname) || url.port || url.username || url.password) invalidPage()
-  return url
-}
-
-function pageId(path: string): string {
-  const next = path.match(/^\/(?:detail|play)\/([1-9]\d*)\/?$/i)
-  const legacy = path.match(/^\/(?:watch\/|play)?(GV[1-9]\d*)(?:-\d+-\d+)?(?:\/|\.html)?$/i)
-  const id = next ? `GV${next[1]}` : legacy?.[1].toUpperCase()
-  if (!id || !isGirigiriId(id)) invalidPage()
-  return id
 }
 
 export async function getCaptcha(): Promise<{ image_b64: string }> {
@@ -68,7 +51,7 @@ export async function search(keyword: string): Promise<GiriSearchResult[]> {
 }
 
 export async function watch(playUrl: string): Promise<GiriWatchInfo> {
-  const id = isGirigiriId(playUrl) ? playUrl.toUpperCase() : pageId(pageUrl(playUrl).pathname)
+  const id = isGirigiriId(playUrl) ? playUrl.toUpperCase() : girigiriPageId(girigiriPageUrl(playUrl).pathname)
   const detail = await client.getDetail(id)
   const sources = detail.sources.flatMap(source => {
     const numbered = new Map<number, GiriEpisode>()
@@ -86,8 +69,8 @@ export async function watch(playUrl: string): Promise<GiriWatchInfo> {
 }
 
 export async function resolveEpPlayUrl(epPageUrl: string, forceRefresh = false, episodeNumber?: number): Promise<string> {
-  const page = pageUrl(epPageUrl)
-  const id = pageId(page.pathname)
+  const page = girigiriPageUrl(epPageUrl)
+  const id = girigiriPageId(page.pathname)
   const legacy = page.pathname.match(/^\/playGV\d+-([1-9]\d*)-([1-9]\d*)(?:\/|\.html)?$/i)
   const readIndex = (key: string): number => {
     const value = page.searchParams.get(key)

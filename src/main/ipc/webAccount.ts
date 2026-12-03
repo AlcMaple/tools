@@ -8,6 +8,7 @@ import { JsonStore } from '../shared/json-store'
 import { netRequest, type NetResult } from '../shared/net-request'
 import { netLines, WebRequestError } from '../shared/net-lines'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../../../web/shared/cover-image'
+import { parsePlaybackBindings, playbackBindingKey, type PlaybackBindingEntry } from '../../../web/shared/playback-binding'
 
 export const WEB_BASE = (process.env.MAPLETOOLS_WEB_URL || 'https://anime.alcmaple.cn').replace(/\/+$/, '')
 const SYNC_SCHEMA = 2
@@ -28,6 +29,7 @@ interface SyncPushInput {
   baseRev: number
   data: unknown[]
   deletedIds: number[]
+  playbackChanges?: PlaybackBindingEntry[]
 }
 
 interface SyncIdentity {
@@ -39,6 +41,7 @@ interface SyncIdentity {
 interface SyncSnapshot extends SyncIdentity {
   rev: number
   data: unknown[]
+  playbackBindings?: PlaybackBindingEntry[]
 }
 
 const accountStore = new JsonStore<WebAccountState>('web_account.json', (raw) => {
@@ -95,7 +98,9 @@ function syncSnapshot(body: Record<string, unknown>): SyncSnapshot {
     throw new Error('网页版同步响应格式无效')
   }
   syncTrackIds(body.data)
-  return { ...identity, rev, data: body.data }
+  const playbackBindings = body.playbackBindings === undefined ? undefined : parsePlaybackBindings(body.playbackBindings)
+  if (playbackBindings === null) throw new Error('网页版返回的片源绑定格式无效')
+  return { ...identity, rev, data: body.data, playbackBindings }
 }
 
 function syncTrackIds(data: unknown[]): Set<number> {
@@ -109,8 +114,11 @@ function syncTrackIds(data: unknown[]): Set<number> {
   return ids
 }
 
-export async function rememberVerifiedAccount(username: string, accountId: number): Promise<void> {
+async function rememberVerifiedAccount(username: string, accountId: number): Promise<void> {
   const current = await accountStore.read()
+  if (!current.token || (current.accountId > 0 && current.accountId !== accountId)) {
+    throw new Error('同步账号已变化，请重新读取网页版')
+  }
   setAccount({ ...current, username, origin: WEB_BASE, accountId })
 }
 
@@ -274,15 +282,19 @@ export function registerWebAccountIpc(): void {
     if (!input || !Number.isSafeInteger(input.accountId) || input.accountId <= 0 || !Number.isSafeInteger(input.baseRev) || input.baseRev < 0
       || !Array.isArray(input.data) || !Array.isArray(input.deletedIds)) throw new Error('上传请求缺少同步账号、版本或变更列表')
     const ids = syncTrackIds(input.data)
+    const playbackChanges = input.playbackChanges === undefined ? undefined : parsePlaybackBindings(input.playbackChanges)
+    if (playbackChanges === null) throw new Error('上传的片源绑定格式无效')
     const payload = {
       syncSchema: SYNC_SCHEMA,
       accountId: input.accountId,
       baseRev: input.baseRev,
       data: input.data,
       deletedIds: input.deletedIds,
+      playbackChanges,
     }
     const res = await authedRequest('/api/tracks/sync', {
       method: 'PATCH',
+      accountId: input.accountId,
       body: JSON.stringify(payload),
     })
     if (res.status === 404 || res.status === 405) throw new Error('网页版服务需更新后才能安全上传追番')
@@ -306,7 +318,7 @@ export function registerWebAccountIpc(): void {
     }
     // HTTP 200 只表示事务提交；立刻从同一 Cookie / origin 回读，防协议降级、账号串线或后续写入
     // 被误报成“已同步”。回读失败时不更新本地同步基线。
-    const verifyRes = await authedRequest('/api/tracks/sync')
+    const verifyRes = await authedRequest('/api/tracks/sync', { accountId: input.accountId })
     ensureSyncEndpoint(verifyRes)
     if (verifyRes.status !== 200) throw responseError(verifyRes, '上传后校验失败')
     const verified = syncSnapshot(responseJson(verifyRes))
@@ -322,6 +334,14 @@ export function registerWebAccountIpc(): void {
     ) {
       throw new Error('网页版数据在上传后发生变化，请重新读取并确认')
     }
+    if (playbackChanges?.length) {
+      if (!verified.playbackBindings) throw new Error('请先更新网页版服务，再上传播放片源')
+      const savedBindings = new Map(verified.playbackBindings.map(entry => [playbackBindingKey(entry.bgmId, entry.source), entry.binding]))
+      if (playbackChanges.some(entry =>
+        JSON.stringify(savedBindings.get(playbackBindingKey(entry.bgmId, entry.source))) !== JSON.stringify(entry.binding))) {
+        throw new Error('网页版片源在上传后发生变化，请重新拉取并确认')
+      }
+    }
     await rememberVerifiedAccount(verified.username, verified.accountId)
     return {
       ok: true,
@@ -329,6 +349,7 @@ export function registerWebAccountIpc(): void {
       rev,
       count,
       data: verified.data,
+      playbackBindings: verified.playbackBindings,
       syncSchema: identity.syncSchema,
       accountId: identity.accountId,
       username: identity.username,

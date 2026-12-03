@@ -1,9 +1,14 @@
 import {
   normalizeTracks,
+  type AnimeBinding,
   type AnimeStatus,
   type AnimeTrack,
 } from '../stores/animeTrackStore'
 import { weekdayFromAirDate } from './airDate'
+import {
+  PLAYBACK_SOURCES, desktopPlaybackSource, playbackBindingKey, playbackBindingUrl, readDesktopPlaybackBinding,
+  type PlaybackBinding, type PlaybackBindingEntry, type PlaybackSource,
+} from '../../../../web/shared/playback-binding'
 
 interface WebSyncTrack {
   bgmId: number
@@ -26,6 +31,7 @@ interface WebSyncTrack {
 export interface WebTrackChanges {
   data: Array<Partial<WebSyncTrack> & { bgmId: number }>
   deletedIds: number[]
+  playbackChanges?: PlaybackBindingEntry[]
 }
 
 const APP_STATUSES: ReadonlyArray<AnimeStatus> = ['plan', 'watching', 'completed', 'considering']
@@ -73,7 +79,6 @@ export function toWebSyncTracks(tracks: AnimeTrack[]): WebSyncTrack[] {
       extra: {
         appStatus: track.status,
         subjectType: track.subjectType,
-        bindings: track.bindings,
         notes: track.notes,
         favorite: track.favorite,
         novelVolume: track.novelVolume,
@@ -143,6 +148,7 @@ export function fromWebSyncTracks(input: unknown, site?: { origin: string; accou
         ? startedAtMs : dateValue(createdAtMs) || dateValue(updatedAtMs),
       value: {
         ...extra,
+        bindings: [],
         bgmId: id,
         subjectType: extra.subjectType ?? row.subjectType,
         status,
@@ -195,7 +201,6 @@ export function webTrackSyncFingerprint(tracks: AnimeTrack[]): string {
     userTags: track.userTags,
     aliases: track.aliases,
     observeCount: track.observeCount,
-    bindings: track.bindings,
     notes: track.notes,
     favorite: track.favorite,
     novelVolume: track.novelVolume,
@@ -256,20 +261,126 @@ export function webTrackChanges(local: AnimeTrack[], remote: AnimeTrack[], snaps
   return { data, deletedIds }
 }
 
-/**
- * 拉取时保住本机的片源绑定。绑定只由桌面端写（网页版的稀饭 / Girigiri 绑定是服务器上另外两张表，
- * 从不碰 extra.bindings），所以网页那份要么是上次上传时的旧快照、要么根本没有。整包替换会把
- * 「绑了还没上传」的绑定抹掉，用户只能重新搜源站再绑一次。本机有的一律保留；网页带来的只补本机
- * 还没有的站（Custom 按链接去重），这样另一台电脑上传的绑定仍能拉过来。
- */
-export function keepLocalBindings(remote: AnimeTrack[], local: AnimeTrack[]): AnimeTrack[] {
-  const localById = new Map(local.map((t) => [t.bgmId, t]))
-  return remote.map((track) => {
-    const mine = localById.get(track.bgmId)?.bindings ?? []
-    if (mine.length === 0) return track
-    const extra = track.bindings.filter((b) => b.source === 'Custom'
-      ? !mine.some((m) => m.source === 'Custom' && m.sourceKey.trim() === b.sourceKey.trim())
-      : !mine.some((m) => m.source === b.source))
-    return { ...track, bindings: [...mine, ...extra] }
+function playbackIndex(entries: readonly PlaybackBindingEntry[]): Map<string, PlaybackBinding | null> {
+  return new Map(entries.map(entry => [playbackBindingKey(entry.bgmId, entry.source), entry.binding]))
+}
+
+function desktopBindingFor(track: AnimeTrack, source: PlaybackSource): AnimeBinding | undefined {
+  const slot = desktopPlaybackSource[source]
+  return track.bindings.find(binding => binding.source === slot && !binding.webAccount)
+    ?? track.bindings.find(binding => binding.source === slot)
+}
+
+function fromPlaybackBinding(source: PlaybackSource, binding: PlaybackBinding, account: string): AnimeBinding {
+  const url = playbackBindingUrl(source, binding.id)
+  return {
+    source: desktopPlaybackSource[source],
+    sourceTitle: binding.name,
+    sourceKey: url,
+    sourceUrl: url,
+    epOffset: binding.epOffset,
+    webAccount: account,
+  }
+}
+
+export function mergeWebTracks(
+  remote: AnimeTrack[], local: AnimeTrack[], entries: readonly PlaybackBindingEntry[], account: string,
+  useWeb?: ReadonlySet<string>,
+): AnimeTrack[] {
+  const localById = new Map(local.map(track => [track.bgmId, track]))
+  const ids = new Set(remote.map(track => track.bgmId))
+  const incoming = playbackIndex(entries)
+  return [...remote, ...local.filter(track => !ids.has(track.bgmId))].map(track => {
+    let bindings = [...(localById.get(track.bgmId)?.bindings ?? [])]
+    for (const source of PLAYBACK_SOURCES) {
+      const key = playbackBindingKey(track.bgmId, source)
+      const selected = incoming.get(key)
+      if (selected === undefined) continue
+      const slot = desktopPlaybackSource[source]
+      const matches = bindings.filter(binding => binding.source === slot)
+      const kept = matches.filter(binding => binding.webAccount !== account)
+      if (kept.length && !(selected && useWeb?.has(key))) {
+        bindings = bindings.filter(binding => binding.source !== slot || binding.webAccount !== account)
+        // 合集偏移只可用于同一条目，不能借此把手动绑定的地址换掉。
+        if (selected) bindings = bindings.map(binding => kept.includes(binding) && !binding.webAccount
+          && readDesktopPlaybackBinding(source, binding)?.id === selected.id && (binding.epOffset ?? 0) !== selected.epOffset
+          ? { ...binding, epOffset: selected.epOffset }
+          : binding)
+        continue
+      }
+      // 只替换由本账号拉取的副本；未返回该源时保留本机，明确移除才删除副本。
+      if (matches.length || selected) {
+        bindings = bindings.filter(binding => binding.source !== slot)
+        if (selected) bindings.push(fromPlaybackBinding(source, selected, account))
+      }
+    }
+    return { ...track, bindings }
   })
+}
+
+export function playbackPullConflicts(local: AnimeTrack[], entries: PlaybackBindingEntry[], account: string) {
+  const tracks = new Map(local.map(track => [track.bgmId, track]))
+  return entries.flatMap(({ bgmId, source, binding }) => {
+    const track = tracks.get(bgmId)
+    if (!track || !binding) return []
+    const slot = desktopBindingFor(track, source)
+    if (!slot || slot.webAccount === account || readDesktopPlaybackBinding(source, slot)?.id === binding.id) return []
+    return [{
+      key: playbackBindingKey(bgmId, source),
+      title: track.titleCn || track.title,
+      source: source === 'xifan' ? '稀饭' : 'Girigiri',
+      localName: slot.sourceTitle,
+      webName: binding.name,
+    }]
+  })
+}
+
+export interface PlaybackSyncBaseline {
+  entries: PlaybackBindingEntry[]
+  matched: string[]
+}
+
+export function playbackSyncBaseline(
+  local: AnimeTrack[], entries: PlaybackBindingEntry[], account: string,
+): PlaybackSyncBaseline {
+  const tracks = new Map(local.map(track => [track.bgmId, track]))
+  const matched: string[] = []
+  for (const entry of entries) {
+    const track = tracks.get(entry.bgmId)
+    if (!track || !entry.binding) continue
+    const localBinding = desktopBindingFor(track, entry.source)
+    if (localBinding && (!localBinding.webAccount || localBinding.webAccount === account)
+      && readDesktopPlaybackBinding(entry.source, localBinding)?.id === entry.binding.id) {
+      matched.push(playbackBindingKey(entry.bgmId, entry.source))
+    }
+  }
+  return { entries, matched }
+}
+
+export function webPlaybackChanges(
+  local: AnimeTrack[], remote: PlaybackBindingEntry[], before: PlaybackSyncBaseline | undefined,
+): PlaybackBindingEntry[] {
+  const current = playbackIndex(remote)
+  const previous = playbackIndex(before?.entries ?? [])
+  const matched = new Set(before?.matched ?? [])
+  const changes: PlaybackBindingEntry[] = []
+  for (const track of local) {
+    if (track.bgmId <= 0) continue
+    for (const source of PLAYBACK_SOURCES) {
+      const key = playbackBindingKey(track.bgmId, source)
+      const stored = current.get(key)
+      const prior = previous.get(key)
+      const slot = desktopBindingFor(track, source)
+      const binding = readDesktopPlaybackBinding(source, slot)
+      if (!slot) {
+        // 只有曾在本机存在且仍与云端基线相同的绑定，缺失才表示主动移除。
+        if (matched.has(key) && stored && stored.id === prior?.id && stored.epOffset === prior.epOffset) {
+          changes.push({ bgmId: track.bgmId, source, binding: null })
+        }
+      } else if (!slot.webAccount && binding && stored?.id !== binding.id && prior?.id !== binding.id) {
+        changes.push({ bgmId: track.bgmId, source, binding })
+      }
+    }
+  }
+  return changes
 }

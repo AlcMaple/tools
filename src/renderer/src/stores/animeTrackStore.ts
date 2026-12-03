@@ -45,6 +45,8 @@ export interface AnimeBinding {
   sourceKey: string
   /** 显式 URL;没有时由调用方按各站约定从 sourceKey 拼。 */
   sourceUrl?: string
+  epOffset?: number
+  webAccount?: string
 }
 
 export interface AnimeTrack {
