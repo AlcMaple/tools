@@ -1031,6 +1031,7 @@ ${PLAYBACK_BEACON}
     resolved = {}; emptyLines = {}; triedLines = {}; nextAsked = false; nextQueued = false; bootFirst = null; autoRetries = 0; localOff = false
     clearFail()
     renderSources(); renderNextBtn()
+    renderJournal()
     await boot(true)
   }
   function goEp(n){
@@ -1080,9 +1081,19 @@ ${PLAYBACK_BEACON}
       .catch(function(){})
   }
   var journalSnapshot = null, journalBusy = false, journalController = null, journalLeaving = false
+  function journalEpisode(){
+    var workEpisode = ep - epOffset
+    var totalEpisodes = journalSnapshot && journalSnapshot.totalEpisodes
+    if (workEpisode < 1 || (totalEpisodes > 0 && workEpisode > totalEpisodes)) return 0
+    return workEpisode
+  }
+  function canSaveJournal(episode){
+    return !journalBusy && !!journalSnapshot && episode > 0 && episode > journalSnapshot.episode
+  }
   function renderJournal(){
-    $('journal-save').textContent = journalBusy ? '处理中…' : '记到第 ' + ep + ' 集'
-    $('journal-save').disabled = journalBusy || !journalSnapshot || ep <= journalSnapshot.episode
+    var episode = journalEpisode()
+    $('journal-save').textContent = journalBusy ? '处理中…' : (episode > 0 ? '记到第 ' + episode + ' 集' : '本集不在手帐集数内')
+    $('journal-save').disabled = !canSaveJournal(episode)
     $('journal-read').disabled = journalBusy
     $('journal-status').textContent = journalSnapshot ? ('手帐：' + journalSnapshot.title + ' · 第 ' + journalSnapshot.episode + ' 集') : ''
   }
@@ -1110,12 +1121,13 @@ ${PLAYBACK_BEACON}
   }
   $('journal-read').onclick = readJournal
   $('journal-save').onclick = async function(){
-    if (journalBusy || !journalSnapshot || ep <= journalSnapshot.episode) return
+    var episode = journalEpisode()
+    if (!canSaveJournal(episode)) return
     var expected = journalSnapshot
     journalBusy = true; $('journal-message').textContent = ''; renderJournal()
     try {
-      var saved = await journalRequest('/api/tracks/' + bgmId, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode: ep, playbackProgress: { ownerId: expected.ownerId, revision: expected.revision } }) })
-      journalSnapshot = Object.assign({}, expected, { episode: saved.episode, revision: saved.revision })
+      var saved = await journalRequest('/api/tracks/' + bgmId, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode: episode, playbackProgress: { ownerId: expected.ownerId, revision: expected.revision } }) })
+      journalSnapshot = Object.assign({}, expected, { episode: saved.episode, totalEpisodes: saved.totalEpisodes, revision: saved.revision })
       $('journal-message').textContent = '已记到手帐'
     } catch (e){
       journalSnapshot = null
