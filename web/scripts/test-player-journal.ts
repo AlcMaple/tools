@@ -52,6 +52,52 @@ try {
   assert.equal(savedRevision, fresh.revision, 'SAVE_MUST_RETURN_NEW_REVISION')
   assert.equal((await save(7, { ownerId: first.ownerId, revision: savedRevision })).status, 200, 'SECOND_SAVE_ON_SAME_PAGE_MUST_PASS')
   assert.equal(row().episode, 7)
+  if (process.argv.includes('--combined-browser')) {
+    const { createRequire } = await import('node:module')
+    const { chromium } = createRequire(import.meta.url)(process.env.PLAYER_BROWSER_MODULE || 'playwright') as typeof import('playwright')
+    fixture.db.prepare('UPDATE xifan_binding SET ep_offset=2 WHERE bgm_id=101').run()
+    fixture.db.prepare('UPDATE tracks SET total_episodes=10,extra=? WHERE user_id=? AND bgm_id=101')
+      .run(JSON.stringify({ episodeTotalMode: 'manual' }), fixture.alice)
+    const browser = await chromium.launch({ executablePath: process.env.PLAYER_CHROME_BIN, headless: true })
+    try {
+      const tab = await browser.newPage({ serviceWorkers: 'block' })
+      await tab.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort())
+      await tab.goto(fixture.origin + '/__agent-test/login/alice')
+      const button = tab.locator('#journal-save')
+      const buttonState = async () => ({ label: (await button.textContent())?.trim(), disabled: await button.isDisabled() })
+      const open = async (sourceEpisode: number, savedEpisode: number) => {
+        await tab.goto(fixture.origin + '/api/player/page?src=xifan&id=1001&ep=' + sourceEpisode + '&bgmId=101')
+        await tab.waitForFunction(saved => document.getElementById('journal-status')?.textContent?.endsWith('第 ' + saved + ' 集'), savedEpisode)
+      }
+      await open(9, 7)
+      assert.deepEqual(await buttonState(), { label: '记到第 7 集', disabled: true },
+        'combined journal must use the work episode already recorded')
+      assert.equal(row().episode, 7)
+
+      const pageStarted = await tab.evaluate(() => performance.timeOrigin)
+      await tab.locator('.art-control-next-ep').click({ force: true })
+      await tab.getByText('EP 10 · 本番第 8 集', { exact: true }).waitFor()
+      assert.equal(await tab.evaluate(() => performance.timeOrigin), pageStarted, 'next must exercise the in-place player path')
+      assert.deepEqual(await buttonState(), { label: '记到第 8 集', disabled: false },
+        'next episode in the same player must update the journal action')
+      await button.click()
+      await tab.getByText('已记到手帐', { exact: true }).waitFor()
+      assert.equal(row().episode, 8, 'the journal must save the work episode, not the source episode')
+
+      for (const outsideEpisode of [2, 13]) {
+        await open(outsideEpisode, 8)
+        assert.deepEqual(await buttonState(), { label: '本集不在手帐集数内', disabled: true },
+          'a combined episode outside the work must not be recorded')
+      }
+      assert.equal(row().episode, 8)
+      fixture.db.prepare('UPDATE xifan_binding SET ep_offset=0 WHERE bgm_id=101').run()
+      await open(9, 8)
+      assert.deepEqual(await buttonState(), { label: '记到第 9 集', disabled: false })
+      console.log('PLAYER_COMBINED_JOURNAL_COMPLETE')
+    } finally {
+      await browser.close()
+    }
+  }
   const beforeDelete = await read()
   fixture.db.prepare('DELETE FROM tracks WHERE user_id=? AND bgm_id=101').run(fixture.alice)
   assert.equal((await save(7, beforeDelete)).status, 404)
