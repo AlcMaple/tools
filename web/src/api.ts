@@ -1,5 +1,5 @@
 import { fetchApi, readApi } from './request'
-import type { DownloadPanelData, DownloadResults, ManualDownloads } from '../shared/catalog-downloads'
+import type { DownloadPanelData, DownloadResults, DownloadSource, ManualDownloads } from '../shared/catalog-downloads'
 import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
 import type { CatalogPosition } from '../shared/catalog-position'
 import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
@@ -110,7 +110,7 @@ async function catalogDownloadApi<T>(id: number, query: URLSearchParams, init: R
     return res.json() as Promise<T>
   }, 40_000)
 }
-export function fetchDownloadReleases(id: number, source: 'garden' | 'ani', page: number, signal: AbortSignal, season?: string, keywords?: string[]): Promise<DownloadResults> {
+export function fetchDownloadReleases(id: number, source: DownloadSource, page: number, signal: AbortSignal, season?: string, keywords?: string[]): Promise<DownloadResults> {
   const query = new URLSearchParams({ source, page: String(page) })
   for (const word of keywords ?? []) query.append('keyword', word)
   return catalogDownloadApi(id, query, { signal }, season)
@@ -119,6 +119,11 @@ export const fetchManualDownloads = (id: number, signal: AbortSignal, season?: s
   catalogDownloadApi(id, new URLSearchParams(), { signal }, season)
 export const saveManualDownloads = (id: number, data: ManualDownloads, season?: string): Promise<DownloadPanelData> =>
   catalogDownloadApi(id, new URLSearchParams(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, season)
+export async function requestEpisodeArchiveUrl(id: number, signal: AbortSignal, season?: string): Promise<{ url: string; expiresAt: number }> {
+  const requestedAt = Date.now()
+  const { url, expiresIn } = await catalogDownloadApi<{ url: string; expiresIn: number }>(id, new URLSearchParams(), { method: 'POST', signal }, season)
+  return { url, expiresAt: requestedAt + expiresIn * 1000 - 5000 }
+}
 
 async function catalogEdit(path: string, init: RequestInit): Promise<CatalogItem> {
   const res = await fetch(`/api/catalog/${path}`, init)

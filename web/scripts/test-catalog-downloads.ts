@@ -4,9 +4,10 @@ import { createRequire } from 'node:module'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
+import { unzipSync } from 'fflate'
 import type { Locator } from 'playwright'
 import { createAgentUiFixture } from './agent-ui-fixture'
-import type { DownloadLink, DownloadResults, ManualDownloads } from '../shared/catalog-downloads'
+import { completeEpisodeFiles, episodeDownloadResolver, type DownloadLink, type DownloadResults, type ManualDownloads } from '../shared/catalog-downloads'
 
 process.env.AGENT_UI_FIXTURE = '1'
 process.env.NODE_ENV = 'test'
@@ -62,11 +63,30 @@ const keywordConfirmed = row(52, `[发布组] ${customWord} - 01 [1080P]`, film.
 const keywordNext = row(53, `[另一发布组] ${customWord} [BDRip]`)
 const feedTitle = '[ANi] 銀河之旅 - 02 [1080P][CHT].mp4'
 const feed = (title: string, n: number) => `<item><title><![CDATA[${title}]]></title><link>https://resources.ani.rip/2023-10/${n}?d=mp4</link></item>`
+const mikanTitle = '[蜜柑组][银河之旅][01-03TV全集][1080P]'
+const mikanHash = 'a'.repeat(40), sequelHash = 'b'.repeat(40)
+const mikanRow = (name: string, hash: string) => `<tr class="js-search-results-row"><td><a href="/Home/Episode/${hash}">${name}</a><a class="js-magnet" data-clipboard-text="${magnet(hash)}">磁力</a><a href="/Download/20261203/${hash}.torrent">种子</a></td></tr>`
+const fileUrl = (episode: number) => `https://media.example.org/episodes/ep${String(episode).padStart(3, '0')}.mp4`
+const fileBytes = (episode: number) => Buffer.from(`catalog archive episode ${episode}`)
+let archiveFailureAt = 0, redirectArchive = false
 globalThis.fetch = async input => {
   const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
   calls.push(url)
   if (url.hostname === 'api.bgm.tv' && url.pathname === '/v0/subjects/7102') return Response.json({ id: 7102, name: 'Star Voyage', name_cn: '星际旅人', date: '2023-10-01', eps: 3 })
   if (url.hostname === 'api.ani.rip') return new Response(`<rss><channel>${feed(feedTitle, 2)}${feed('[ANi] 銀河之旅 第二季 - 02 [1080P].mp4', 9)}</channel></rss>`)
+  if (url.hostname === 'mikanani.kas.pub') {
+    if (url.pathname === `/Home/Episode/${mikanHash}`) return new Response(`<a href="https://pan.baidu.com/s/OutsideDescription">广告</a><div class="episode-desc"><p>百度网盘 https://pan.baidu.com/s/CloudFixture</p><p>提取码：d123</p><a href="https://pan.quark.cn/s/QuarkFixture">夸克网盘</a></div>`)
+    assert.equal(url.pathname, '/Home/Search')
+    const html = url.searchParams.get('searchstr') === '银河之旅' ? mikanRow(mikanTitle, mikanHash) + mikanRow('[蜜柑组][银河之旅 第二季][01-03TV全集]', sequelHash) : ''
+    return new Response(`<html><body>搜索结果<table>${html}</table></body></html>`)
+  }
+  if (url.hostname === 'media.example.org') {
+    const episode = Number(url.pathname.match(/ep(\d+)\.mp4$/)?.[1])
+    if (redirectArchive) return new Response(null, { status: 302, headers: { Location: 'https://127.0.0.1/secret.mp4' } })
+    if (episode === archiveFailureAt) return new Response('upstream busy', { status: 503 })
+    const bytes = fileBytes(episode)
+    return new Response(bytes, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(bytes.length) } })
+  }
   assert.equal(url.hostname, 'api.animes.garden')
   if (failure || (detailFailure && url.pathname.startsWith('/detail/'))) return Response.json({ code: 'SOURCE_WINDOW', message: '合成来源暂停查询' }, { status: failure || 503, headers: { 'Retry-After': '900' } })
   if (url.pathname.startsWith('/detail/')) {
@@ -150,7 +170,7 @@ if (process.argv.includes('--serve')) {
       await panel.getByText('正在查找下载资源…').waitFor({ state: 'hidden' })
       assert.equal(await panel.getByRole('button', { name: '补充链接' }).count(), Number(canEdit))
       assert.deepEqual(lookups.slice(start).map(u => [u.pathname, u.searchParams.get('source') ?? 'manual', u.searchParams.get('season')]).sort(),
-        ['ani', 'garden', 'manual'].map(source => [`/api/catalog/${id}/downloads`, source, options.seasonKey ?? null]))
+        ['ani', 'garden', 'manual', 'mikan'].map(source => [`/api/catalog/${id}/downloads`, source, options.seasonKey ?? null]))
       await page.keyboard.press('Escape')
       await panel.waitFor({ state: 'detached' })
       assert(await (options.returnTo ?? button).evaluate(el => el === document.activeElement), '关闭后焦点应回到卡片上的触发入口')
@@ -207,7 +227,21 @@ if (process.argv.includes('--serve')) {
     await dialog.getByRole('button', { name: '下载资源' }).click()
     await dialog.getByRole('heading', { name: '整季合集' }).waitFor()
     await dialog.getByText('按 Bangumi 编号 7101 搜索', { exact: true }).waitFor()
+    const cloudRow = dialog.getByRole('listitem').filter({ hasText: mikanTitle })
+    await cloudRow.getByRole('link', { name: '百度网盘', exact: true }).waitFor()
+    assert.equal(await cloudRow.getByRole('link', { name: '百度网盘', exact: true }).getAttribute('href'), 'https://pan.baidu.com/s/CloudFixture?pwd=d123')
+    assert.match(await cloudRow.innerText(), /提取码\s*d123/)
+    assert.equal(await cloudRow.getByRole('link', { name: '下载种子' }).count(), 1)
+    if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'download-shares-desktop.png') })
     assert.equal(await dialog.getByRole('button', { name: '补充链接' }).count(), 0)
+    const coverageHints = [
+      ['混合收录', '一个包里有多季，或正片附带剧场版、特典等'],
+      ['其他发布', '单独的特典、预告，或无法确认包含哪些集的资源'],
+    ] as const
+    for (const [name, description] of coverageHints) {
+      const group = dialog.locator('section').filter({ has: page.getByRole('heading', { name, exact: true }) })
+      await group.getByText(description, { exact: true }).waitFor()
+    }
     const season = dialog.locator('section').filter({ has: page.getByRole('heading', { name: '整季合集' }) })
     assert.equal(await dialog.getByText('打开下载器', { exact: true }).count(), 0)
     assert.equal(await dialog.locator('a[href^="magnet:"]').count(), 0)
@@ -355,6 +389,16 @@ if (process.argv.includes('--serve')) {
     await title.click()
     await dialog.getByRole('button', { name: '下载资源' }).click()
     await dialog.getByRole('button', { name: '补充链接' }).click()
+    const coverage = dialog.getByRole('group', { name: '收录范围' })
+    await page.setViewportSize({ width: 320, height: 740 })
+    for (const [name, description] of coverageHints) {
+      await coverage.getByText(description, { exact: true }).waitFor()
+      const choice = coverage.getByRole('button', { name, exact: true })
+      assert.equal(await choice.evaluate(el => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent), description)
+    }
+    assert(await coverage.evaluate(el => el.scrollWidth <= el.clientWidth))
+    if (process.env.DOWNLOAD_SCREENSHOT_DIR) await coverage.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'download-coverage-editor-mobile.png') })
+    await page.setViewportSize({ width: 360, height: 740 })
     await dialog.getByLabel('发布名称').fill('手工合集')
     await dialog.getByLabel('链接地址').fill('https://example.org/season.zip')
     await dialog.getByRole('button', { name: '整季合集' }).click()
@@ -374,13 +418,40 @@ if (process.argv.includes('--serve')) {
     await dialog.getByLabel('链接地址').fill(magnet('0'.repeat(40)))
     await dialog.getByRole('button', { name: '保存链接' }).click()
     await dialog.getByText('手工修订版', { exact: true }).waitFor()
-    assert.equal(await season.getByRole('listitem').count(), 1)
-    assert.match(await season.innerText(), /管理员补充 · 动漫花园 · 萌番组/)
+    const supplied = dialog.getByRole('region', { name: '管理员提供' })
+    assert.equal(await supplied.getByRole('listitem').count(), 1)
+    assert.equal(await season.getByRole('listitem').count(), 0)
+    assert.match(await supplied.innerText(), /管理员补充 · 动漫花园 · 萌番组/)
     await dialog.getByRole('button', { name: '编辑链接' }).click()
     await dialog.getByRole('button', { name: '移除此链接' }).click()
     await dialog.getByRole('button', { name: '补充链接' }).waitFor()
     assert.equal(await dialog.getByText('手工修订版', { exact: true }).count(), 0)
     assert.equal(await season.getByRole('listitem').count(), 1)
+    await dialog.getByRole('button', { name: '逐集设置下载' }).click()
+    await dialog.getByLabel('总集数').fill('250')
+    await dialog.locator('#download-episode-1').fill(fileUrl(1))
+    await dialog.locator('#download-episode-2').fill(fileUrl(2))
+    assert.equal(await dialog.locator('#download-episode-3').inputValue(), fileUrl(3))
+    await dialog.locator('#download-episode-3').clear()
+    assert.equal(await dialog.locator('#download-episode-3').inputValue(), '')
+    await dialog.getByRole('button', { name: '清除第 3 集的手填值' }).click()
+    assert.equal(await dialog.locator('#download-episode-3').inputValue(), fileUrl(3))
+    await dialog.getByLabel('跳到第几集').fill('250')
+    await dialog.getByRole('button', { name: '前往' }).click()
+    assert.equal(await dialog.locator('#download-episode-250').inputValue(), fileUrl(250))
+    if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'download-episode-editor-mobile.png') })
+    await dialog.getByLabel('总集数').fill('12')
+    await dialog.getByRole('button', { name: '保存逐集直链' }).click()
+    const zipLink = supplied.getByRole('link', { name: '下载整季 ZIP' })
+    await zipLink.waitFor()
+    assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+    const packed = page.waitForEvent('download')
+    await zipLink.click()
+    const packageDownload = await packed
+    const entries = unzipSync(await readFile((await packageDownload.path())!))
+    assert.equal(Object.keys(entries).length, 12)
+    assert.deepEqual(Buffer.from(entries['第 12 集.mp4']), fileBytes(12))
+    console.log('PASS mobile episode editor previews 250 episodes and hands 12 files to Chrome as one ZIP')
     const touch = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true })
     await touch.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort())
     const phone = await touch.newPage()
@@ -555,8 +626,68 @@ if (process.argv.includes('--serve')) {
     assert.deepEqual(await (await get(7101)).json(), { ...changed, canEdit: false })
     const removed = await put(7101, { revision: changed.revision, links: [] }, admin)
     assert.equal(removed.status, 200)
-    assert.deepEqual((await removed.json()).links, [])
+    const removedRecord = await removed.json() as ManualDownloads
+    assert.deepEqual(removedRecord.links, [])
     assert.equal((await put(7101, add, admin)).status, 409)
     console.log('PASS 503 and 429 stop upstream requests across works, preserve cached releases and keep manual links editable')
+
+    const fromMikan = await list(7101, 'mikan')
+    assert.deepEqual(fromMikan.items.map(row => row.title), [mikanTitle])
+    assert.deepEqual(fromMikan.items[0].shares, [
+      { provider: '百度网盘', url: 'https://pan.baidu.com/s/CloudFixture?pwd=d123', code: 'd123' },
+      { provider: '夸克网盘', url: 'https://pan.quark.cn/s/QuarkFixture' },
+    ])
+    assert.equal(calls.some(url => url.pathname === `/Home/Episode/${sequelHash}`), false)
+    assert.equal(calls.some(url => url.hostname === 'pan.baidu.com' || url.hostname === 'pan.quark.cn'), false)
+
+    const episodePlan = { total: 12, links: { 2: fileUrl(2), 3: fileUrl(3) }, infer: true }
+    assert.equal(episodeDownloadResolver(episodePlan)(1)?.url, fileUrl(1))
+    assert.equal(episodeDownloadResolver({ ...episodePlan, links: { 1: `${fileUrl(1)}?signature=one`, 2: `${fileUrl(2)}?signature=two` } })(3), null)
+    assert.equal(episodeDownloadResolver({ ...episodePlan, links: { ...episodePlan.links, 4: '' } })(4), null)
+    assert.equal(completeEpisodeFiles({ ...empty, episodePlan: { ...episodePlan, links: { ...episodePlan.links, 4: fileUrl(1) } } }, 3), null)
+    assert.equal((await put(7101, { ...empty, episodePlan }, member)).status, 403)
+    const planSave = await put(7101, { revision: removedRecord.revision, links: [], episodePlan }, admin)
+    assert.equal(planSave.status, 200, await planSave.clone().text())
+    const planRecord = await planSave.json() as ManualDownloads
+    assert.deepEqual(planRecord.episodePlan, episodePlan)
+
+    const startPackage = () => get(7101, '', { method: 'POST' })
+    const prepared = await startPackage()
+    assert.equal(prepared.status, 200)
+    const archive = await prepared.json() as { url: string }
+    const takeArchive = (options?: RequestInit) => fixture.originalFetch(fixture.origin + archive.url, options)
+    const upstreamBefore = calls.filter(url => url.hostname === 'media.example.org').length
+    const head = await takeArchive({ method: 'HEAD' })
+    assert.equal(head.status, 200)
+    assert.match(head.headers.get('content-disposition')!, /^attachment;/)
+    assert.equal(calls.filter(url => url.hostname === 'media.example.org').length, upstreamBefore)
+    assert.equal((await fixture.originalFetch(fixture.origin + archive.url.replace('/7101/', '/7102/'))).status, 401)
+    const zip = await takeArchive()
+    assert.equal(zip.status, 200)
+    assert.equal(zip.headers.get('x-accel-buffering'), 'no')
+    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()))
+    assert.equal(Object.keys(files).length, 12)
+    for (let episode = 1; episode <= 12; episode++) assert.deepEqual(Buffer.from(files[`第 ${String(episode).padStart(2, '0')} 集.mp4`]), fileBytes(episode))
+    assert.equal(calls.filter(url => url.hostname === 'media.example.org').length, upstreamBefore + 12)
+
+    redirectArchive = true
+    assert.equal((await takeArchive()).status, 502)
+    assert.equal(calls.some(url => url.hostname === '127.0.0.1'), false)
+    redirectArchive = false
+    archiveFailureAt = 1
+    const failedArchive = await takeArchive()
+    assert.equal(failedArchive.status, 502)
+    assert.match((await failedArchive.json() as { error: string }).error, /第 1 集.*503/)
+    archiveFailureAt = 2
+    const midstreamBefore = calls.filter(url => url.hostname === 'media.example.org').length
+    const incomplete = await takeArchive()
+    assert.equal(incomplete.status, 200)
+    await assert.rejects(incomplete.arrayBuffer())
+    assert.equal(calls.filter(url => url.hostname === 'media.example.org').length, midstreamBefore + 2)
+    archiveFailureAt = 0
+    const editedAgain = await put(7101, { revision: planRecord.revision, links: [] }, admin)
+    assert.deepEqual((await editedAgain.json() as ManualDownloads).episodePlan, episodePlan)
+    assert.equal((await takeArchive()).status, 409)
+    console.log('PASS Mikan share descriptions, plan inference and manual priority, twelve-file anonymous-ticket archive, HEAD without fetching, redirect and stale-ticket guards')
   } finally { Date.now = realNow; await fixture.close() }
 }

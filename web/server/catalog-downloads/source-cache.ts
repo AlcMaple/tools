@@ -39,11 +39,11 @@ export function sourceReason(data: unknown): string {
   return [...new Set([error.code, error.message, body.error].filter((s): s is string => typeof s === 'string' && !!s.trim()))].join(' · ').replace(/\s+/g, ' ').slice(0, 200)
 }
 
-async function readText(url: string, source: string): Promise<string> {
+async function readText(url: string, source: string, accept: string): Promise<string> {
   await proxyReady
   const response = await fetch(url, { signal: AbortSignal.timeout(7000), headers: {
     'User-Agent': 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)',
-    Accept: source === 'ANi' ? 'application/rss+xml, application/xml' : 'application/json',
+    Accept: accept,
   } })
   if (!response.ok) {
     const status = response.status
@@ -66,7 +66,7 @@ async function readText(url: string, source: string): Promise<string> {
 }
 
 // 每个源共享冷却，每个 URL 合并并发。只有用户再次查找才访问上游，失败时仍可返回上次成功的列表
-export function cachedSource<T>(source: string, parse: (text: string) => T, capacity: number) {
+export function cachedSource<T>(source: string, parse: (text: string) => T, capacity: number, accept = 'application/json') {
   const cache = new Map<string, Cached<T>>()
   const pending = new Map<string, Promise<T>>()
   const failed = new Map<string, Failure>()
@@ -81,7 +81,7 @@ export function cachedSource<T>(source: string, parse: (text: string) => T, capa
       let task = pending.get(url)
       if (!task) {
         if (pending.size >= 8) throw new SourceError(`${source} 的查询名额已满，请稍后再查`)
-        task = readText(url, source).then(parse).then(value => {
+        task = readText(url, source, accept).then(parse).then(value => {
           if (!cache.has(url) && cache.size >= capacity) cache.delete(cache.keys().next().value!)
           cache.set(url, { value, at: Date.now() })
           failed.delete(url)

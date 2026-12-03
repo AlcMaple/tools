@@ -20,7 +20,7 @@ export function externalWatchUrl(value: string): string {
   }
 }
 
-export function externalWatchResolver(links: Record<string, string>): (episode: number) => ExternalWatchLink | null {
+export function externalWatchResolver(links: Record<string, string>, inferEarlier = false): (episode: number) => ExternalWatchLink | null {
   const entries = Object.entries(links)
     .filter(([, value]) => value.trim())
     .map(([key, value]) => ({ episode: Number(key), url: externalWatchUrl(value) }))
@@ -67,7 +67,7 @@ export function externalWatchResolver(links: Record<string, string>): (episode: 
       const url = externalWatchUrl(manual)
       return url ? { url, kind: 'manual' } : null
     }
-    if (!patternValid || episode < entries[0].episode) return null
+    if (!patternValid || (!inferEarlier && episode < entries[0].episode)) return null
     const result = [...first]
     for (const change of changes) {
       const value = change.start + (episode - entries[0].episode) * change.step

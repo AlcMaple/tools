@@ -23,6 +23,7 @@ import auth, { clientIp, getSession, rateLimited } from './auth'
 import { findDownloads } from './catalog-downloads/sources'
 import { downloadSubject } from './catalog-downloads/subject'
 import { DownloadEditError, readManual, saveManual } from './catalog-downloads/links'
+import { issueArchiveTicket, serveEpisodeArchive } from './catalog-downloads/archive'
 import announcements from './announcement'
 import feedback from './feedback'
 import oauth from './oauth'
@@ -284,25 +285,32 @@ async function catalogSubjectTarget(c: Context, edit = false) {
   const { ready, subject } = downloadSubject(id, session?.uid, season)
   if (!ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!subject) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
-  return { id, subject, signedIn: !!session, panel: { canEdit, episodes: subject.item.eps } }
+  return { id, subject, session, season, panel: { canEdit, episodes: subject.item.eps } }
 }
 
 app.get('/api/catalog/:id/downloads', async (c) => {
+  const source = c.req.query('source') ?? 'manual'
+  if (source === 'archive') return serveEpisodeArchive(c)
   const target = await catalogSubjectTarget(c)
   if (target instanceof Response) return target
-  const source = c.req.query('source') ?? 'manual'
   const rawKeywords = c.req.queries('keyword')
   if (rawKeywords && source !== 'garden') return c.json({ error: '关键词搜索仅适用于 AnimeGarden' }, 400)
   if (source === 'manual') return c.json({ ...readManual(target.id), ...target.panel })
   const page = Number(c.req.query('page') ?? 1)
-  if ((source !== 'garden' && source !== 'ani') || !Number.isSafeInteger(page) || page < 1 || page > 1000 || (source === 'ani' && page !== 1)) return c.json({ error: '下载来源或页码不正确' }, 400)
+  if ((source !== 'garden' && source !== 'ani' && source !== 'mikan') || !Number.isSafeInteger(page) || page < 1 || page > 1000 || (source === 'ani' && page !== 1)) return c.json({ error: '下载来源或页码不正确' }, 400)
   const keywords = rawKeywords && downloadKeywords(rawKeywords)
   if (typeof keywords === 'string') return c.json({ error: keywords }, 400)
   if (rateLimited(`catalog-downloads:${clientIp(c)}`, 60, 60_000)) {
     c.header('Retry-After', '60')
     return c.json({ error: '这一分钟查询下载资源的次数已用完' }, 429)
   }
-  return c.json(await findDownloads(target.subject, source, page, keywords && { keywords, allowCandidates: target.signedIn }))
+  return c.json(await findDownloads(target.subject, source, page, keywords && { keywords, allowCandidates: !!target.session }))
+})
+
+app.post('/api/catalog/:id/downloads', async (c) => {
+  const target = await catalogSubjectTarget(c)
+  if (target instanceof Response) return target
+  return issueArchiveTicket(c, target.id, target.panel.episodes, target.season, target.session)
 })
 
 // 管理员手改卡片：中文名、标签、封面。改的是全站共用的目录，不是某个用户自己的追番
@@ -335,7 +343,7 @@ app.put('/api/catalog/:id/external-watch', bodyLimit({ maxSize: 1024 * 1024, onE
   }
 })
 
-app.put('/api/catalog/:id/downloads', async (c) => {
+app.put('/api/catalog/:id/downloads', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ error: '链接内容太多' }, 413) }), async (c) => {
   const target = await catalogSubjectTarget(c, true)
   if (target instanceof Response) return target
   const body: unknown = await c.req.json().catch(() => null)

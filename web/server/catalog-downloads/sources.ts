@@ -1,7 +1,8 @@
 import { load } from 'cheerio'
-import { infoHash, type DownloadResults, type DownloadSearch, type Release } from '../../shared/catalog-downloads'
+import { infoHash, type DownloadResults, type DownloadSearch, type DownloadSource, type Release } from '../../shared/catalog-downloads'
 import { isSharedAnimeId } from '../../shared/shared-anime'
 import { httpsLink } from './links'
+import { findMikan } from './mikan'
 import { aniSeasonFits, gardenSearchNames, matchesRelease, releaseCoverage, seasonFits, subjectNames, unknownCoverage, verifiedCoverage, videoExtension, type DownloadSubject } from './match'
 import { cachedSource, SourceError, sourceReason } from './source-cache'
 
@@ -144,13 +145,14 @@ const aniFeed = cachedSource('ANi', (xml): { title: string; url: string }[] => {
     if (!url || !title || !/\.(mp4|mkv|zip)$/i.test(title) || new URL(url).hostname !== 'resources.ani.rip') return []
     return [{ title, url }]
   })
-}, 1)
+}, 1, 'application/rss+xml, application/xml')
 
-export async function findDownloads(subject: DownloadSubject, source: 'garden' | 'ani', page: number, custom?: GardenKeywords): Promise<DownloadResults> {
+export async function findDownloads(subject: DownloadSubject, source: DownloadSource, page: number, custom?: GardenKeywords): Promise<DownloadResults> {
   const notices = new Set<string>()
   let results: DownloadResults = { items: [] }
   try {
     if (source === 'garden') results = await findGarden(subject, page, notices, custom)
+    else if (source === 'mikan') results = await findMikan(subject, page, notices)
     else if (subjectNames(subject).length) {
       const entries = await aniFeed(FEED, notices)
       results.items = entries.filter(entry => aniSeasonFits(subject, entry.url) && matchesRelease(subject, entry.title, [], false)).map(({ title, url }) => ({

@@ -79,15 +79,19 @@ export function matchesRelease(subject: DownloadSubject, title: string, parsedNa
   if (year && subject.item.date && year !== subject.item.date.slice(0, 4)) return false
   const stripped = raw.replace(/[\[【][^\]】]*[\]】]/g, ' ').replace(/\.(mp4|mkv|torrent)$/i, '')
     .replace(/(?:\s+-\s*|第\s*)\d{1,4}(?=\s*(?:[集话]|\b)).*$/i, '').trim()
-  const parts = [...parsedNames, ...stripped.split(/\s+[-|]\s+|[/／]/)]
-  if (parts.some(part => titles.includes(key(part.trim())))) return true
+  const brackets = Array.from(raw.matchAll(/[\[【]([^\]】]+)[\]】]/g), match => match[1])
+  const parts = [...parsedNames, ...stripped.split(/\s+[-|]\s+|[/／]/), ...brackets.flatMap(label => label.split(/[/／]/))]
+  if (parts.some(part => {
+    const candidate = key(part.trim())
+    return titles.includes(candidate) || candidate.endsWith('season1') && titles.includes(candidate.slice(0, -7))
+  })) return true
   if (!isMovie || movieExtras.test(raw)) return false
 
   // 发布常把系列名和电影副标题拆在不同方括号里，副标题单独命中不足以确认作品。
   const matchingSeries = movieTitleParts(names).filter(name => canonical.includes(name.series))
   if (!matchingSeries.length) return false
   const subtitles = new Set(matchingSeries.map(name => key(name.subtitle)))
-  const labels = [...parts, ...Array.from(raw.matchAll(/[\[【]([^\]】]+)[\]】]/g), match => match[1])]
+  const labels = [...parts, ...brackets]
   return labels.some(label => clean(label).split('/').some(part => subtitles.has(key(part.trim().replace(movieQualifier, '')))))
 }
 
@@ -102,7 +106,7 @@ export function episodeNumber(value: string): number | null {
 
 export function releaseCoverage(title: string, eps: number, range?: { from?: number; to?: number }, parsedEpisode?: number): Coverage {
   if (isMixed(title)) return { ...unknownCoverage, group: 'mixed' }
-  const match = clean(title).match(/(?:\[|第|\s)(\d{1,3})\s*[-~～–]\s*(\d{1,3})(?=[\s\]集话]|$)/)
+  const match = clean(title).match(/(?:\[|第|\s)(\d{1,3})\s*[-~～–]\s*(\d{1,3})(?=[\s\]集话]|(?:tv)?全集|$)/)
   const first = range?.from ?? Number(match?.[1])
   const last = range?.to ?? Number(match?.[2])
   if (Number.isSafeInteger(first) && first > 0 && Number.isSafeInteger(last) && last > first) return eps && last > eps ? unknownCoverage : { group: 'range', first, last }

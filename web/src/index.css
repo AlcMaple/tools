@@ -632,6 +632,10 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 .download-filter > input { width: 76px; min-height: 36px; padding: 5px 9px; }
 .download-more { margin-top: 16px; }
 .download-copy { min-width: 7em; }
+.download-share { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.download-share code { color: var(--ink); }
+.download-archive { position: relative; margin: 10px 0; }
+.download-editor input[data-inferred=true] { color: var(--teal); }
 .download-help { margin-top: 14px; color: var(--ink-sub); font-size: 13px; }
 .download-help summary { cursor: pointer; width: fit-content; }
 .download-help p { margin-top: 6px; }
@@ -643,6 +647,10 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 .download-editor legend { margin-bottom: 6px; }
 .download-choices button { padding: 6px 12px; color: var(--ink-sub); border: 1px solid var(--line); border-radius: 16px; font-size: 13px; }
 .download-choices button[aria-pressed=true] { color: var(--teal); border-color: var(--teal-line); background: var(--teal-wash); }
+.download-coverage-hints { display: grid; gap: 4px; margin: 8px 0 0; }
+.download-coverage-hints > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
+.download-coverage-hints dt { color: var(--ink); font-weight: 600; }
+.download-coverage-hints dd { margin: 0; }
 .download-episodes > label { width: 100px; }
 .download-save { position: relative; margin-top: 14px; }
 .download-notice { position: absolute; bottom: calc(100% + 3px); left: 0; width: max-content; max-width: 100%; background: var(--card); color: var(--sakura); font-size: 13px; }

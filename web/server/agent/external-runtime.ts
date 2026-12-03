@@ -6,6 +6,7 @@ import { lookup } from 'node:dns/promises'
 import { lookup as lookupAddress } from 'node:dns'
 import { createHmac } from 'node:crypto'
 import { Agent, fetch as apiFetch } from 'undici'
+import { publicAddress } from '../public-address'
 import { db } from '../db'
 import { normalizeAiConfig } from '../auth'
 import { AI_API_KEY,AI_BASE_URL,AI_MODEL,AUTH_SECRET } from '../secrets'
@@ -35,11 +36,7 @@ export function endpointUrl(input:string){
   if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.port&&url.port!=='443'||isIP(url.hostname)||url.hostname.includes(':')||url.hostname.endsWith('.')||!url.hostname.includes('.')||/\.(local|localhost|internal|test|invalid)$/i.test(url.hostname))throw new AgentRunError('ENDPOINT_NOT_ALLOWED',400)
   return url.toString().replace(/\/+$/,'')
 }
-export function publicAddress(address:string):boolean{
-  if(isIP(address)===4){const [a,b]=address.split('.').map(Number);return !(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&(b===168||b===0||b===2)||a===100&&b>=64&&b<=127||a===198&&(b===18||b===19||b===51)||a===203&&b===0)}
-  // 保守只接受全球单播 IPv6；映射 IPv4、ULA、link-local、组播均不在其中。
-  return isIP(address)===6&&/^[23][0-9a-f]{3}:/i.test(address)&&!/^(?:2001:(?:db8|0{0,4}|10|20|2):|2002:)/i.test(address)
-}
+export { publicAddress }
 export function approvedProfiles():EndpointProfile[]{
   const profiles=[baseline,...parseConfig<EndpointProfile[]>('AGENT_BYOK_PROFILES',[])]
   for(const p of profiles){endpointUrl(p.endpoint);if(!p.model||p.model.length>100||!Number.isSafeInteger(p.contextTokens)||p.contextTokens<4096||p.contextTokens>1_000_000||!Number.isSafeInteger(p.maxOutputTokens)||p.maxOutputTokens<256||p.maxOutputTokens>8192||p.price?.currency!=='USD'||!p.price.version||[p.price.inputPerMillion,p.price.outputPerMillion,p.price.cachedInputPerMillion].some(n=>!Number.isFinite(n)||n<0))throw new AgentRunError('PROVIDER_CONFIGURATION',503)}
