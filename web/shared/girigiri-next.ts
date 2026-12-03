@@ -16,6 +16,25 @@ export function isGirigiriId(value: string): boolean {
   return /^GV[1-9]\d*$/i.test(value) && Number.isSafeInteger(Number(value.slice(2)))
 }
 
+const PAGE_HOSTS = new Set(['ani.girigirilove.com', 'bg.girigirilove.com', 'girigirilove.com', 'www.girigirilove.com'])
+
+export function girigiriPageUrl(value: string): URL {
+  try {
+    const url = new URL(value, BASE_URL)
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && PAGE_HOSTS.has(url.hostname)
+      && !url.port && !url.username && !url.password) return url
+  } catch { /* 解析失败统一指向重新选择片源 */ }
+  throw new GirigiriError('Girigiri 地址无效，请重新选择片源', 'GIRIGIRI_ID_INVALID')
+}
+
+export function girigiriPageId(path: string): string {
+  const next = path.match(/^\/(?:detail|play)\/([1-9]\d*)\/?$/i)
+  const legacy = path.match(/^\/(?:watch\/|play)?(GV[1-9]\d*)(?:-\d+-\d+)?(?:\/|\.html)?$/i)
+  const id = next ? `GV${next[1]}` : legacy?.[1].toUpperCase()
+  if (id && isGirigiriId(id)) return id
+  throw new GirigiriError('Girigiri 地址无效，请重新选择片源', 'GIRIGIRI_ID_INVALID')
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 }

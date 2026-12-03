@@ -68,7 +68,7 @@ export function createAgentRunApi(service:AgentRunService,knowledge:(uid:number)
     const id=actionId(c)
     if(!isPlayback(id))throw new AgentRunError('NOT_FOUND',404)
     if(c.req.header('sec-fetch-site')==='cross-site')throw new AgentRunError('AUTH_REQUIRED',401)
-    // 组合动作要写追番或写全局片源绑定。同源守卫只覆盖 POST/PUT/PATCH/DELETE，写入不能挂在 GET 上——
+    // 组合动作会写当前账号的追番或片源。同源守卫只覆盖 POST/PUT/PATCH/DELETE，写入不能挂在 GET 上——
     // 这类预览由客户端先开空白标签再走 POST（见 controller.openPlayback）。
     const pv=playback.detail(c.get('runUid'),id).preview
     if(pv.addsToTracks||pv.bindsSource)throw new AgentRunError('INVALID_ARGUMENT',400)

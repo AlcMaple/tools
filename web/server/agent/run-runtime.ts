@@ -2,7 +2,7 @@ import { createAgentDataTools,READ_DATA_TOOLS,GUEST_DATA_TOOLS,PROPOSAL_DATA_TOO
 import { AgentActionStore,initializeAgentActionSchema,proposeTrackChangeTool } from './actions-store'
 import { AgentPlaybackStore,initializeAgentPlaybackSchema,proposePlaybackOpenTool } from './playback-store'
 import { locate as locateXifan } from '../xifan/locate'
-import { putBinding as bindXifan } from '../xifan/bindings'
+import { playbackBindingFor, writePlaybackBindings } from '../playback-bindings'
 import { searchXifan,getXifanCaptcha,verifyXifanCaptcha } from '../xifan/search'
 import { enabledSiteFeatures } from './site-features'
 import { openOfflineIndex } from '../bgm/anime-index'
@@ -36,10 +36,11 @@ initializeAgentActionSchema(db)
 export const agentActionStore=new AgentActionStore(db,Date.now,uid=>currentAgentKnowledge(uid).version)
 initializeAgentPlaybackSchema(db)
 // 认源能力在组装根注入：playback-store 自己不 import 稀饭，「Agent 会打哪些外站请求」这一问
-// 只需要看这一处。locate 只读周表（免验证码、不落库），bind 写全局绑定表、只在用户确认那一下调用。
+// 只需要看这一处。认源只在用户确认时写入当前账号。
 export const agentPlaybackStore=new AgentPlaybackStore(db,Date.now,uid=>currentAgentKnowledge(uid).version,agentActionStore,{
-  locate:(bgmId,titles)=>locateXifan(bgmId,titles),
-  bind:(bgmId,id,name)=>{bindXifan(bgmId,Number(id),name)},
+  binding:playbackBindingFor,
+  locate:(uid,bgmId,titles)=>locateXifan(bgmId,titles,{uid}),
+  bind:(uid,bgmId,id,name)=>{writePlaybackBindings.immediate(uid,[{bgmId,source:'xifan',binding:{id,name,epOffset:0}}])},
   // 站内搜索与验证码走的是用户自己的源站会话（xifanSessionFor(uid)），和页面上手点时同一条；
   // 这里只透传，验证码图片和用户输入的数字都不经过模型。
   search:async(uid,keyword)=>{

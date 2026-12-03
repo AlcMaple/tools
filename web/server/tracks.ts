@@ -33,6 +33,8 @@ import { db } from './db'
 import { coversDir } from './data-dir'
 import { getSession } from './auth'
 import { publicAnimeForAction } from './community'
+import { parsePlaybackBindings } from '../shared/playback-binding'
+import { playbackBindingsForUser, playbackSyncRevision, writePlaybackBindings } from './playback-bindings'
 import { findSharedAnime, publishSharedAnime, readSharedAnimeSubmission, sharedAnimeBodyLimit, sharedAnimeCoverUrl, sharedAnimeData, sharedAnimeForTrack, SharedAnimeError } from './shared-anime'
 
 const tracks = new Hono()
@@ -376,7 +378,11 @@ const readTracksSnapshot = db.transaction((uid: number) => {
 const readSyncSnapshot = db.transaction((uid: number) => {
   const chapters = chapterIndex()
   const rows = alignTrackRows(uid, listByInsertStmt.all(uid) as TrackRow[], chapters)
-  return { rev: currentRev(uid), data: rows.map(row => toSyncJson(row, chapters)) }
+  return {
+    rev: playbackSyncRevision(uid),
+    data: rows.map(row => toSyncJson(row, chapters)),
+    playbackBindings: playbackBindingsForUser(uid, rows),
+  }
 })
 
 function weekdayFromDate(date: unknown): number {
@@ -1566,6 +1572,7 @@ function statusCounts(uid: number): Record<Status, number> {
 tracks.get('/sync', async (c) => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
+  c.header('Cache-Control', 'no-store')
   const snapshot = readSyncSnapshot.immediate(session.uid)
   fillCalendarMetadataLater(session.uid)
   return c.json({
@@ -1593,6 +1600,10 @@ async function syncTracks(c: Context): Promise<Response> {
     return c.json({ error: '追番同步版本不正确' }, 400)
   }
   const deletes = new Set<number>()
+  const playbackChanges = patch && body.playbackChanges !== undefined
+    ? parsePlaybackBindings(body.playbackChanges, MAX_TRACKS * 2)
+    : []
+  if (!playbackChanges) return c.json({ error: '播放片源同步格式不正确' }, 400)
   if (patch) {
     if (!Array.isArray(body.deletedIds) || body.deletedIds.length > MAX_TRACKS) return c.json({ error: '同步删除列表不正确' }, 400)
     for (const id of body.deletedIds) {
@@ -1627,7 +1638,7 @@ async function syncTracks(c: Context): Promise<Response> {
     orphaned.length = 0 // 事务体可能被重入，别把上一趟的账带进来
     // baseRev 比对必须在拿到写锁后发生。否则比对与真正覆盖之间穿插一个网页 PUT，
     // 旧整包仍会通过检查并静默抹掉刚写入的数据。
-    const rev = currentRev(uid)
+    const rev = playbackSyncRevision(uid)
     const existing = new Map((listByInsertStmt.all(uid) as TrackRow[]).map((r) => [r.bgm_id, r]))
     if ((patch || body.force !== true) && Number(body.baseRev) !== rev) {
       return { conflict: true as const, rev, serverCount: existing.size, error: '服务器上有你还没拉取过的改动' }
@@ -1732,7 +1743,8 @@ async function syncTracks(c: Context): Promise<Response> {
     }
 
     if (incoming.size || count !== existing.size) bumpRev(uid)
-    return { conflict: false as const, rev: currentRev(uid), count }
+    if (playbackChanges.length) writePlaybackBindings(uid, playbackChanges)
+    return { conflict: false as const, rev: playbackSyncRevision(uid), count }
   })
   const result = apply.immediate()
 

@@ -1,12 +1,10 @@
 // 网页播放器的跨站源切换上下文。
 //
-// 稀饭 animeId 与 Girigiri GV id 不能互相推断；播放页只携带稳定的 bgmId，
-// 这里分别查两张绑定表，再生成保持同一集数的站内播放页地址（合集条目按各自偏移换算）。视频与线路解析仍由
-// 各自原有播放器负责，本模块不接触媒体字节。
-import { getBinding as getGirigiriBinding } from './girigiri/bindings'
-import { getBinding as getXifanBinding } from './xifan/bindings'
+// 两站的条目编号互不相关，跨源换线时用当前账号的绑定和各自的合集偏移换算集数。
+import { playbackBindingFor } from './playback-bindings'
+import type { PlaybackBinding, PlaybackSource } from '../shared/playback-binding'
 
-export type WebPlayerSource = 'xifan' | 'girigiri'
+export type WebPlayerSource = PlaybackSource
 
 export interface WebPlayerSourceOption {
   key: WebPlayerSource
@@ -29,14 +27,13 @@ function playPageHref(source: WebPlayerSource, sourceId: number | string, ep: nu
 }
 
 // 当前源条目若是合集，追番集数 = 源站集数 - 偏移；只认 URL 里正在播的那个条目，绑定换了就不套旧偏移
-export function playerEpOffset(active: WebPlayerSource, activeSourceId: number | string, bgmId: number | null): number {
+function offsetFor(binding: PlaybackBinding | null, activeSourceId: number | string): number {
+  return binding?.id === String(activeSourceId).toUpperCase() ? binding.epOffset : 0
+}
+
+export function playerEpOffset(active: WebPlayerSource, activeSourceId: number | string, bgmId: number | null, uid?: number): number {
   if (bgmId == null) return 0
-  if (active === 'xifan') {
-    const b = getXifanBinding(bgmId)
-    return b && b.xifanId === Number(activeSourceId) ? b.epOffset : 0
-  }
-  const b = getGirigiriBinding(bgmId)
-  return b && b.girigiriId === String(activeSourceId).toUpperCase() ? b.epOffset : 0
+  return offsetFor(playbackBindingFor(uid, bgmId, active), activeSourceId)
 }
 
 export function playerSourceOptions(
@@ -44,15 +41,16 @@ export function playerSourceOptions(
   activeSourceId: number | string,
   ep: number,
   bgmId: number | null,
+  uid?: number,
 ): WebPlayerSourceOption[] {
-  const xifanBinding = bgmId == null ? null : getXifanBinding(bgmId)
-  const girigiriBinding = bgmId == null ? null : getGirigiriBinding(bgmId)
+  const xifanBinding = bgmId == null ? null : playbackBindingFor(uid, bgmId, 'xifan')
+  const girigiriBinding = bgmId == null ? null : playbackBindingFor(uid, bgmId, 'girigiri')
   // 新绑定的候选行会在原生链接打开新标签的同时异步落库。当前源因此以 URL 里的
   // 已校验 id 为准，避免新标签抢先读取绑定表时把正在播放的源误标成“未关联”。
-  const xifanId = active === 'xifan' ? Number(activeSourceId) : xifanBinding?.xifanId
-  const girigiriId = active === 'girigiri' ? String(activeSourceId).toUpperCase() : girigiriBinding?.girigiriId
+  const xifanId = active === 'xifan' ? Number(activeSourceId) : Number(xifanBinding?.id)
+  const girigiriId = active === 'girigiri' ? String(activeSourceId).toUpperCase() : girigiriBinding?.id
   // 两站可能一边是单部、一边是合集，换源时先还原成这部番自己的集数再套对方的偏移
-  const ownEp = ep - playerEpOffset(active, activeSourceId, bgmId)
+  const ownEp = ep - offsetFor(active === 'xifan' ? xifanBinding : girigiriBinding, activeSourceId)
   const epFor = (source: WebPlayerSource, offset: number | undefined): number =>
     source === active ? ep : Math.max(1, ownEp + (offset ?? 0))
 

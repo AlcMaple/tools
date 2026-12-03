@@ -23,8 +23,7 @@ import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } fro
 
 const tracksKey = (username: string): string => `tracks:${username}`
 const tracksServerKey = (username: string): string => `tracksServer:${username}`
-// 缓存 key 保持不变：`xifanBindings:` / `girigiriBindings:`
-const bindingsKey = (source: SourceId, username: string): string => `${source}Bindings:${username}`
+const bindingsKey = (source: SourceId, accountId: number): string => `accountBindings:${accountId}:${source}`
 const TRACKS_STORAGE_PREFIX = 'mt_cache:'
 const REVISION_INTERVAL_MS = 3_000
 const LIFECYCLE_COALESCE_MS = 500
@@ -648,30 +647,27 @@ export function reloadTracks(username: string): void {
   invalidateAndRequestFull(state)
 }
 
-/**
- * 某个在线源的绑定：秒开缓存 + 后台整份覆盖。绑定是一次性动作、没有跨端冲突，
- * 直接覆盖即可。缓存 key 按源分开（`xifanBindings:` / `girigiriBindings:`）。
- */
 export function loadBindings(
   source: SourceId,
-  username: string,
+  accountId: number,
   onData: (b: Record<number, SourceBinding>) => void,
+  onError: (message: string) => void,
 ): () => void {
-  const key = bindingsKey(source, username)
+  const key = bindingsKey(source, accountId)
   const cached = cachePeek<Record<number, SourceBinding>>(key)
   if (cached) onData(cached)
 
-  let cancelled = false
-  sourceById(source).fetchBindings()
+  const controller = new AbortController()
+  sourceById(source).fetchBindings(controller.signal)
     .then((b) => {
-      if (cancelled) return
+      if (controller.signal.aborted) return
       cacheSet(key, b)
       onData(b)
     })
-    .catch(() => undefined)
-  return () => {
-    cancelled = true
-  }
+    .catch((error: unknown) => {
+      if (!controller.signal.aborted) onError(error instanceof Error ? error.message : '读取播放片源失败')
+    })
+  return () => controller.abort()
 }
 
 /** 乐观更新落地后，把最新状态直接写回缓存——不用等下次后台校验才追上。 */
@@ -690,6 +686,6 @@ export function saveTracksCache(username: string, ts: Track[]): void {
   if (cached && tracksSignature(cached) === signature) return
   cacheSet(tracksKey(username), ts)
 }
-export function saveBindingsCache(source: SourceId, username: string, b: Record<number, SourceBinding>): void {
-  cacheSet(bindingsKey(source, username), b)
+export function saveBindingsCache(source: SourceId, accountId: number, b: Record<number, SourceBinding>): void {
+  cacheSet(bindingsKey(source, accountId), b)
 }

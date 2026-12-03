@@ -26,7 +26,8 @@ const titlesOf = (t: Track): string[] => [t.titleCn, ...t.aliases, t.title].filt
 // 跟服务端「要不要自动填总集数」用的是同一把尺,不要在这儿另立一套。
 const isRecentAnime = (t: Track): boolean => isRecentAir(t.airDate)
 
-const emptyBindings = (): Record<SourceId, Record<number, SourceBinding>> => ({ xifan: {}, girigiri: {} })
+type Bindings = Record<SourceId, Record<number, SourceBinding>>
+const EMPTY_BINDINGS: Bindings = { xifan: {}, girigiri: {} }
 
 export function useSourceWatch(onError: (message: string) => void): {
   bindings: Record<SourceId, Record<number, SourceBinding>>
@@ -36,28 +37,60 @@ export function useSourceWatch(onError: (message: string) => void): {
   modals: JSX.Element
 } {
   const { user } = useAuth()
-  const setError = onError
-  const [bindings, setBindings] = useState<Record<SourceId, Record<number, SourceBinding>>>(emptyBindings)
+  const owner = user?.id
+  const ownerRef = useRef(owner)
+  ownerRef.current = owner
+  const reportError = useRef(onError)
+  reportError.current = onError
+  const [snapshot, setSnapshot] = useState<{ owner: number; bindings: Bindings }>()
+  const bindings = snapshot?.owner === owner ? snapshot?.bindings ?? EMPTY_BINDINGS : EMPTY_BINDINGS
+  const loads = useRef<Partial<Record<SourceId, () => void>>>({})
+  const writes = useRef(new Map<SourceId, symbol>())
   const [locating, setLocating] = useState<{ source: SourceId; bgmId: number } | null>(null)
   const locateRequest = useRef<AbortController | null>(null)
   useEffect(() => () => locateRequest.current?.abort(), [user?.id])
   const [pickerFlow, setPickerFlow] = useState<PickerFlow | null>(null)
   const [searchFlow, setSearchFlow] = useState<SearchFlow | null>(null)
 
-  useEffect(() => {
-    if (!user) {
-      setBindings(emptyBindings())
-      return
-    }
-    const stops = SOURCES.map((s) =>
-      loadBindings(s.id, user.username, (b) => setBindings((prev) => ({ ...prev, [s.id]: b }))),
-    )
-    return () => stops.forEach((fn) => fn())
-  }, [user])
+  const setBindings = (edit: (prev: Bindings) => Bindings): void => {
+    if (owner === undefined) return
+    setSnapshot(prev => ownerRef.current !== owner ? prev : {
+      owner, bindings: edit(prev?.owner === owner ? prev.bindings : EMPTY_BINDINGS),
+    })
+  }
 
   useEffect(() => {
-    if (user) for (const s of SOURCES) saveBindingsCache(s.id, user.username, bindings[s.id])
-  }, [user, bindings])
+    setPickerFlow(null)
+    setSearchFlow(null)
+    setLocating(null)
+    if (owner === undefined) return
+    let lastRefresh = 0
+    const refresh = (): void => {
+      if (document.hidden || Date.now() - lastRefresh < 1000) return
+      lastRefresh = Date.now()
+      for (const source of SOURCES) {
+        if (writes.current.has(source.id)) continue
+        loads.current[source.id]?.()
+        loads.current[source.id] = loadBindings(source.id, owner, data => {
+          setSnapshot(prev => ownerRef.current !== owner ? prev : {
+            owner, bindings: { ...(prev?.owner === owner ? prev.bindings : EMPTY_BINDINGS), [source.id]: data },
+          })
+        }, message => {
+          if (ownerRef.current === owner) reportError.current(message)
+        })
+      }
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      for (const stop of Object.values(loads.current)) stop?.()
+      loads.current = {}
+      writes.current.clear()
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [owner])
 
   // 稀饭新版搜索不再需要验证码，未绑定或重新绑定都直接搜，不再额外等待周表。
   // Girigiri 仍保留新番周表候选；候选由用户确认，不自动绑定。
@@ -84,15 +117,14 @@ export function useSourceWatch(onError: (message: string) => void): {
     setLocating({ source: source.id, bgmId: t.bgmId })
     source.locate(t.bgmId, titlesOf(t), rebind, controller.signal)
       .then((r) => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || ownerRef.current !== owner) return
         if (r.bound && !rebind) {
-          // 极少见：加载后别的用户刚绑上 → 记下来（卡片下次即变链接），并尽力开一下
-          const b = r.bound
-          // locate 不带偏移和集数；拿到的是别人刚建的绑定，下次整份刷新时再补齐
-          setBindings((prev) => ({ ...prev, [source.id]: { ...prev[source.id], [t.bgmId]: { id: b.id, name: b.name, epOffset: 0, episodes: t.totalEpisodes } } }))
+          const b = { id: r.bound.id, name: r.bound.name, epOffset: r.bound.epOffset ?? 0, episodes: t.totalEpisodes }
+          setBindings((prev) => ({ ...prev, [source.id]: { ...prev[source.id], [t.bgmId]: b } }))
+          const ep = sourceEp(watchEp(t), b)
           const url = mode === 'source'
-            ? source.sourcePageUrl(b.id, watchEp(t))
-            : source.playPageUrl(b.id, watchEp(t), t.bgmId)
+            ? source.sourcePageUrl(b.id, ep)
+            : source.playPageUrl(b.id, ep, t.bgmId)
           window.open(url, '_blank', 'noopener')
         } else if (r.candidates.length) {
           setPickerFlow({ source: source.id, track: t, candidates: r.candidates, mode })
@@ -100,7 +132,7 @@ export function useSourceWatch(onError: (message: string) => void): {
           setSearchFlow({ source: source.id, track: t, mode })
         }
       })
-      .catch((e: Error) => { if (!controller.signal.aborted) setError(e.message) })
+      .catch((e: Error) => { if (!controller.signal.aborted && ownerRef.current === owner) onError(e.message) })
       .finally(() => { if (locateRequest.current === controller) setLocating(null) })
   }
 
@@ -108,19 +140,30 @@ export function useSourceWatch(onError: (message: string) => void): {
 
   // 用户在选择框点了某个候选 = 确认绑定：落库 + 本地记下（卡片即变链接）。开播由候选行自身的链接完成。
   const confirmBind = (source: OnlineSource, t: Track, cand: SourceCandidate): void => {
+    if (owner === undefined || ownerRef.current !== owner || writes.current.has(source.id)) return
+    const write = Symbol()
+    writes.current.set(source.id, write)
+    loads.current[source.id]?.()
     const bgmId = t.bgmId
     const previous = bindings[source.id][bgmId]
     const epOffset = offsetFor(source.id, bgmId)(cand.id)
-    setBindings((prev) => ({ ...prev, [source.id]: { ...prev[source.id], [bgmId]: { id: cand.id, name: cand.name, epOffset, episodes: t.totalEpisodes } } }))
+    const binding = { id: cand.id, name: cand.name, epOffset, episodes: t.totalEpisodes }
+    const next = { ...bindings[source.id], [bgmId]: binding }
+    setBindings((prev) => ({ ...prev, [source.id]: next }))
     setPickerFlow(null)
-    void source.bind(bgmId, cand.id, cand.name, epOffset).catch((e: Error) => {
-      setError(e.message)
+    void source.bind(bgmId, cand.id, cand.name, epOffset).then(() => {
+      if (ownerRef.current === owner) saveBindingsCache(source.id, owner, next)
+    }).catch((e: Error) => {
+      if (ownerRef.current !== owner) return
+      onError(e.message)
       setBindings((prev) => {
         const nextSrc = { ...prev[source.id] }
         if (previous) nextSrc[bgmId] = previous
         else delete nextSrc[bgmId]
         return { ...prev, [source.id]: nextSrc }
       })
+    }).finally(() => {
+      if (writes.current.get(source.id) === write) writes.current.delete(source.id)
     })
   }
 

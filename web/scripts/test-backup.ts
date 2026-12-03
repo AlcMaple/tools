@@ -23,8 +23,8 @@ const check = async (name: string, fn: () => unknown) => { await fn(); console.l
 // 1x1 PNG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 
+const { db } = await import('../server/db')
 try {
-  const { db } = await import('../server/db')
   const { Hono } = await import('hono')
   const { issueSession } = await import('../server/auth')
   const { sameOriginGuard, securityHeaders } = await import('../server/security')
@@ -225,6 +225,7 @@ try {
 
   console.log(`ALL ${checks} PASS`)
 } finally {
+  db.close()
   process.chdir(cwd)
   rmSync(dir, { recursive: true, force: true })
 }

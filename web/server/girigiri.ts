@@ -4,7 +4,8 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { getSession } from './auth'
 import { db } from './db'
-import { bindingsFor, getBinding, putBinding } from './girigiri/bindings'
+import type { GirigiriBinding } from './girigiri/bindings'
+import { playbackBindingsForUser, writePlaybackBindings } from './playback-bindings'
 import { locate } from './girigiri/locate'
 import {
   getGirigiriCaptcha,
@@ -97,7 +98,8 @@ girigiri.post('/locate', async (c) => {
   const titles = Array.isArray(body.titles) ? body.titles.filter((title): title is string => typeof title === 'string') : []
   try {
     c.header('Cache-Control', 'no-store')
-    return c.json(await locate(bgmId, titles, { rebind: body.rebind === true }))
+    const session = await getSession(c)
+    return c.json(await locate(bgmId, titles, { rebind: body.rebind === true, uid: session?.uid }))
   } catch (error) {
     return failure(c, error)
   }
@@ -109,20 +111,25 @@ girigiri.post('/bind', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { bgmId?: number; girigiriId?: unknown; girigiriName?: unknown; epOffset?: unknown }
   const bgmId = Number(body.bgmId)
   const id = typeof body.girigiriId === 'string' ? body.girigiriId.trim().toUpperCase() : ''
-  if (!Number.isInteger(bgmId) || bgmId <= 0) return c.json({ error: 'bgmId 不合法' }, 400)
+  if (!Number.isSafeInteger(bgmId) || bgmId <= 0) return c.json({ error: 'bgmId 不合法' }, 400)
   if (!isGirigiriId(id)) return c.json({ error: 'girigiriId 不合法' }, 400)
   const epOffset = body.epOffset == null ? 0 : Number(body.epOffset)
   if (!Number.isInteger(epOffset) || epOffset < 0 || epOffset > 5000) return c.json({ error: 'epOffset 不合法' }, 400)
-  putBinding(bgmId, id, String(body.girigiriName ?? '').slice(0, 200), epOffset)
-  return c.json({ ok: true, binding: getBinding(bgmId) })
+  const girigiriName = String(body.girigiriName ?? '').slice(0, 200)
+  writePlaybackBindings.immediate(session.uid, [{ bgmId, source: 'girigiri', binding: { id, name: girigiriName, epOffset } }])
+  return c.json({ ok: true, binding: { girigiriId: id, girigiriName, epOffset } })
 })
 
 girigiri.get('/bindings', async (c) => {
+  c.header('Cache-Control', 'no-store')
   const session = await getSession(c)
   if (!session) return c.json({ data: {} })
-  const rows = db.prepare('SELECT bgm_id, total_episodes FROM tracks WHERE user_id = ?').all(session.uid) as { bgm_id: number; total_episodes: number | null }[]
-  const data = bindingsFor(rows.map((row) => row.bgm_id))
-  for (const row of rows) if (data[row.bgm_id]) data[row.bgm_id].episodes = row.total_episodes
+  const rows = db.prepare('SELECT bgm_id, extra, total_episodes FROM tracks WHERE user_id = ?').all(session.uid) as { bgm_id: number; extra: string; total_episodes: number | null }[]
+  const totals = new Map(rows.map(row => [row.bgm_id, row.total_episodes]))
+  const data: Record<number, GirigiriBinding> = {}
+  for (const { bgmId, source, binding } of playbackBindingsForUser(session.uid, rows)) {
+    if (source === 'girigiri' && binding) data[bgmId] = { girigiriId: binding.id, girigiriName: binding.name, epOffset: binding.epOffset, episodes: totals.get(bgmId) ?? null }
+  }
   return c.json({ data })
 })
 

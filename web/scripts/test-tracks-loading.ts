@@ -414,10 +414,8 @@ try {
     assert.deepEqual(ordered, whole.data)
   })
   await check('已确认的稀饭 / Girigiri 片源不等待外网周表', async () => {
-    const xifan = await import('../server/xifan/bindings')
-    const girigiri = await import('../server/girigiri/bindings')
-    xifan.putBinding(633618, 123, '测试片源')
-    girigiri.putBinding(633618, '123', '测试片源')
+    db.prepare("INSERT INTO xifan_binding(bgm_id,xifan_id,xifan_name,source_version) VALUES(633618,123,'测试片源','next')").run()
+    db.prepare("INSERT INTO girigiri_binding(bgm_id,girigiri_id,girigiri_name) VALUES(633618,'GV123','测试片源')").run()
     calls = 0
     globalThis.fetch = async () => { calls++; throw new Error('周表不可达') }
     const body = JSON.stringify({ bgmId: 633618, titles: ['蝴蝶'] })

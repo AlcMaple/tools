@@ -1,6 +1,6 @@
 // bgmId → Girigiri GV… 的标题定位。
 // Girigiri 同样不暴露 BGM id，候选只排序不自动绑定；用户点选后才写 bindings 表。
-import { getBinding } from './bindings'
+import { playbackBindingFor } from '../playback-bindings'
 import { fetchWeekday } from './weekday'
 
 function norm(value: string): string {
@@ -55,6 +55,7 @@ export interface GirigiriCandidate {
   day: number
   remarks: string
   score: number
+  epOffset?: number
 }
 
 export interface GirigiriLocateResult {
@@ -65,16 +66,17 @@ export interface GirigiriLocateResult {
 export async function locate(
   bgmId: number,
   titles: string[],
-  opts: { rebind?: boolean } = {},
+  opts: { rebind?: boolean; uid?: number } = {},
 ): Promise<GirigiriLocateResult> {
   const clean = titles.map((title) => title.trim()).filter(Boolean)
   // rebind = 用户明确要改这条绑定，跳过已绑短路，照常给周表候选重新挑。
-  const bound = opts.rebind ? null : getBinding(bgmId)
+  const bound = opts.rebind ? null : playbackBindingFor(opts.uid, bgmId, 'girigiri')
   if (bound) {
     return {
       bound: {
-        girigiriId: bound.girigiriId,
-        girigiriName: bound.girigiriName,
+        girigiriId: bound.id,
+        girigiriName: bound.name,
+        epOffset: bound.epOffset,
         day: 0,
         remarks: '',
         score: 1,

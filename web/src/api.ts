@@ -863,6 +863,7 @@ export interface XifanCandidate {
   day: number
   remarks: string // 如 "03|周一21:30"，更新到第几集
   score: number
+  epOffset?: number
 }
 export interface XifanBinding {
   xifanId: number
@@ -923,9 +924,8 @@ export async function logoutXifanAccount(): Promise<void> {
 }
 
 /** 追番页加载时一次拿齐当前用户的绑定 —— 绑过的「继续看」直接渲染成链接，无需再定位。 */
-export async function fetchXifanBindings(): Promise<Record<number, XifanBinding>> {
-  const res = await fetchApi('/api/xifan/bindings')
-  if (!res.ok) return {}
+export async function fetchXifanBindings(signal?: AbortSignal): Promise<Record<number, XifanBinding>> {
+  const res = await fetchApi('/api/xifan/bindings', { signal })
   return (await json<{ data: Record<number, XifanBinding> }>(res)).data
 }
 
@@ -1002,6 +1002,7 @@ export interface GirigiriCandidate {
   day: number
   remarks: string
   score: number
+  epOffset?: number
 }
 
 export interface GirigiriBinding {
@@ -1024,9 +1025,8 @@ export type GirigiriSearchResponse =
   | { needsCaptcha: true }
   | { needsCaptcha: false; data: GirigiriSearchHit[] }
 
-export async function fetchGirigiriBindings(): Promise<Record<number, GirigiriBinding>> {
-  const res = await fetchApi('/api/girigiri/bindings')
-  if (!res.ok) return {}
+export async function fetchGirigiriBindings(signal?: AbortSignal): Promise<Record<number, GirigiriBinding>> {
+  const res = await fetchApi('/api/girigiri/bindings', { signal })
   return (await json<{ data: Record<number, GirigiriBinding> }>(res)).data
 }
 
@@ -1150,6 +1150,7 @@ export interface SourceCandidate {
   day: number
   remarks: string
   score: number
+  epOffset?: number
 }
 export interface SourceBinding {
   id: string
@@ -1173,7 +1174,7 @@ export interface OnlineSource {
   label: string
   /** 仅稀饭：跨标签验证码作废用的 storage key（Girigiri 没有这套会话联动）。 */
   captchaEventKey?: string
-  fetchBindings(): Promise<Record<number, SourceBinding>>
+  fetchBindings(signal?: AbortSignal): Promise<Record<number, SourceBinding>>
   locate(bgmId: number, titles: string[], rebind?: boolean, signal?: AbortSignal): Promise<{ bound?: SourceCandidate; candidates: SourceCandidate[] }>
   bind(bgmId: number, id: string, name: string, epOffset: number): Promise<void>
   search(keyword: string, signal?: AbortSignal): Promise<SourceSearchResult>
@@ -1187,14 +1188,14 @@ const XIFAN_SOURCE: OnlineSource = {
   id: 'xifan',
   label: '稀饭',
   captchaEventKey: XIFAN_CAPTCHA_EVENT_KEY,
-  fetchBindings: async () => {
-    const raw = await fetchXifanBindings()
+  fetchBindings: async (signal) => {
+    const raw = await fetchXifanBindings(signal)
     const out: Record<number, SourceBinding> = {}
     for (const [bgmId, b] of Object.entries(raw)) out[Number(bgmId)] = { id: String(b.xifanId), name: b.xifanName, epOffset: b.epOffset ?? 0, episodes: b.episodes ?? null }
     return out
   },
   locate: async (bgmId, titles, rebind, signal) => {
-    const toCand = (c: XifanCandidate): SourceCandidate => ({ id: String(c.xifanId), name: c.xifanName, day: c.day, remarks: c.remarks, score: c.score })
+    const toCand = (c: XifanCandidate): SourceCandidate => ({ id: String(c.xifanId), name: c.xifanName, day: c.day, remarks: c.remarks, score: c.score, epOffset: c.epOffset })
     const r = await locateXifan(bgmId, titles, rebind, signal)
     return { bound: r.bound ? toCand(r.bound) : undefined, candidates: r.candidates.map(toCand) }
   },
@@ -1213,14 +1214,14 @@ const XIFAN_SOURCE: OnlineSource = {
 const GIRIGIRI_SOURCE: OnlineSource = {
   id: 'girigiri',
   label: 'Girigiri',
-  fetchBindings: async () => {
-    const raw = await fetchGirigiriBindings()
+  fetchBindings: async (signal) => {
+    const raw = await fetchGirigiriBindings(signal)
     const out: Record<number, SourceBinding> = {}
     for (const [bgmId, b] of Object.entries(raw)) out[Number(bgmId)] = { id: b.girigiriId, name: b.girigiriName, epOffset: b.epOffset ?? 0, episodes: b.episodes ?? null }
     return out
   },
   locate: async (bgmId, titles, rebind, signal) => {
-    const toCand = (c: GirigiriCandidate): SourceCandidate => ({ id: c.girigiriId, name: c.girigiriName, day: c.day, remarks: c.remarks, score: c.score })
+    const toCand = (c: GirigiriCandidate): SourceCandidate => ({ id: c.girigiriId, name: c.girigiriName, day: c.day, remarks: c.remarks, score: c.score, epOffset: c.epOffset })
     const r = await locateGirigiri(bgmId, titles, rebind, signal)
     return { bound: r.bound ? toCand(r.bound) : undefined, candidates: r.candidates.map(toCand) }
   },

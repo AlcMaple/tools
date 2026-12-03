@@ -5,7 +5,7 @@
 // locate 只返回**排好序的候选**，由用户在前端点一下确认（= 建绑定），确认才落库（bindings.ts）。
 // 已绑定的直接返回 bound，不再比。
 import { fetchWeekday } from './weekday'
-import { getBinding } from './bindings'
+import { playbackBindingFor } from '../playback-bindings'
 
 // 归一化：NFKC（全角→半角、兼容字符归并）+ 小写 + 只留「汉字 / 平假名 / 片假名 / 字母数字」，
 // 把空格、・、～、！、，、。等标点全去掉。稀饭是简体中文名，追番的 titleCn / aliases 也多是简体，
@@ -65,6 +65,7 @@ export interface Candidate {
   day: number
   remarks: string
   score: number
+  epOffset?: number
 }
 
 export interface LocateResult {
@@ -75,17 +76,18 @@ export interface LocateResult {
 export async function locate(
   bgmId: number,
   titles: string[],
-  opts: { rebind?: boolean } = {},
+  opts: { rebind?: boolean; uid?: number } = {},
 ): Promise<LocateResult> {
   const clean = titles.map((t) => t.trim()).filter(Boolean)
 
   // 已确认的编号不依赖周表；周表不可达时也必须能打开原有片源。
-  const bound = opts.rebind ? null : getBinding(bgmId)
+  const bound = opts.rebind ? null : playbackBindingFor(opts.uid, bgmId, 'xifan')
   if (bound) {
     return {
       bound: {
-        xifanId: bound.xifanId,
-        xifanName: bound.xifanName,
+        xifanId: Number(bound.id),
+        xifanName: bound.name,
+        epOffset: bound.epOffset,
         day: 0,
         remarks: '',
         score: 1,

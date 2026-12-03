@@ -28,6 +28,7 @@ const rejects = (fn: () => Promise<unknown>, code: string) => assert.rejects(fn,
 
 try {
   const { db } = await import('../server/db')
+  const { playbackBindingFor, writePlaybackBindings } = await import('../server/playback-bindings')
   const { AgentPlaybackStore, initializeAgentPlaybackSchema, proposePlaybackOpenTool } = await import('../server/agent/playback-store')
   type SourceCandidate = { xifanId: number; xifanName: string; score: number }
   const { AgentActionStore, initializeAgentActionSchema } = await import('../server/agent/actions-store')
@@ -66,7 +67,8 @@ try {
   let captchaOk = true
   const captchaCalls: number[] = []
   const store = new AgentPlaybackStore(db, () => clock, () => version, trackStore, {
-    locate: async (bgmId, titles) => {
+    binding: playbackBindingFor,
+    locate: async (_uid, bgmId, titles) => {
       locateCalls.push({ bgmId, titles })
       if (locateResult instanceof Error) throw locateResult
       return locateResult
@@ -74,9 +76,9 @@ try {
     search: async () => searchResult,
     captcha: async uid => { captchaCalls.push(uid); return { imageB64: 'aGk=', mime: 'image/png' } },
     verifyCaptcha: async () => ({ success: captchaOk }),
-    bind: (bgmId, id, name) => {
+    bind: (uid, bgmId, id, name) => {
       bindCalls.push({ bgmId, id, name })
-      db.prepare("INSERT OR REPLACE INTO xifan_binding (bgm_id,xifan_id,xifan_name,updated_at,source_version) VALUES (?,?,?,?,'next')").run(bgmId, Number(id), name, clock)
+      writePlaybackBindings.immediate(uid, [{ bgmId, source: 'xifan', binding: { id, name, epOffset: 0 } }])
     },
   })
   // 组合动作里的「先加入追番」要能查到离线元数据；本地补充表就够，不必造索引文件。
@@ -272,9 +274,9 @@ try {
   const app = new Hono()
   app.use('*', securityHeaders()); app.use('/api/*', sameOriginGuard())
   app.route('/api/agent', createAgentRunApi(runService, knowledge as never, trackStore, store))
-  const server = serve({ fetch: app.fetch, hostname: 'localhost', port: 0 }); await once(server, 'listening')
+  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 }); await once(server, 'listening')
   const addr = server.address(); assert(addr && typeof addr !== 'string')
-  const origin = `http://localhost:${addr.port}`
+  const origin = `http://127.0.0.1:${addr.port}`
   const cookie = async (uid: number, username: string) => {
     const tv = (db.prepare('SELECT token_version FROM users WHERE id=?').get(uid) as { token_version: number }).token_version
     const issuer = new Hono().get('/', async c => { await issueSession(c, { uid, username, tv }); return c.text('ok') })
@@ -385,16 +387,18 @@ try {
     assert.deepEqual(searched.preview.bindsSource, { id: '7788', name: '夺还篇' })
     assert.equal(searched.preview.target, 'web_player')
     // 认下来了但还没落库：绑定表这时仍是空的
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM xifan_binding WHERE bgm_id=?').get(432).n, 0)
+    assert.equal(playbackBindingFor(alice, 432, 'xifan'), null)
 
     const done = store.open(alice, preview.actionId)
     assert.deepEqual(bindCalls.at(-1), { bgmId: 432, id: '7788', name: '夺还篇' })
+    assert.equal(playbackBindingFor(alice, 432, 'xifan')?.id, '7788')
+    assert.equal(playbackBindingFor(bob, 432, 'xifan'), null)
     assert(done.url?.includes('id=7788'))
     // 追番那一步照做
     assert.deepEqual(trackRow(alice, 432), { status: 'watching', episode: 5 })
   })
 
-  await check('周表不通或匹配分不够：退到站内搜索，绝不写歪全局绑定', async () => {
+  await check('周表不通或匹配分不够：退到站内搜索，保留账号原有片源', async () => {
     const s = session(alice); seedTrack(alice, 433, { episode: 1 })
     locateResult = new Error('周表 502')
     searchResult = { needsCaptcha: false, data: [{ xifanId: 61, xifanName: '搜出来的', note: '' }] }
@@ -408,17 +412,18 @@ try {
     const b = store.prepare(alice, ctx(s.id), { bgmId: 434, source: 'xifan' }).preview
     const weak = await store.searchSource(alice, b.actionId)
     assert.equal(weak.preview.bindsSource, null)
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM xifan_binding WHERE bgm_id IN (433,434)').get().n, 0)
+    assert.equal(playbackBindingFor(alice, 433, 'xifan'), null)
+    assert.equal(playbackBindingFor(alice, 434, 'xifan'), null)
     locateResult = { candidates: [] }; searchResult = { needsCaptcha: false, data: [] }
   })
 
-  await check('HTTP：要写全局绑定的动作同样不许走 GET', async () => {
+  await check('HTTP：要写个人绑定的动作同样不许走 GET', async () => {
     const s = session(alice); seedTrack(alice, 435, { episode: 1 })
     locateResult = { candidates: [{ xifanId: 7799, xifanName: '某番', score: 0.95 }] }
     const { preview } = store.prepare(alice, ctx(s.id), { bgmId: 435, source: 'xifan' })
     assert.deepEqual((await store.searchSource(alice, preview.actionId)).preview.bindsSource, { id: '7799', name: '某番' })
     assert.equal((await call(`/actions/${preview.actionId}/open`, 'GET', undefined, aliceCookie)).status, 400)
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM xifan_binding WHERE bgm_id=?').get(435).n, 0)
+    assert.equal(playbackBindingFor(alice, 435, 'xifan'), null)
     locateResult = { candidates: [] }
   })
 
@@ -444,7 +449,7 @@ try {
     ] }
     const verified = await store.verifyCaptcha(alice, preview.actionId, '8642')
     assert.equal(verified.success, true)
-    // 候选只回名字与辅助信息，不回 xifanId：让客户端指定 id 就等于开放任意写全局绑定表
+    // 候选下标只由服务端映射，用已展示的结果确认当前账号的片源。
     assert.deepEqual(verified.preview.sourceCandidates, [
       { name: '夺还篇', note: '05|周三' }, { name: '夺还篇 合集', note: '2026' }])
     assert.equal(JSON.stringify(verified.preview).includes('5501'), false)

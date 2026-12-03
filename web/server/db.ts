@@ -53,7 +53,7 @@ db.exec(`
 
 // 追番表。字段分两类:
 //   **瘦列**  网页端自己要查 / 要显示的,单独成列、能索引。
-//   **extra** 桌面端独有的富字段原样存 JSON,网页端一个字都不碰,只负责让它原样过服务器往返。
+//   **extra** 还没有独立列的扩展字段，以及旧版桌面同步的原始数据。
 //
 //   total_episodes  **NULL = 连载中**,不是 0
 //   bgm_id          正数是 BGM 条目；负数是等待回填的手动条目，回填时原地换成正数
@@ -101,11 +101,7 @@ db.exec(`
   );
 `)
 
-// 稀饭绑定表 —— bgmId → 站内 id 的映射,「继续看」按钮靠它定位。
-//
-// **全局、不按用户分**:一个 BGM 条目对应站内哪部番是客观事实,对所有人一样,任一用户确认一次
-// 其余人直接命中,所以主键是 bgm_id 而不是 (user_id, bgm_id)。
-// 也**不塞进 tracks.extra** —— 那列是留给桌面端富字段原样过路的,绑定是网页端自己的数据,另立一张表干净。
+// 历史共享片源继续作为默认值，个人选择写入 account_playback_bindings。
 db.exec(`
   CREATE TABLE IF NOT EXISTS xifan_binding (
     bgm_id     INTEGER PRIMARY KEY,
@@ -115,13 +111,23 @@ db.exec(`
   );
 `)
 
-// Girigiri 绑定表,与稀饭同理:全局事实、独立成表。
 db.exec(`
   CREATE TABLE IF NOT EXISTS girigiri_binding (
     bgm_id       INTEGER PRIMARY KEY,
     girigiri_id  TEXT    NOT NULL,
     girigiri_name TEXT   NOT NULL DEFAULT '',
     updated_at   INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS account_playback_bindings (
+    user_id      INTEGER NOT NULL,
+    bgm_id       INTEGER NOT NULL,
+    source       TEXT    NOT NULL CHECK (source IN ('xifan', 'girigiri')),
+    source_id    TEXT,
+    source_name  TEXT    NOT NULL DEFAULT '',
+    ep_offset    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, bgm_id, source),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 `)
 
@@ -359,6 +365,7 @@ db.exec(`
 // 递增号只由服务器一家发，跟时钟无关。
 ensureColumn('users', 'tracks_rev', 'tracks_rev INTEGER NOT NULL DEFAULT 0')
 ensureColumn('users', 'tracks_view_rev', 'tracks_view_rev INTEGER NOT NULL DEFAULT 0')
+ensureColumn('users', 'playback_rev', 'playback_rev INTEGER NOT NULL DEFAULT 0')
 
 // 本地上传封面的 MIME —— cover 列存 `local:<bgmId>` 哨兵值时，实际图片文件落在
 // data-dir.ts 的 coversDir 下，这一列记它的 Content-Type（服务端流式转发要用）。
