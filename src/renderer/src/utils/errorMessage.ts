@@ -293,6 +293,7 @@ export function friendlyError(err: unknown): FriendlyError {
       return { title: '服务器异常', hint: `网站暂时有问题（HTTP ${code}），不是你的操作问题`, raw: msg }
     }
     if (code === 429) {
+      const coolingDown = msg.startsWith('稀饭播放地址签发仍在冷却')
       const waitSeconds = Number(/\bRetry-After (\d+)s\b/.exec(msg)?.[1])
       let wait = ''
       if (Number.isSafeInteger(waitSeconds)) {
@@ -302,8 +303,8 @@ export function friendlyError(err: unknown): FriendlyError {
         else wait = seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`
       }
       return {
-        title: msg.startsWith('稀饭') ? '稀饭限制了请求' : '请求太频繁',
-        hint: wait ? `站点建议等待 ${wait}后再试（HTTP 429）` : '被网站限流了，歇一会儿再试',
+        title: coolingDown ? '稀饭播放签发冷却中' : msg.startsWith('稀饭') ? '稀饭限制了请求' : '请求太频繁',
+        hint: wait ? `${coolingDown ? '再等' : '站点建议等待'} ${wait}后再试（HTTP 429）` : '被网站限流了，歇一会儿再试',
         raw: msg,
       }
     }

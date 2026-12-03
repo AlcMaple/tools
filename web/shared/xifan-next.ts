@@ -107,7 +107,9 @@ export class NextClient {
   private detailInflight = new Map<number, Promise<NextDetail>>()
   constructor(private transport: NextTransport, private readAuth: () => Promise<NextAuth | null>, private saveAuth: (auth: NextAuth | null) => Promise<void>) {}
 
-  private async request(url: string, method: 'GET' | 'POST', body: unknown, auth: NextAuth | null): Promise<NextResponse> {
+  get sessionSignal(): AbortSignal { return this.controller.signal }
+
+  private async request(url: string, method: 'GET' | 'POST', body: unknown, auth: NextAuth | null, signal?: AbortSignal): Promise<NextResponse> {
     const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' }
     const origin = new URL(url).origin
     if (origin === NEXT_API) {
@@ -122,8 +124,11 @@ export class NextClient {
       }
     } else throw new Error('稀饭请求域名无效')
     const owner = this.controller
-    const response = await this.transport(url, method, headers, body === undefined ? undefined : JSON.stringify(body), owner.signal)
+    const requestSignal = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal
+    requestSignal.throwIfAborted()
+    const response = await this.transport(url, method, headers, body === undefined ? undefined : JSON.stringify(body), requestSignal)
     if (owner.signal.aborted) throw new Error('稀饭登录状态已改变，请重新操作')
+    signal?.throwIfAborted()
     return response
   }
   private decode(res: NextResponse): unknown {
@@ -236,12 +241,17 @@ export class NextClient {
     this.detailInflight.set(id, job)
     try { return await job } finally { if (this.detailInflight.get(id) === job) this.detailInflight.delete(id) }
   }
-  async playback(id: number, ep: number, sourceId: number): Promise<{ url: string; code: string; page: string }> {
+  async playback(id: number, ep: number, sourceId: number, signal?: AbortSignal): Promise<{ url: string; code: string; page: string }> {
+    const owner = this.controller.signal
+    signal?.throwIfAborted()
     const detail = await this.detail(id)
+    signal?.throwIfAborted()
     const source = detail.sources.find(s => s.id === sourceId)
     const episode = source?.episodes.find(e => e.number === ep)
     if (!source || !episode) throw new NextError('not_found', '稀饭这条线路尚未提供该集', 404)
-    const data = record(this.decode(await this.request(`${NEXT_API}/functions/v1/issue-web-playback`, 'POST', { action: 'fallback', episode_id: episode.id, source_id: sourceId }, await this.auth())))
+    const auth = await this.auth()
+    if (owner.aborted) throw new Error('稀饭登录状态已改变，请重新操作')
+    const data = record(this.decode(await this.request(`${NEXT_API}/functions/v1/issue-web-playback`, 'POST', { action: 'fallback', episode_id: episode.id, source_id: sourceId }, auth, signal)))
     if (data.episode_id !== episode.id || data.anime_id !== id) throw new Error('稀饭返回的媒体与所选番剧或集数不一致')
     const candidates = Array.isArray(data.candidates) ? data.candidates : []
     if (data.source_id !== sourceId && !candidates.some(v => record(v).source_id === sourceId && record(v).url === data.url)) throw new Error('稀饭返回的线路与所选线路不一致')

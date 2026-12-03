@@ -5,6 +5,7 @@ import { JsonStore } from '../shared/json-store'
 import { disposeMediaCache } from '../shared/media-cache'
 import { disposeHlsPrefetch } from '../shared/hls-prefetch'
 import { disposeMediaProxyRequests, getMediaHttpFailure } from '../shared/media-proxy'
+import { cancelXifanPlayback } from './xifan'
 
 // 默认关闭 —— 与 OS 惯例一致(× 就是真的退出),新用户不会被「看似关了其实还在跑」困惑。
 let appMinimizeOnClose = false
@@ -148,7 +149,8 @@ export function registerSystemIpc(): void {
   // 离开播放页时把在线播放的两层缓冲收掉:mp4 后台顺序流(中止 + 删临时文件)、
   // HLS 分片预取(清内存)。不收的话关掉播放器后台还在下满整集、几百 MB 白占。
   // 一次性通知,没有返回值,用 send。
-  ipcMain.on('media:release', () => {
+  ipcMain.on('media:release', (event) => {
+    cancelXifanPlayback(event.sender)
     disposeMediaCache()
     disposeHlsPrefetch()
     disposeMediaProxyRequests()

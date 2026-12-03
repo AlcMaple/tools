@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type WebContents } from 'electron'
 import {
   getCaptcha, verifyCaptcha, search, watch, resolveEpRealUrl, resolveEpPlaybackUrl, resolveAllSources,
   getXifanAuthStatus, login, logout,
@@ -25,6 +25,23 @@ const xifanQueue = new SiteQueueRegistry<XifanPayload>({
       q.savePath ?? undefined, signal, onEvent,
     ),
 })
+
+const playbackByWindow = new WeakMap<WebContents, {
+  epPage: string
+  ep: number
+  forceRefresh: boolean
+  controller: AbortController
+  onDestroyed: () => void
+  result: Promise<string | null>
+}>()
+
+export function cancelXifanPlayback(sender: WebContents): void {
+  const request = playbackByWindow.get(sender)
+  if (!request) return
+  playbackByWindow.delete(sender)
+  sender.removeListener('destroyed', request.onDestroyed)
+  request.controller.abort()
+}
 
 async function playbackReply<T>(request: Promise<T>): Promise<T> {
   try {
@@ -55,11 +72,26 @@ export function registerXifanIpc(): void {
   // 复制媒体地址与下载共用逐集解析，避免继续使用旧站的文件名模板。
   ipcMain.handle('xifan:resolve-ep-url', async (_event, epPage: string, ep: number) =>
     playbackReply(resolveEpRealUrl(epPage, ep)))
-  // 新版媒体地址逐集签发，旧版 URL 模板和磁盘缓存不再作为播放依据。
   ipcMain.handle(
     'xifan:resolve-play-url',
-    async (_event, template: string | null, epPage: string, ep: number, forceRefresh?: boolean) =>
-      playbackReply(resolveEpPlaybackUrl(template, epPage, ep, forceRefresh === true)),
+    (event, template: string | null, epPage: string, ep: number, forceRefresh = false) => {
+      const previous = playbackByWindow.get(event.sender)
+      if (previous?.epPage === epPage && previous.ep === ep && previous.forceRefresh === forceRefresh) return previous.result
+      cancelXifanPlayback(event.sender)
+      const controller = new AbortController()
+      const result = playbackReply(resolveEpPlaybackUrl(template, epPage, ep, forceRefresh === true, controller.signal))
+      const sender = event.sender
+      const onDestroyed = (): void => cancelXifanPlayback(sender)
+      const request = { epPage, ep, forceRefresh, controller, onDestroyed, result }
+      playbackByWindow.set(sender, request)
+      sender.once('destroyed', onDestroyed)
+      const clear = (): void => {
+        sender.removeListener('destroyed', onDestroyed)
+        if (playbackByWindow.get(sender) === request) playbackByWindow.delete(sender)
+      }
+      void result.then(clear, clear)
+      return result
+    },
   )
   // 下载面板复用详情中的线路和选集；不预先签发所有线路的媒体地址。
   // 播放器**不**调这个 —— 它按需惰性解析。

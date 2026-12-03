@@ -45,7 +45,7 @@ export async function downloadSingleEp(
   }
   let url: string
   try {
-    const resolved = await resolveEpRealUrl(page, ep)
+    const resolved = await resolveEpRealUrl(page, ep, signal)
     if (!resolved) throw new Error('稀饭未返回播放地址')
     url = resolved
   } catch (error) {
