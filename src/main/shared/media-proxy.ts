@@ -12,9 +12,11 @@
  */
 import { protocol, net } from 'electron'
 import { DESKTOP_USER_AGENT } from './download-types'
-import { getCachedMediaHttpFailure, MEDIA_CACHE_UPSTREAM_REJECTED, tryServeFromCache, SUPERSEDED_SEEK } from './media-cache'
+import { getCachedMediaFailure, MEDIA_CACHE_UPSTREAM_REJECTED, tryServeFromCache, SUPERSEDED_SEEK } from './media-cache'
 import { HLS_SEGMENT_UPSTREAM_REJECTED, tryServeSegment, rememberPlaylist } from './hls-prefetch'
 import { logError } from './logger'
+import { recordXifanMedia429, waitForXifanMedia, xifanMediaSignal, xifanPlaybackRequests } from '../xifan/playback-state'
+import { describeUpstreamMediaFailure, remainingPlaybackSeconds, type MediaFailure, type MediaTransportPhase, type UpstreamMediaFailure } from '../../shared/playback-status'
 
 export const MEDIA_PROXY_SCHEME = 'mtmedia'
 
@@ -25,20 +27,35 @@ const RESPONSE_HEADER_TIMEOUT_MS = 15_000
 const PLAYLIST_BODY_TIMEOUT_MS = 30_000
 const activeProxyRequests = new Set<AbortController>()
 let proxyGeneration = 0
-let directHttpFailure: { target: string; status: number; retryAfter: string | null } | null = null
+let directFailure: { target: string; failure: MediaFailure } | null = null
+let xifanMediaFailure: MediaFailure | null = null
 
-// Chromium 的原生 video error 不公开源站 HTTP 状态，保留当前地址的失败供播放器查询。
-export function getMediaHttpFailure(target: string): { status: number; retryAfter: string | null } | null {
-  if (directHttpFailure?.target === target) {
-    return { status: directHttpFailure.status, retryAfter: directHttpFailure.retryAfter }
+function xifanCooldownFailure(): MediaFailure | null {
+  const cooldown = xifanPlaybackRequests.activeCooldown()
+  return cooldown ? { kind: 'cooldown', status: 429, retryAfter: String(remainingPlaybackSeconds(cooldown.until)) } : null
+}
+
+// 原生 video error 不公开源站状态；Xifan 的 HLS 分片与主列表也共用本次播放的故障。
+export function getMediaFailure(target: string, xifan: boolean): MediaFailure | null {
+  if (xifan) {
+    const failure = xifanCooldownFailure() ?? xifanMediaFailure
+    if (failure) return failure
   }
-  return getCachedMediaHttpFailure(target)
+  if (directFailure?.target === target) return directFailure.failure
+  return getCachedMediaFailure(target)
+}
+
+function failureResponse(failure: Pick<MediaFailure, 'status' | 'retryAfter'>): Response {
+  const headers = new Headers({ 'cache-control': 'no-store' })
+  if (failure.retryAfter !== null) headers.set('retry-after', failure.retryAfter)
+  return new Response(null, { status: failure.status, headers })
 }
 
 /** 换集 / 换源 / 退出时中止还没拿到响应头或仍在透传的旧媒体请求。 */
 export function disposeMediaProxyRequests(): void {
   proxyGeneration++
-  directHttpFailure = null
+  directFailure = null
+  xifanMediaFailure = null
   for (const controller of activeProxyRequests) controller.abort()
   activeProxyRequests.clear()
 }
@@ -49,10 +66,11 @@ export function disposeMediaProxyRequests(): void {
  * `referer` 防盗链用(B 站 upos/bilivideo 不带 Referer 一律 403),由取到地址的那一方在主进程
  * 钉进 URL —— 渲染层拿不到裸签名链,也就不可能忘了带头。
  */
-export function toMediaProxyUrl(url: string, referer?: string): string {
+export function toMediaProxyUrl(url: string, referer?: string, xifanAttempt?: string): string {
   if (!/^https?:\/\//i.test(url)) return url
   const r = referer ? `&r=${encodeURIComponent(referer)}` : ''
-  return `${MEDIA_PROXY_SCHEME}://media/?u=${encodeURIComponent(url)}${r}`
+  const attempt = xifanAttempt ? `&xifan=${encodeURIComponent(xifanAttempt)}` : ''
+  return `${MEDIA_PROXY_SCHEME}://media/?u=${encodeURIComponent(url)}${r}${attempt}`
 }
 
 function isPlaylistPath(url: string): boolean {
@@ -75,13 +93,14 @@ function rewritePlaylist(
   baseUrl: string,
   referer: string | undefined,
   segments: string[],
+  xifanAttempt: string | undefined,
 ): string {
   const abs = (u: string, isSegment: boolean): string => {
     try {
       const full = new URL(u, baseUrl).href
       if (isSegment) segments.push(full)
       // 分片/密钥继承列表本身的 Referer,否则重写完第一跳就丢了防盗链头
-      return toMediaProxyUrl(full, referer)
+      return toMediaProxyUrl(full, referer, xifanAttempt)
     } catch {
       return u
     }
@@ -123,8 +142,16 @@ export function registerMediaProxy(): void {
   async function serveMedia(request: Request): Promise<Response> {
     const requestGeneration = proxyGeneration
     const params = new URL(request.url).searchParams
-    const target = params.get('u')
-    if (!target || !/^https?:\/\//i.test(target) || !URL.canParse(target)) return new Response(null, { status: 400 })
+    const mediaUrl = params.get('u')
+    if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl) || !URL.canParse(mediaUrl)) return new Response(null, { status: 400 })
+    const target = mediaUrl
+    const attempt = params.get('xifan')
+    const xifanAttempt = attempt && /^[a-f0-9-]{36}$/i.test(attempt) ? attempt : undefined
+    const xifan = xifanAttempt !== undefined
+    if (xifan) {
+      const failure = getMediaFailure(target, true)
+      if (failure) return failureResponse(failure)
+    }
     const host = new URL(target).host
     // 防盗链 Referer 由生成代理 URL 的一方钉在 `r` 上(见 toMediaProxyUrl)
     const referer = params.get('r')
@@ -145,19 +172,20 @@ export function registerMediaProxy(): void {
         range,
         headers,
         () => requestGeneration !== proxyGeneration,
+        xifan,
       )
       if (requestGeneration !== proxyGeneration) return new Response(null, { status: 503 })
       // 拖动进度条的中间位置,且已**观测确认**播放器换用了别的流(见 media-cache 的
       // SUPERSEDED_HOLD_MS):直接回错误、一个字节都不取。走直连反而制造出那串请求。
       if (cached === SUPERSEDED_SEEK) return new Response(null, { status: 503 })
       if (cached === MEDIA_CACHE_UPSTREAM_REJECTED) {
-        const failure = getCachedMediaHttpFailure(target)
-        const headers = failure?.retryAfter ? { 'retry-after': failure.retryAfter } : undefined
-        return new Response(null, { status: failure?.status ?? 502, headers })
+        const failure = getMediaFailure(target, xifan)
+        if (xifan && failure) xifanMediaFailure = failure
+        return failureResponse(failure ?? { status: 502, retryAfter: null })
       }
       if (cached) return new Response(cached.stream, { status: cached.status, headers: cached.headers })
       // HLS 分片是完整小文件,hls.js 不对它发 Range —— 带 Range 的一律直连不碰缓存。
-      if (!range) {
+      if (!range && !xifan) {
         const seg = await tryServeSegment(target, headers)
         if (requestGeneration !== proxyGeneration) return new Response(null, { status: 503 })
         if (seg === HLS_SEGMENT_UPSTREAM_REJECTED) return new Response(null, { status: 502 })
@@ -179,10 +207,14 @@ export function registerMediaProxy(): void {
     // AbortController(在返回流的 cancel() 里 abort)。否则 seek / 切集时被丢弃的那条流
     // 会在后台继续下载,占满源站并发连接,下一个视频直接卡死。
     const ac = new AbortController()
+    const signal = xifan ? AbortSignal.any([ac.signal, xifanMediaSignal()]) : ac.signal
     activeProxyRequests.add(ac)
+    let timedOut: string | undefined
+    let upstreamHost = host
+    let transportPhase: MediaTransportPhase | null = null
     function abortOnTimeout(phase: string, timeout: number): ReturnType<typeof setTimeout> {
       return setTimeout(() => {
-        logError('media-proxy', `${host} · ${phase}超过 ${timeout / 1000} 秒`)
+        timedOut = `${phase}超过 ${timeout / 1000} 秒`
         ac.abort()
       }, timeout)
     }
@@ -194,24 +226,38 @@ export function registerMediaProxy(): void {
       activeProxyRequests.delete(ac)
       ac.signal.removeEventListener('abort', onAbort)
     }
+    function rememberFailure(failure: MediaFailure): void {
+      if (requestGeneration !== proxyGeneration) return
+      directFailure = { target, failure }
+      if (xifan) xifanMediaFailure ??= failure
+    }
     ac.signal.addEventListener('abort', onAbort, { once: true })
     try {
-      const res = await net.fetch(target, { headers, redirect: 'follow', signal: ac.signal })
+      if (xifan) {
+        await waitForXifanMedia(signal)
+        const failure = getMediaFailure(target, true)
+        if (failure) { ac.abort(); return failureResponse(failure) }
+      }
+      transportPhase = 'headers'
+      const res = await net.fetch(target, { headers, redirect: 'follow', signal })
+      transportPhase = null
+      upstreamHost = new URL(res.url || target).host
       if (headerTimer) clearTimeout(headerTimer)
       headerTimer = null
 
       if (!res.ok) {
-        const errorHeaders = new Headers({ 'cache-control': 'no-store' })
-        const retryAfter = res.headers.get('retry-after')
-        if (retryAfter) errorHeaders.set('retry-after', retryAfter)
-        if (!wantsPlaylist && requestGeneration === proxyGeneration && res.status >= 400 && res.status < 600) {
-          directHttpFailure = { target, status: res.status, retryAfter }
+        let retryAfter = res.headers.get('retry-after')
+        if (xifan && res.status === 429) {
+          const cooldown = recordXifanMedia429(retryAfter)
+          retryAfter = String(remainingPlaybackSeconds(cooldown.until))
         }
-        if (wantsPlaylist || range) logError('media-proxy', `${host} · 媒体请求返回 HTTP ${res.status}`)
+        const failure: UpstreamMediaFailure = { kind: 'http', host: upstreamHost, status: res.status, retryAfter }
+        if (res.status >= 400 && res.status < 600) rememberFailure(failure)
+        if (xifan || wantsPlaylist || range) logError('media-proxy', describeUpstreamMediaFailure(failure))
         ac.abort()
-        return new Response(null, { status: res.status, headers: errorHeaders })
+        return failureResponse(failure)
       }
-      if (requestGeneration === proxyGeneration && directHttpFailure?.target === target) directHttpFailure = null
+      if (requestGeneration === proxyGeneration && directFailure?.target === target) directFailure = null
 
       // ── HLS 播放列表:整份读出来重写地址后回,不走流式透传 ─────────────────────
       if (wantsPlaylist || isPlaylistType(res.headers.get('content-type'))) {
@@ -223,11 +269,13 @@ export function registerMediaProxy(): void {
         }
         const bodyTimer = abortOnTimeout('读取 HLS 列表', PLAYLIST_BODY_TIMEOUT_MS)
         let buf: Uint8Array
+        transportPhase = 'body'
         try {
           buf = new Uint8Array(await res.arrayBuffer())
         } finally {
           clearTimeout(bodyTimer)
         }
+        transportPhase = null
         if (buf.byteLength > PLAYLIST_MAX_BYTES) {
           release()
           return new Response(null, { status: 502 })
@@ -246,9 +294,9 @@ export function registerMediaProxy(): void {
         }
         const finalUrl = res.url || target
         const segments: string[] = []
-        const rewritten = rewritePlaylist(text, finalUrl, referer ?? undefined, segments)
+        const rewritten = rewritePlaylist(text, finalUrl, referer ?? undefined, segments, xifanAttempt)
         // 记下分片顺序,后续分片请求就能滑动窗口并发预取(见 hls-prefetch.ts)
-        rememberPlaylist(finalUrl, segments)
+        if (!xifan) rememberPlaylist(finalUrl, segments)
         release()
         return new Response(rewritten, {
           status: res.status,
@@ -278,7 +326,18 @@ export function registerMediaProxy(): void {
             const { done, value } = await reader.read()
             if (done) { release(); ctrl.close(); return }
             ctrl.enqueue(value)
-          } catch (e) { release(); ctrl.error(e as Error) }
+          } catch (error) {
+            if (!signal.aborted) {
+              const reason = error instanceof Error ? error.message : String(error)
+              const failure: UpstreamMediaFailure = {
+                kind: 'transport', host: upstreamHost, phase: 'body', reason, status: 502, retryAfter: null,
+              }
+              rememberFailure(failure)
+              logError('media-proxy', describeUpstreamMediaFailure(failure))
+            }
+            release()
+            ctrl.error(error)
+          }
         },
         cancel() {
           ac.abort()
@@ -288,12 +347,24 @@ export function registerMediaProxy(): void {
       })
       return new Response(stream, { status: res.status, headers: out })
     } catch (error) {
-      if (!ac.signal.aborted) {
+      if (xifan) {
+        const failure = xifanCooldownFailure()
+        if (failure) { release(); return failureResponse(failure) }
+      }
+      const status = timedOut ? 504 : 502
+      if (transportPhase && (timedOut || !signal.aborted)) {
+        const reason = timedOut ?? (error instanceof Error ? error.message : String(error))
+        const failure: UpstreamMediaFailure = {
+          kind: 'transport', host: upstreamHost, phase: transportPhase, reason, status, retryAfter: null,
+        }
+        rememberFailure(failure)
+        logError('media-proxy', describeUpstreamMediaFailure(failure))
+      } else if (!signal.aborted) {
         const detail = error instanceof Error ? error.stack ?? error.message : String(error)
-        logError('media-proxy', `${host} · ${wantsPlaylist ? '获取 HLS 列表失败' : '获取媒体流失败'} · ${detail}`)
+        logError('media-proxy', `${host} · 处理媒体响应失败 · ${detail}`)
       }
       release()
-      return new Response(null, { status: 502 })
+      return failureResponse({ status, retryAfter: null })
     }
   }
 }

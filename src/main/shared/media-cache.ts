@@ -22,6 +22,8 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { sleep } from './http-client'
 import { logError, logInfo } from './logger'
+import { recordXifanMedia429, waitForXifanMedia, xifanMediaSignal, xifanPlaybackRequests } from '../xifan/playback-state'
+import { describeUpstreamMediaFailure, remainingPlaybackSeconds, type MediaFailure, type MediaTransportPhase } from '../../shared/playback-status'
 
 /**
  * 看门狗只是兜底 —— 回收靠三条确定性路径(换集/换源、media:release、before-quit + 启动 sweep)。
@@ -88,6 +90,9 @@ const TAIL_DIRECT_BYTES = 4 * 1024 * 1024
  * 再往上对播放没有意义,只是多占源站连接、徒增被风控的面。**上限取 12 是有意为之。**
  */
 const FETCH_CONCURRENCY = 12
+const XIFAN_FETCH_CONCURRENCY = 2
+const XIFAN_PREFETCH_LEAD_BYTES = 8 * 1024 * 1024
+const FIRST_RANGE_HEADER_TIMEOUT_MS = 15_000
 /** 某个早期慢块卡住时最多在它后面预抓 24MiB,避免一路跑到文件尾形成大空洞。 */
 const PREFETCH_WINDOW_BYTES = 24 * 1024 * 1024
 /** 最多比已经交给 Chromium 的位置领先 32MiB,避免打开一集就立刻打满整份文件。 */
@@ -135,6 +140,7 @@ const SUPERSEDED_HOLD_MS = 8_000
 const SUPERSEDED_POLL_MS = 100
 
 interface Session {
+  xifan: boolean
   /** 建流的那条请求的 seekSeq,日志里用 `#n` 把「建流 → 起播」两条串起来。 */
   seq: number
   key: string
@@ -292,23 +298,23 @@ interface RangeResponse {
 }
 
 class RangeHttpError extends Error {
-  constructor(readonly status: number, readonly retryAfter: string | null) {
-    super(`MP4 Range HTTP ${status}`)
+  constructor(readonly failure: Exclude<MediaFailure, { kind: 'transport' }>) {
+    super(`MP4 Range HTTP ${failure.status}`)
   }
 }
 
 class RangeTransportError extends Error {
-  constructor(readonly cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause))
+  readonly failure: Extract<MediaFailure, { kind: 'transport' }>
+
+  constructor(cause: unknown, host: string, phase: MediaTransportPhase, status: 502 | 504 = 502) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.failure = { kind: 'transport', host, phase, reason: this.message, status, retryAfter: null }
   }
 }
 
-class RangeTruncatedError extends Error {}
-
-export function getCachedMediaHttpFailure(target: string): { status: number; retryAfter: string | null } | null {
-  const error = current?.key === target ? current.upstreamRejection : null
-  if (!(error instanceof RangeHttpError) || error.status < 400 || error.status >= 600) return null
-  return { status: error.status, retryAfter: error.retryAfter }
+export function getCachedMediaFailure(target: string): MediaFailure | null {
+  const failure = current?.key === target ? current.upstreamRejection?.failure : undefined
+  return failure && failure.status >= 400 && failure.status < 600 ? failure : null
 }
 
 type CacheFile = Awaited<ReturnType<typeof fsp.open>>
@@ -323,15 +329,23 @@ async function openRange(
   /** 单块自己的 signal(字节静默看门狗用),它已经串接了 session 的 abort。 */
   signal: AbortSignal = s.ac.signal,
 ): Promise<RangeResponse> {
+  if (s.xifan) {
+    const cooldown = xifanPlaybackRequests.activeCooldown()
+    if (cooldown) {
+      throw new RangeHttpError({ kind: 'cooldown', status: 429, retryAfter: String(remainingPlaybackSeconds(cooldown.until)) })
+    }
+    signal = AbortSignal.any([signal, xifanMediaSignal()])
+  }
   let response: Response
   try {
+    if (s.xifan) await waitForXifanMedia(signal)
     response = await getRangeSession(networkSlot).fetch(target, {
       headers: { ...headers, Range: `bytes=${start}-${end}` },
       redirect: 'follow',
       signal,
     })
   } catch (error) {
-    throw new RangeTransportError(error)
+    throw new RangeTransportError(error, new URL(target).host, 'headers')
   }
   const resolvedUrl = response.url || target
   if (response.status === 200) {
@@ -341,7 +355,14 @@ async function openRange(
     }
     return { response, start: 0, end: total - 1, total, ranged: false, resolvedUrl }
   }
-  if (response.status !== 206) throw new RangeHttpError(response.status, response.headers.get('retry-after'))
+  if (response.status !== 206) {
+    let retryAfter = response.headers.get('retry-after')
+    if (s.xifan && response.status === 429) {
+      const cooldown = recordXifanMedia429(retryAfter)
+      retryAfter = String(remainingPlaybackSeconds(cooldown.until))
+    }
+    throw new RangeHttpError({ kind: 'http', host: new URL(resolvedUrl).host, status: response.status, retryAfter })
+  }
 
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '')
   if (!match) throw new Error('mp4 content-range missing')
@@ -392,7 +413,7 @@ async function writeRangeToFile(
       try {
         read = await reader.read()
       } catch (error) {
-        throw new RangeTransportError(error)
+        throw new RangeTransportError(error, new URL(chunk.resolvedUrl).host, 'body')
       }
       const { done, value } = read
       if (done) break
@@ -407,7 +428,7 @@ async function writeRangeToFile(
     await reader.cancel().catch(() => { /* 上游已经断开 */ })
     throw error
   }
-  if (received !== expected) throw new RangeTruncatedError('mp4 range truncated')
+  if (received !== expected) throw new RangeTransportError('MP4 分段提前结束', new URL(chunk.resolvedUrl).host, 'body')
   return received
 }
 
@@ -418,7 +439,9 @@ async function writeSequentialResponse(s: Session, chunk: RangeResponse): Promis
   const file = await fsp.open(s.file, 'w')
   try {
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        throw new RangeTransportError(error, new URL(chunk.resolvedUrl).host, 'body')
+      })
       if (done) break
       if (!value) continue
       if (s.written + value.byteLength > chunk.total) throw new Error('mp4 body overflow')
@@ -429,7 +452,7 @@ async function writeSequentialResponse(s: Session, chunk: RangeResponse): Promis
   } finally {
     await file.close()
   }
-  if (s.written !== chunk.total) throw new Error('mp4 body truncated')
+  if (s.written !== chunk.total) throw new RangeTransportError('MP4 文件提前结束', new URL(chunk.resolvedUrl).host, 'body')
 }
 
 /** 可被 session 中止唤醒的 sleep;中止时直接 resolve,让调用方紧接着的 fetch 自己因 signal 报错。 */
@@ -442,8 +465,8 @@ function staggerSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 function isChunkRetryable(error: unknown, attemptSignal: AbortSignal): boolean {
-  if (!net.isOnline()) return false
-  return attemptSignal.aborted || error instanceof RangeTransportError || error instanceof RangeTruncatedError
+  if (!net.isOnline() || error instanceof RangeHttpError) return false
+  return attemptSignal.aborted || error instanceof RangeTransportError
 }
 
 async function waitForChunkRetry(s: Session, attempt: number): Promise<number> {
@@ -506,16 +529,16 @@ async function writeParallelRanges(
       if (stopped || nextOffset >= regionLength) return null
       // 缓冲垫 = 连续前缀比播放器已消费位置领先多少。它同时决定「能不能跑远」和「块能多大」。
       const bufferAhead = Math.max(0, contiguousEnd - s.readThrough)
-      const urgent = bufferAhead < FRONTIER_URGENT_BYTES
+      const urgent = bufferAhead < (s.xifan ? COLD_START_BYTES : FRONTIER_URGENT_BYTES)
       // 两道闸都以字节计:只围绕最早缺口保留有界窗口(前面的慢块没完成时后面的 worker 在窗口边缘等),
       // 同时不比「已交给 Chromium 的位置」领先太多。**前沿告急时把窗口再收窄到一条窄带** ——
       // 让全部带宽都砸在播放器马上要吃的那几块上(理由见 FRONTIER_URGENT_BYTES)。
       const gapLimit = contiguousEnd + (urgent ? FRONTIER_BAND_BYTES : PREFETCH_WINDOW_BYTES)
-      const leadLimit = s.readThrough + PREFETCH_LEAD_BYTES
+      const leadLimit = s.readThrough + (s.xifan ? XIFAN_PREFETCH_LEAD_BYTES : PREFETCH_LEAD_BYTES)
       if (nextOffset < Math.min(gapLimit, leadLimit)) {
         const relStart = nextOffset
         // 告急时一律小块(掉队只赔 2.3s);富余时按缓冲垫厚度升档。
-        const want = urgent ? CHUNK_BYTES : chunkSizeAt(relStart - s.readThrough)
+        const want = urgent ? CHUNK_BYTES : s.xifan ? CHUNK_MID_BYTES : chunkSizeAt(relStart - s.readThrough)
         const len = Math.min(want, regionLength - relStart)
         nextOffset = relStart + len
         return { relStart, len }
@@ -565,13 +588,14 @@ async function writeParallelRanges(
           slotLastDataAt[workerIndex] = lastByteAt
         })
         received += progress.received
-        if (received !== len) throw new RangeTruncatedError('mp4 range truncated')
+        if (received !== len) throw new RangeTransportError('MP4 分段提前结束', new URL(chunk.resolvedUrl).host, 'body')
         return
       } catch (error) {
         received += progress.received // 已落盘的部分留着,下一次尝试从这里续
         if (
           s.ac.signal.aborted ||
-          attempt >= CHUNK_RETRY_LIMIT ||
+          attempt >= (s.xifan ? 1 : CHUNK_RETRY_LIMIT) ||
+          (s.xifan && received === 0) ||
           !isChunkRetryable(error, ctl.signal)
         ) throw error
         const waitMs = await waitForChunkRetry(s, attempt)
@@ -655,7 +679,8 @@ async function writeParallelRanges(
   // 否则 claimChunk 会把 [0, 首块长) 再分配给别人 —— 重复下载 + 铺不齐区间。
   nextOffset = exposeFirstProgressively ? contiguousEnd : first.end - first.start + 1
 
-  const workers = Math.min(FETCH_CONCURRENCY, Math.ceil((regionLength - nextOffset) / CHUNK_BYTES))
+  const concurrency = s.xifan ? XIFAN_FETCH_CONCURRENCY : FETCH_CONCURRENCY
+  const workers = Math.min(concurrency, Math.ceil((regionLength - nextOffset) / CHUNK_BYTES))
   await Promise.all(Array.from(
     { length: Math.max(workers, 1) },
     (_, index) => guard(index, !exposeFirstProgressively && index === 0 ? first : null),
@@ -673,19 +698,24 @@ async function writeParallelRanges(
 async function runFetchLoop(s: Session, target: string, headers: Record<string, string>): Promise<void> {
   try {
     const first = await openRange(s, target, headers, s.regionStart, s.regionStart + CHUNK_BYTES - 1, 0)
+    s.ac.signal.throwIfAborted()
     s.total = first.total
     s.ev.emit('progress')
     await fsp.mkdir(cacheDir(), { recursive: true })
-    // 首块的响应已经替我们跟完了 302,后续 5 个 worker 直接打 first.resolvedUrl,
+    // 首块已经跟完 302，后续 worker 直接用最终地址。
     // 不用每块都再解一次签名链——这份 302 延迟是实测过的、与带宽无关的固定开销。
     if (first.ranged) await writeParallelRanges(s, first.resolvedUrl, headers, first)
     else await writeSequentialResponse(s, first)
     s.done = true
   } catch (error) {
-    if (error instanceof RangeHttpError || error instanceof RangeTransportError) s.upstreamRejection = error
-    if (!s.ac.signal.aborted) {
+    if (error instanceof RangeHttpError || error instanceof RangeTransportError) {
+      s.upstreamRejection ??= error
+      if (!s.ac.signal.aborted && error.failure.kind !== 'cooldown') {
+        logError('media-cache', `#${s.seq} MP4 取流失败 · ${describeUpstreamMediaFailure(error.failure)}`)
+      }
+    } else if (!s.ac.signal.aborted) {
       const detail = error instanceof Error ? error.stack ?? error.message : String(error)
-      logError('media-cache', `#${s.seq} ${new URL(target).host} · Range 缓存失败 · ${detail}`)
+      logError('media-cache', `#${s.seq} ${new URL(target).host} · 处理 MP4 缓存失败 · ${detail}`)
     }
     s.failed = true
     s.ac.abort()
@@ -709,6 +739,7 @@ function ensureSession(
   start: number,
   headers: Record<string, string>,
   seq: number,
+  xifan: boolean,
 ): Session | null {
   if (current && current.key === target) {
     const s = current
@@ -725,6 +756,7 @@ function ensureSession(
     disposeMediaCache()
   }
   const s: Session = {
+    xifan,
     seq,
     key: target,
     file: join(cacheDir(), `play-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.part`),
@@ -815,6 +847,7 @@ export async function tryServeFromCache(
   rangeHeader: string | null,
   headers: Record<string, string>,
   isStale: () => boolean = () => false,
+  xifan = false,
 ): Promise<CachedResponse | typeof SUPERSEDED_SEEK | typeof MEDIA_CACHE_UPSTREAM_REJECTED | null> {
   let path: string
   try { path = new URL(target).pathname } catch { return null }
@@ -856,24 +889,27 @@ export async function tryServeFromCache(
   }
 
   if (isStale()) return SUPERSEDED_SEEK
-  const s = ensureSession(target, start, headers, mySeq)
+  if (xifan && current?.key === target && current.upstreamRejection) return MEDIA_CACHE_UPSTREAM_REJECTED
+  const s = ensureSession(target, start, headers, mySeq, xifan)
   if (!s) return null
 
-  // 等首个响应头落地(total 出来)或直接失败;失败就让调用方走直连。
-  const t0 = Date.now()
-  while (s.total === 0 && !s.failed && !s.done && Date.now() - t0 < 10_000) {
-    await new Promise<void>((resolve) => {
-      const done = (): void => { clearTimeout(timer); resolve() }
-      const timer = setTimeout(done, 200)
-      s.ev.once('progress', done)
-    })
+  // 首次取流已经在进行，响应头超时后必须终止它，不能让代理再取一遍。
+  const deadline = s.createdAt + FIRST_RANGE_HEADER_TIMEOUT_MS
+  while (s.total === 0 && !s.failed && !s.done && !s.ac.signal.aborted && Date.now() < deadline) {
+    await waitForProgress(s, Math.min(200, Math.max(1, deadline - Date.now())))
   }
+  if (isStale() || current !== s || (s.ac.signal.aborted && !s.failed)) return SUPERSEDED_SEEK
   if (s.failed) return s.upstreamRejection ? MEDIA_CACHE_UPSTREAM_REJECTED : null
   if (s.total === 0) {
-    if (!isStale() && !s.ac.signal.aborted) {
-      logInfo('media-cache', `#${s.seq} ${new URL(target).host} · 等待 Range 响应头超时，转交媒体代理`)
-    }
-    return null
+    const error = new RangeTransportError(
+      `等待 Range 响应头超过 ${FIRST_RANGE_HEADER_TIMEOUT_MS / 1000} 秒`, new URL(target).host, 'headers', 504,
+    )
+    s.upstreamRejection = error
+    s.failed = true
+    s.ac.abort()
+    s.ev.emit('progress')
+    logError('media-cache', `#${s.seq} MP4 取流失败 · ${describeUpstreamMediaFailure(error.failure)}`)
+    return MEDIA_CACHE_UPSTREAM_REJECTED
   }
 
   // s.total = 资源总长度(content-range 尾部的 `/N`)。本次响应从 start 一直给到文件尾,

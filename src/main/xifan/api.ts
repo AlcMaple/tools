@@ -4,30 +4,22 @@ import { netRequest } from '../shared/net-request'
 import { DESKTOP_USER_AGENT } from '../shared/download-types'
 import { RateLimiter } from '../shared/rate-limit'
 import { parseRetryAfter } from '../shared/http-client'
-import { logInfo } from '../shared/logger'
-import { NextClient, NEXT_ORIGIN, nextAnimeId, parseNextAuth } from '../../../web/shared/xifan-next'
-import { XifanPlaybackRequests, type XifanPlaybackCooldown } from './playback-requests'
+import { NextClient, NextError, NEXT_ORIGIN, nextAnimeId, parseNextAuth } from '../../../web/shared/xifan-next'
+import { xifanPlaybackRequests as playbackRequests } from './playback-state'
+import { PlaybackCooldownError } from './playback-requests'
 
 const authStore = new JsonStore<string>('xifan-next-auth.json', value => typeof value === 'string' ? value : '')
 const limiter = new RateLimiter({ minGapMs: 400, jitterMs: 200, name: 'xifan-next' })
-const signingLimiter = new RateLimiter({ minGapMs: 2000, jitterMs: 250, name: 'xifan-playback' })
-const cooldownStore = new JsonStore<XifanPlaybackCooldown | null>('xifan-playback-cooldown.json', (raw) => {
-  if (!raw || typeof raw !== 'object') return null
-  const { until, code } = raw as Partial<XifanPlaybackCooldown>
-  return typeof until === 'number' && Number.isSafeInteger(until) && typeof code === 'string' ? { until, code } : null
-})
-const playbackRequests = new XifanPlaybackRequests(
-  () => cooldownStore.current(),
-  (cooldown) => {
-    cooldownStore.set(cooldown)
-    logInfo('xifan', `播放地址签发限流（${cooldown.code}），冷却至 ${new Date(cooldown.until).toLocaleTimeString('zh-CN', { hour12: false })}`)
-  },
-  (signal) => signingLimiter.wait(signal),
-)
 let accountChanges = 0
 
 const client = new NextClient(async (url, method, headers, body, signal) => {
-  const response = await limiter.schedule(() => netRequest(url, { method, headers: { ...headers, 'User-Agent': DESKTOP_USER_AGENT, Referer: `${NEXT_ORIGIN}/` }, body, signal, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024, redirect: 'manual' }), signal)
+  const path = new URL(url).pathname
+  const response = await limiter.schedule(() => {
+    signal?.throwIfAborted()
+    if (path.startsWith('/anime/') || path.endsWith('/issue-web-playback')) playbackRequests.guard()
+    return netRequest(url, { method, headers: { ...headers, 'User-Agent': DESKTOP_USER_AGENT, Referer: `${NEXT_ORIGIN}/` },
+      body, signal, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024, redirect: 'manual' })
+  }, signal)
   const retry = parseRetryAfter(response.headers['retry-after'])
   return { status: response.status, body: response.body.toString('utf8'), retryAfter: retry === null ? undefined : String(retry) }
 }, async () => {
@@ -82,8 +74,21 @@ export async function logout(): Promise<XifanAuthStatus> { await changeAccount((
 export async function search(keyword: string): Promise<XifanSearchResult[] | { needs_captcha: true }> {
   return (await client.search(keyword)).map(h => ({ title: h.title, cover: h.cover, episode: h.episode, year: h.year, area: h.area, watch_url: `${NEXT_ORIGIN}/anime/${h.id}`, detail_url: `${NEXT_ORIGIN}/anime/${h.id}` }))
 }
+
+async function playbackDetail(id: number) {
+  playbackRequests.guard()
+  try {
+    return await client.detail(id)
+  } catch (error) {
+    if (error instanceof NextError && !(error instanceof PlaybackCooldownError) && error.status === 429) {
+      playbackRequests.recordCooldown('detail', error.code, error.retryAfter)
+    }
+    throw error
+  }
+}
+
 export async function watch(watchUrl: string, _preferCache = false): Promise<XifanWatchInfo> {
-  const detail = await client.detail(nextAnimeId(watchUrl))
+  const detail = await playbackDetail(nextAnimeId(watchUrl))
   const sources = detail.sources.map((source): XifanSource => {
     const titles = new Map<number, string>()
     for (const episode of source.episodes) {
@@ -117,12 +122,12 @@ export async function resolveEpPlaybackUrl(_template: string | null, epPage: str
   const sourceId = url.searchParams.get('sourceId')
   const sourceCode = url.searchParams.get('source')
   const keyFor = (line: number): string => `${id}:${ep}:${line}`
+  playbackRequests.guard()
   if (sourceId !== null && !forceRefresh) {
     const cached = playbackRequests.cachedAddress(session, keyFor(Number(sourceId)))
     if (cached) return cached
   }
-  playbackRequests.guard()
-  const detail = await client.detail(id)
+  const detail = await playbackDetail(id)
   signal?.throwIfAborted()
   if (session.aborted) throw new Error('稀饭登录状态已改变，请重新操作')
   const source = sourceId !== null ? detail.sources.find(s => s.id === Number(sourceId))

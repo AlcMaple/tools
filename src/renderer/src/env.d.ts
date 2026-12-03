@@ -15,6 +15,7 @@ import type { Project } from '../../../web/shared/order-judge-api'
 import type { QuoteState } from '../../../web/shared/order-judge-sheet'
 import type { Maintenance } from '../../../web/shared/order-judge-maintenance'
 import type { PlaybackBindingEntry } from '../../../web/shared/playback-binding'
+import type { MediaFailure, XifanPlaybackCooldown } from '../../shared/playback-status'
 
 export interface LibraryPath {
   path: string;
@@ -138,7 +139,7 @@ declare global {
       getDiskFree: () => Promise<{ free: number; total: number }>
       /** 离开播放页时收掉在线播放的缓冲(mp4 后台流 + HLS 分片预取)。 */
       releaseMedia: () => void
-      getMediaHttpFailure: (url: string) => Promise<{ status: number; retryAfter: string | null } | null>
+      getMediaFailure: (url: string, xifan?: boolean) => Promise<MediaFailure | null>
       pickFolder: () => Promise<string | null>
       /** 系统默认下载目录:没配自定义保存路径时所有下载器都回退到它,设置页要显示实际生效的路径。 */
       getDefaultDownloadsPath: () => Promise<string>
@@ -162,7 +163,7 @@ declare global {
       logError: (scope: string, message: string) => Promise<void>
       /** 性能探子数据,落到同一个 main.log(tag=perf)。 */
       logPerf: (message: string) => Promise<void>
-      logPlayback: (message: string) => void
+      logPlayback: (message: string, level?: 'info' | 'warn') => void
       /** 打开日志目录(设置→关于)。 */
       openLogDir: () => Promise<void>
     }
@@ -227,6 +228,7 @@ declare global {
       setCredentials: (email: string, password: string) => Promise<BgmCredentials>
     }
     xifanApi: {
+      playbackCooldown: () => Promise<XifanPlaybackCooldown | null>
       getCaptcha: () => Promise<{ image_b64: string }>
       verifyCaptcha: (code: string) => Promise<{ success: boolean }>
       /** 稀饭账号登录态(cookie 是否落地),不涉及令牌/密码明文。 */

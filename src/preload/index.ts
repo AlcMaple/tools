@@ -61,7 +61,7 @@ contextBridge.exposeInMainWorld('systemApi', {
   getDiskFree: () => ipcRenderer.invoke('system:disk-free'),
   // 离开播放页时收掉在线播放的缓冲(mp4 后台顺序流 + HLS 分片预取)。一次性通知,用 send。
   releaseMedia: () => ipcRenderer.send('media:release'),
-  getMediaHttpFailure: (url: string) => ipcRenderer.invoke('media:http-failure', url),
+  getMediaFailure: (url: string, xifan = false) => ipcRenderer.invoke('media:failure', url, xifan),
   pickFolder: () => ipcRenderer.invoke('system:pick-folder'),
   /** 系统默认下载目录 —— 用户没配保存路径时所有下载器都静默落到这里,设置页要显示实际生效的路径。 */
   getDefaultDownloadsPath: () => ipcRenderer.invoke('system:default-downloads'),
@@ -90,7 +90,7 @@ contextBridge.exposeInMainWorld('systemApi', {
   logError: (scope: string, message: string) => ipcRenderer.invoke('log:error', scope, message),
   // 性能探子数据,落到同一个 main.log(tag=perf)。
   logPerf: (message: string) => ipcRenderer.invoke('log:perf', message),
-  logPlayback: (message: string) => ipcRenderer.send('log:playback', message),
+  logPlayback: (message: string, level?: 'info' | 'warn') => ipcRenderer.send('log:playback', message, level),
   // 打开日志目录(设置→关于)。
   openLogDir: () => ipcRenderer.invoke('log:open-dir'),
 })
@@ -129,6 +129,7 @@ contextBridge.exposeInMainWorld('girigiriApi', {
 })
 
 contextBridge.exposeInMainWorld('xifanApi', {
+  playbackCooldown: () => ipcRenderer.invoke('xifan:playback-cooldown'),
   getCaptcha: () => ipcRenderer.invoke('xifan:captcha'),
   verifyCaptcha: (code: string) => ipcRenderer.invoke('xifan:verify', code),
   // 账号登录:登录态(cookie)存主进程 xifanSession,UI 只拿一个布尔。

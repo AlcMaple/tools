@@ -15,6 +15,7 @@
     "electron.vite.config.*",
     "src/main/**/*",
     "src/preload/**/*",
+    "src/shared/playback-status.ts",
     "web/shared/girigiri-next.ts",
     "web/shared/playback-binding.ts",
     "web/shared/cover-image.ts",

@@ -231,7 +231,11 @@ export class NextClient {
     const revision = this.revision
     const job = (async () => {
       const res = await this.request(`${NEXT_ORIGIN}/anime/${id}`, 'GET', undefined, auth)
-      if (res.status !== 200) throw new NextError(`HTTP_${res.status}`, `稀饭详情返回 HTTP ${res.status}`, res.status)
+      if (res.status !== 200) {
+        const wait = Number(res.retryAfter ?? NaN)
+        throw new NextError(`HTTP_${res.status}`, `稀饭详情返回 HTTP ${res.status}`, res.status,
+          Number.isFinite(wait) && wait >= 0 ? wait : null)
+      }
       const value = parseNextDetail(res.body, id)
       if (revision !== this.revision) throw new Error('稀饭登录状态已改变，请重新操作')
       if (this.details.size >= 100) this.details.delete(this.details.keys().next().value as number)

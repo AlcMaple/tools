@@ -25,6 +25,7 @@
   },
   "include": [
     "src/renderer/src/**/*",
+    "src/shared/playback-status.ts",
     "web/shared/girigiri-next.ts",
     "web/shared/playback-binding.ts",
     "web/shared/xifan-next.ts",

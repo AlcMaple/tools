@@ -1,12 +1,15 @@
 import { NextError } from '../../../web/shared/xifan-next'
+import { remainingPlaybackSeconds, xifanRateLimitStageName, type XifanPlaybackCooldown, type XifanRateLimitStage } from '../../shared/playback-status'
 
 const ADDRESS_REUSE_MS = 60_000
 const MAX_ADDRESSES = 64
 const DEFAULT_COOLDOWN_SECONDS = 60
 
-export interface XifanPlaybackCooldown {
-  until: number
-  code: string
+export class PlaybackCooldownError extends NextError {
+  constructor(cooldown: XifanPlaybackCooldown, now: number) {
+    super(cooldown.code, `稀饭${xifanRateLimitStageName[cooldown.stage]}仍在冷却`, 429,
+      remainingPlaybackSeconds(cooldown.until, now))
+  }
 }
 
 interface PendingAddress {
@@ -41,12 +44,29 @@ export class XifanPlaybackRequests {
     return undefined
   }
 
-  guard(): void {
+  activeCooldown(): XifanPlaybackCooldown | null {
     const cooldown = this.readCooldown()
-    const remaining = cooldown ? Math.ceil((cooldown.until - this.now()) / 1000) : 0
-    if (cooldown && remaining > 0) {
-      throw new NextError(cooldown.code, '稀饭播放地址签发仍在冷却', 429, remaining)
-    }
+    return cooldown && cooldown.until > this.now() ? cooldown : null
+  }
+
+  guard(): void {
+    const cooldown = this.activeCooldown()
+    if (cooldown) throw new PlaybackCooldownError(cooldown, this.now())
+  }
+
+  recordCooldown(stage: XifanRateLimitStage, code: string, retryAfter: number | null): XifanPlaybackCooldown {
+    const now = this.now()
+    const seconds = retryAfter !== null && Number.isFinite(retryAfter) && retryAfter >= 0
+      ? Math.max(1, Math.ceil(retryAfter))
+      : DEFAULT_COOLDOWN_SECONDS
+    const advisedUntil = now + seconds * 1000
+    const until = Number.isSafeInteger(advisedUntil) && advisedUntil <= 8.64e15
+      ? advisedUntil : now + DEFAULT_COOLDOWN_SECONDS * 1000
+    const active = this.activeCooldown()
+    if (active && active.until >= until) return active
+    const cooldown = { until, code, stage }
+    this.writeCooldown(cooldown)
+    return cooldown
   }
 
   async resolve(
@@ -57,9 +77,9 @@ export class XifanPlaybackRequests {
     signal?: AbortSignal,
   ): Promise<string> {
     signal?.throwIfAborted()
+    this.guard()
     const cached = this.cachedAddress(session, key)
     if (cached && !forceRefresh) return cached
-    this.guard()
 
     let addresses = this.sessions.get(session)
     if (!addresses) {
@@ -90,17 +110,10 @@ export class XifanPlaybackRequests {
         cache.set(key, { url, until: this.now() + ADDRESS_REUSE_MS })
         return url
       } catch (error) {
-        if (!(error instanceof NextError) || (error.status !== 429 && error.code !== 'rate_limited')) throw error
-        const seconds = error.retryAfter !== null && error.retryAfter >= 0
-          ? Math.max(1, Math.ceil(error.retryAfter))
-          : DEFAULT_COOLDOWN_SECONDS
-        const now = this.now()
-        const until = now + seconds * 1000
-        this.writeCooldown({
-          until: Number.isSafeInteger(until) && until <= 8.64e15 ? until : now + DEFAULT_COOLDOWN_SECONDS * 1000,
-          code: error.code,
-        })
-        throw new NextError(error.code, error.message, 429, error.retryAfter)
+        if (!(error instanceof NextError) || error instanceof PlaybackCooldownError
+          || (error.status !== 429 && error.code !== 'rate_limited')) throw error
+        const cooldown = this.recordCooldown('signing', error.code, error.retryAfter)
+        throw new NextError(error.code, error.message, 429, remainingPlaybackSeconds(cooldown.until, this.now()))
       }
     })
     // 必须等上一笔签发收到响应再放行，已排队的请求也要看到刚返回的 429。

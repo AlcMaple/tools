@@ -8,6 +8,7 @@ import { downloadSingleEp, cleanupParts } from '../xifan/download'
 import { xifanScheduler } from '../shared/download-scheduler'
 import { SiteQueueRegistry, newTaskId } from '../shared/site-download-queue'
 import { NextError } from '../../../web/shared/xifan-next'
+import { xifanPlaybackRequests } from '../xifan/playback-state'
 
 interface XifanPayload {
   templates: string[]
@@ -49,12 +50,18 @@ async function playbackReply<T>(request: Promise<T>): Promise<T> {
   } catch (error) {
     if (!(error instanceof NextError)) throw error
     // Electron 通过 invoke 只传错误消息，源站的状态和等待时间须随消息一起传。
-    const retryAfter = error.retryAfter && error.retryAfter > 0 ? ` · Retry-After ${Math.ceil(error.retryAfter)}s` : ''
-    throw new Error(`${error.message}（HTTP ${error.status} · ${error.code}${retryAfter}）`, { cause: error })
+    const status = `HTTP ${error.status}`
+    const details: string[] = []
+    if (!error.message.includes(status)) details.push(status)
+    if (error.code !== `HTTP_${error.status}`) details.push(error.code)
+    if (error.retryAfter !== null && error.retryAfter > 0) details.push(`Retry-After ${Math.ceil(error.retryAfter)}s`)
+    const suffix = details.length ? `（${details.join(' · ')}）` : ''
+    throw new Error(`${error.message}${suffix}`, { cause: error })
   }
 }
 
 export function registerXifanIpc(): void {
+  ipcMain.handle('xifan:playback-cooldown', () => xifanPlaybackRequests.activeCooldown())
   ipcMain.handle('xifan:captcha', async () => getCaptcha())
   ipcMain.handle('xifan:verify', async (_event, code: string) => verifyCaptcha(code))
   ipcMain.handle('xifan:search', async (_event, keyword: string) => search(keyword))

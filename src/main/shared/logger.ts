@@ -126,13 +126,13 @@ export function registerLogIpc(): void {
   ipcMain.handle('log:perf', (_event, message: unknown) => {
     logInfo('perf', String(message))
   })
-  ipcMain.on('log:playback', (_event, message: unknown) => {
+  ipcMain.on('log:playback', (_event, message: unknown, level: unknown) => {
     if (typeof message !== 'string') return
     // 源站的错误可能带签名地址，终端只需记录媒体域名和错误原因。
     const text = message.replace(/(?:https?|mtmedia):\/\/[^\s)）"<>]+/gi, (value) => {
       try { return new URL(value).host } catch { return '[地址]' }
     }).replace(/[\r\n]+/g, ' ')
-    logInfo('playback', text.slice(0, 1200))
+    emit(level === 'warn' ? 'WARN' : 'INFO', 'playback', text.slice(0, 1200))
   })
   ipcMain.handle('log:open-dir', () => openLogDir())
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { NextError } from '../web/shared/xifan-next'
-import { XifanPlaybackRequests, type XifanPlaybackCooldown } from '../src/main/xifan/playback-requests'
+import { XifanPlaybackRequests } from '../src/main/xifan/playback-requests'
+import { formatPlaybackWait, type XifanPlaybackCooldown } from '../src/shared/playback-status'
 
 const inspect = (status: number, retryAfter?: number) => (error: unknown): boolean =>
   error instanceof NextError && error.status === status && (retryAfter === undefined || error.retryAfter === retryAfter)
@@ -44,7 +45,8 @@ async function run(): Promise<void> {
   reply429()
   await failureChecks
   assert.equal(calls, 4)
-  assert.equal(await requests.resolve(account.signal, 'ep1:line1', sign, false), 'https://fixture.invalid/clip.mp4?signature=3')
+  await assert.rejects(requests.resolve(account.signal, 'ep1:line1', sign, false), inspect(429, 811))
+  assert.equal(calls, 4)
   const reopened = restart()
   await assert.rejects(reopened.resolve(new AbortController().signal, 'ep2:line1', sign, false), inspect(429, 811))
   moveClock(810)
@@ -95,7 +97,35 @@ async function run(): Promise<void> {
   assert.equal(failedRequests, 1)
   await reopened.resolve(switched.signal, 'ep10:line1', sign, false)
   assert.equal(calls, 9)
-  console.log('PASS: 同集并发合并、有效地址复用、强制刷新、冷却阻断排队和重启、取消订阅、账号隔离、503 无自动重试')
+
+  const mediaWait = reopened.recordCooldown('media', 'HTTP_429', 2321)
+  assert.equal(mediaWait.stage, 'media')
+  assert.equal(formatPlaybackWait(2321), '38 分 41 秒')
+  assert.equal(reopened.recordCooldown('signing', 'HTTP_429', 60).until, mediaWait.until)
+  await assert.rejects(restart().resolve(switched.signal, 'ep10:line1', sign, false), inspect(429, 2321))
+  await assert.rejects(reopened.resolve(switched.signal, 'ep10:line2', sign, true), inspect(429, 2321))
+  moveClock(2321)
+  assert.equal(reopened.activeCooldown(), null)
+  await setImmediate()
+  assert.equal(calls, 9)
+  await reopened.resolve(switched.signal, 'ep10:line1', sign, false)
+  assert.equal(calls, 10)
+
+  const late = setup()
+  let continueSign!: () => void
+  const delayed = late.requests.resolve(switched.signal, 'late', async () => {
+    await new Promise<void>(resolve => { continueSign = resolve })
+    late.requests.guard()
+    return 'https://fixture.invalid/late.mp4'
+  }, false)
+  const blocked = assert.rejects(delayed, inspect(429, 2321))
+  await setImmediate()
+  const originalLimit = late.requests.recordCooldown('media', 'HTTP_429', 2321)
+  late.moveClock(0.1)
+  continueSign()
+  await blocked
+  assert.equal(late.requests.activeCooldown()?.until, originalLimit.until)
+  console.log('PASS: 签发合并和取消、账号隔离、签发与取流共用冷却、缓存地址和重启仍受限、倒计时结束后不自动请求')
 }
 
 void run().catch((error: unknown) => {
