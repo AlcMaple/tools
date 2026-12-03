@@ -1,12 +1,10 @@
-# 如何发布 MapleTools
+# 如何发布番外小站桌面版
 
 ## 发布流程概览
 
-发布由 GitHub Actions 自动完成。你只需要做三件事：
+推送本次版本的 tag 后，[正式工作流](../../.github/workflows/release.yml) 会在 GitHub Actions 构建 Windows x64 和 macOS Apple Silicon 安装包，汇总成发布草稿。核对草稿后，手动将它发布为 **Latest**
 
-1. 写好 release notes
-2. 推一个 `v*` tag
-3. Actions 跑完后，编辑 draft release 并发布
+Windows 使用 `windows-latest`，macOS 使用 `macos-15`。这里的系统版本指 GitHub 提供的打包环境
 
 ---
 
@@ -18,90 +16,90 @@
 | 新增了功能 | 递增 MINOR，如 `v0.2.0` | Latest |
 | 紧急修复刚发布版本的严重 bug | 递增 PATCH | Latest |
 
-正式版统一打 **Latest**。Windows 支持应用内更新；macOS 需手动下载安装包。
+正式版统一设为 **Latest**。Windows 支持应用内更新，macOS 请下载 DMG 手动安装
 
 ---
 
 ## 发布步骤
 
-### 第一步：写 release notes
+### 1. 准备版本文件
 
-在 `docs/release-notes/` 下新建本次版本的 md 文件，如 `v0.1.1.md`。
+核对这四个文件的版本号一致
 
-参考 [v0.1.0.md](../release-notes/v0.1.0.md) 的格式：标题含版本号和日期，分"新增 / 优化 / 修复"三节，只写本版变更。
+- `package.json`
+- `package-lock.json`
+- `update-manifest.json`，可用 `npm run sync:manifest` 同步版本号
+- `docs/release-notes/vX.Y.Z.md`，沿用 [v0.18.0 的发布说明](../release-notes/v0.18.0.md) 格式，按「新增 / 优化 / 修复」写本版变更，并保留升级相关的提示
 
-### 第二步：推 tag，触发构建
+如果桌面功能依赖新版网页版接口，例如片源双向同步，先部署并验证网页版服务，再发布桌面版
 
-```bash
-# 确保本地代码已 push
-git push
+### 2. 推送本次版本的 tag
 
-# 打 tag 并推送（Windows x64 + macOS arm64 并行构建，约 10 分钟）
-git tag v0.1.1
-git push --tags
+发版提交推送到 `origin/main` 后，在仓库根目录核对工作区、提交和标签。将 `vX.Y.Z` 换成本次要发布的版本
+
+```powershell
+$tag = 'vX.Y.Z'
+git status --short --branch
+git rev-parse HEAD
+git ls-remote origin refs/heads/main "refs/tags/$tag"
 ```
 
-### 第三步：等 Actions 跑完
+确认工作区干净、本地 `HEAD` 与远端 `main` 的 SHA 一致、远端尚无该版本的 tag，然后执行
 
-去 GitHub → Actions 页面确认两个 build job 都绿了。
+```powershell
+git tag $tag
+git push origin "refs/tags/$tag"
+```
 
-### 第四步：编辑 draft release
+### 3. 核对构建和发布草稿
 
-Actions 成功后会自动创建一个 draft release。点铅笔图标编辑：
+在 GitHub 的 **Actions → Release** 打开该 tag 的运行记录。流程先构建离线索引，再并行打包 Windows 和 macOS，最后由 `release` 任务创建草稿并执行 **Verify release assets**
 
-- **Title**：`0.1.1 (YYYY-MM-DD)`（不带 v）
-- **Body**：把对应 release notes md 的内容粘贴进来
-- **勾选 Set as the latest release**
+到 [Releases](https://github.com/AlcMaple/tools/releases) 核对草稿里的 8 个产物
 
-### 第五步：点 Publish release
+| 平台 | 安装包 | 配套文件 |
+|---|---|---|
+| Windows x64 | `.exe` | `.exe.blockmap`、`latest.yml` |
+| macOS Apple Silicon | `.dmg`、`.zip` | `.dmg.blockmap`、`.zip.blockmap`、`latest-mac.yml` |
 
-发布后 GitHub 仓库主页侧栏会出现 Release 入口，Watch 了仓库的用户会收到通知。
+核对安装包里的版本、资产大小和两份清单的 `version`、`files` 引用。手动合并产物时，另外用清单里的 SHA-512 对照安装包，并确认两端都来自同一个 tag 对应的提交
+
+### 4. 发布并验证更新入口
+
+在草稿中把标题设为 `X.Y.Z (YYYY-MM-DD)`，正文使用对应 `vX.Y.Z.md`，勾选 **Set as the latest release** 后点击 **Publish release**
+
+确认 [Latest 页面](https://github.com/AlcMaple/tools/releases/latest) 显示本版，且 [Windows 更新清单](https://github.com/AlcMaple/tools/releases/latest/download/latest.yml) 和 [macOS 更新清单](https://github.com/AlcMaple/tools/releases/latest/download/latest-mac.yml) 的 `version` 同步切到新版本
 
 ---
 
 ## 打错 tag 怎么办
 
-如果尚未发布的 tag 打在了错误的 commit 上，需要修正标签：
+只修正尚未公开发布且确认指向错误提交的 tag。先在 Actions 取消该 tag 触发的运行，确认正确的提交后再重建该标签。已公开的版本用新版本号发布修复
 
-```bash
-# 删本地 tag
-git tag -d v0.1.1
-
-# 删远端 tag（会同时取消 Actions 触发）
-git push origin :refs/tags/v0.1.1
-
-# 修好问题，重新打
-git tag v0.1.1
-git push --tags
+```powershell
+git tag -d $tag
+git push origin ":refs/tags/$tag"
+git tag $tag
+git push origin "refs/tags/$tag"
 ```
 
 ---
 
-## 构建成功、但最后「Create draft release」失败（Not Found）
+## v0.18.0 的 macOS 补构建
 
-**现象**：两个 build job(Windows / macOS)全绿、包都造好了，只有汇总的 `release` job 挂在
-`Create draft release` 这步，注解报 `Not Found - .../releases/assets#update-a-release-asset`，
-往往十几秒就失败。（v0.12.0 / run#20 踩过一次。）
+GitHub 在 2026 年 11 月 2 日停用了 `macos-14`。v0.18.0 的原任务完成了 Windows 构建，macOS 任务被取消，依赖两端构建的 `release` 任务因此跳过。重跑原任务仍会读取原标签里的工作流配置。 [GitHub 停用公告](https://github.blog/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement/) · [原构建记录](https://github.com/AlcMaple/tools/actions/runs/47053361987)
 
-**先看完整日志与资产核验，不要只看红叉**。v0.16.3 / run#30 两个平台构建成功，
-上传日志同时出现两个 `builder-debug.yml`，随后资产更新报 404，但最后核验确认 8 个必需资产齐全。
-旧 workflow 的 `*.yml` 把两端同名调试文件都收进来；当前已改为只收集 `latest.yml` 与 `latest-mac.yml`。
-历史记录将 404 归因为同步延迟，不能直接套用到后续失败。Node.js 弃用警告不是本次失败原因。
+这次用 `macos-15` 补构建了同一个 `v0.18.0` 提交，在 GitHub Actions 中复用已成功的 Windows 产物，校验后创建草稿并设为 Latest。正式工作流现已切换到 `macos-15`，新标签按上面的常规流程发布。 [macOS 补构建](https://github.com/AlcMaple/tools/actions/runs/47054386623) · [草稿汇总](https://github.com/AlcMaple/tools/actions/runs/47058744338) · [v0.18.0 发布页](https://github.com/AlcMaple/tools/releases/tag/v0.18.0)
 
-**处理流程（不用重打 tag、不用重新构建）**：
+## 「Create draft release」返回 404
 
-1. 查看 `Verify release assets` 与草稿：本版 exe/dmg/zip、各自 blockmap、两份 latest 清单共 8 个必需资产，核对版本、大小和清单引用。
-2. 资产齐全时保留草稿，补齐标题与 release notes 后按正常流程发布；不必为红叉重新构建。
-3. 资产缺失时先定位原因，再重跑失败的 `release` job，复用 artifact（保留 7 天）。
-   重跑使用原 tag 的 workflow，本地修改不会修正旧 run；不要随意删草稿或重打 tag。
+两端构建成功后，先查看 `Verify release assets` 和 GitHub 草稿。草稿里 8 个产物齐全且校验通过，就按第 4 步发布。产物缺失时，先按日志排查，再重跑失败的 `release` 任务，复用保留 7 天的构建产物
 
-同名资产等确定性问题应修正上传范围，不能靠反复重试掩盖。
+v0.16.3 曾在上传同名 `builder-debug.yml` 后报 404，实际核对时 8 个必需资产都已上传。现在工作流从 YAML 文件中只收集 `latest.yml` 和 `latest-mac.yml`，其他 404 应按当次上传日志判断
 
 ---
 
 ## 注意事项
 
-- `.npmrc` 里有国内镜像配置，CI 会在构建前自动清空它（见 workflow）。本地开发不受影响。
-- 不需要 Windows 电脑，构建全在 GitHub Actions 云端完成。
-- 推送新 tag 会触发发布；已有 run 可重跑失败 job，无需删掉重打 tag。
-- draft release 随时可以编辑，但 tag 一旦发布出去就不要改名。
+- CI 在各自的临时环境里清空 `.npmrc` 镜像配置，再安装桌面依赖
+- 两个平台均由 GitHub Actions 云端构建和上传，补齐缺失产物时也可在 Actions 内汇总

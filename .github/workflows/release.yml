@@ -42,7 +42,7 @@ jobs:
           - os: windows-latest
             platform: windows
             arch: x64
-          - os: macos-14
+          - os: macos-15
             platform: macos
             arch: arm64
 
