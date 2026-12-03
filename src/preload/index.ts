@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('systemApi', {
   getDiskFree: () => ipcRenderer.invoke('system:disk-free'),
   // 离开播放页时收掉在线播放的缓冲(mp4 后台顺序流 + HLS 分片预取)。一次性通知,用 send。
   releaseMedia: () => ipcRenderer.send('media:release'),
+  getMediaHttpFailure: (url: string) => ipcRenderer.invoke('media:http-failure', url),
   pickFolder: () => ipcRenderer.invoke('system:pick-folder'),
   /** 系统默认下载目录 —— 用户没配保存路径时所有下载器都静默落到这里,设置页要显示实际生效的路径。 */
   getDefaultDownloadsPath: () => ipcRenderer.invoke('system:default-downloads'),
@@ -88,6 +89,7 @@ contextBridge.exposeInMainWorld('systemApi', {
   logError: (scope: string, message: string) => ipcRenderer.invoke('log:error', scope, message),
   // 性能探子数据,落到同一个 main.log(tag=perf)。
   logPerf: (message: string) => ipcRenderer.invoke('log:perf', message),
+  logPlayback: (message: string) => ipcRenderer.send('log:playback', message),
   // 打开日志目录(设置→关于)。
   openLogDir: () => ipcRenderer.invoke('log:open-dir'),
 })

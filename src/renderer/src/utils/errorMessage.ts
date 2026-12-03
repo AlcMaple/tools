@@ -29,6 +29,20 @@ export function friendlyError(err: unknown): FriendlyError {
   const msg = unwrap(raw)
   const lower = msg.toLowerCase()
 
+  if (msg === '稀饭当前线路取流失败') {
+    return { title: msg, hint: '可以重试当前线路或切换到其他线路', raw: msg }
+  }
+  if (msg === '稀饭暂无可播放集数') {
+    return { title: msg, hint: '可以切换其他播放源', raw: msg }
+  }
+  if (msg.startsWith('稀饭这条线路尚未提供')) {
+    return {
+      title: '这条稀饭线路暂缺本集',
+      hint: '可以选择其他线路或播放已提供的集数',
+      raw: msg,
+    }
+  }
+
   // 各站适配器在「站点不可达 / 结构变了」时打的标记。必须排在通用分类**之前**匹配。
   if (msg.startsWith('AOWU_UNREACHABLE')) {
     return {
@@ -278,7 +292,21 @@ export function friendlyError(err: unknown): FriendlyError {
       }
       return { title: '服务器异常', hint: `网站暂时有问题（HTTP ${code}），不是你的操作问题`, raw: msg }
     }
-    if (code === 429) return { title: '请求太频繁', hint: '被网站限流了，歇一会儿再试', raw: msg }
+    if (code === 429) {
+      const waitSeconds = Number(/\bRetry-After (\d+)s\b/.exec(msg)?.[1])
+      let wait = ''
+      if (Number.isSafeInteger(waitSeconds)) {
+        const minutes = Math.floor(waitSeconds / 60)
+        const seconds = waitSeconds % 60
+        if (minutes === 0) wait = `${seconds} 秒`
+        else wait = seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`
+      }
+      return {
+        title: msg.startsWith('稀饭') ? '稀饭限制了请求' : '请求太频繁',
+        hint: wait ? `站点建议等待 ${wait}后再试（HTTP 429）` : '被网站限流了，歇一会儿再试',
+        raw: msg,
+      }
+    }
     if (code === 403) return { title: '被网站拒绝', hint: '网站拒绝访问（HTTP 403），可能需要刷新验证码或换个时间再试', raw: msg }
     if (code === 404) return { title: '找不到资源', hint: '这个条目在网站上可能已被删除或链接变了', raw: msg }
     return { title: '网站返回错误', hint: `HTTP ${code}，通常是网站那边的问题`, raw: msg }

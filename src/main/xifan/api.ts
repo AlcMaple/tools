@@ -3,14 +3,16 @@ import { JsonStore } from '../shared/json-store'
 import { netRequest } from '../shared/net-request'
 import { DESKTOP_USER_AGENT } from '../shared/download-types'
 import { RateLimiter } from '../shared/rate-limit'
+import { parseRetryAfter } from '../shared/http-client'
 import { NextClient, NEXT_ORIGIN, nextAnimeId, parseNextAuth } from '../../../web/shared/xifan-next'
 
 const authStore = new JsonStore<string>('xifan-next-auth.json', value => typeof value === 'string' ? value : '')
 const limiter = new RateLimiter({ minGapMs: 400, jitterMs: 200, name: 'xifan-next' })
+
 const client = new NextClient(async (url, method, headers, body, signal) => {
   const response = await limiter.schedule(() => netRequest(url, { method, headers: { ...headers, 'User-Agent': DESKTOP_USER_AGENT, Referer: `${NEXT_ORIGIN}/` }, body, signal, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024, redirect: 'manual' }))
-  const retry = response.headers['retry-after']
-  return { status: response.status, body: response.body.toString('utf8'), retryAfter: Array.isArray(retry) ? retry[0] : retry }
+  const retry = parseRetryAfter(response.headers['retry-after'])
+  return { status: response.status, body: response.body.toString('utf8'), retryAfter: retry === null ? undefined : String(retry) }
 }, async () => {
   const encrypted = await authStore.read()
   if (!encrypted) return null
@@ -38,6 +40,7 @@ export interface XifanSource {
   ep1: string
   epPage: string
   epLabels: string[]
+  episodeNumbers: number[]
 }
 export interface XifanWatchInfo { title: string; id: string; total: number; sources: XifanSource[] }
 export interface XifanAuthStatus { loggedIn: boolean }
@@ -59,9 +62,27 @@ export async function search(keyword: string): Promise<XifanSearchResult[] | { n
 }
 export async function watch(watchUrl: string, _preferCache = false): Promise<XifanWatchInfo> {
   const detail = await client.detail(nextAnimeId(watchUrl))
+  const sources = detail.sources.map((source): XifanSource => {
+    const titles = new Map<number, string>()
+    for (const episode of source.episodes) {
+      if (!titles.has(episode.number)) titles.set(episode.number, episode.title)
+    }
+    const episodeNumbers = [...titles.keys()].sort((a, b) => a - b)
+    return {
+      idx: source.id,
+      name: source.name,
+      template: null,
+      ep1: '',
+      epPage: `${NEXT_ORIGIN}/anime/${detail.id}?sourceId=${source.id}&episode={ep}`,
+      epLabels: Array.from({ length: Math.max(0, ...episodeNumbers) }, (_, i) => titles.get(i + 1) ?? '暂无资源'),
+      episodeNumbers,
+    }
+  })
   return {
-    title: detail.title, id: String(detail.id), total: Math.max(0, ...detail.sources.flatMap(s => s.episodes.map(e => e.number))),
-    sources: detail.sources.map(s => ({ idx: s.id, name: s.name, template: null, ep1: '', epPage: `${NEXT_ORIGIN}/anime/${detail.id}?sourceId=${s.id}&episode={ep}`, epLabels: Array.from({ length: Math.max(0, ...s.episodes.map(e => e.number)) }, (_, i) => s.episodes.find(e => e.number === i + 1)?.title ?? '暂无资源') })),
+    title: detail.title,
+    id: String(detail.id),
+    total: Math.max(0, ...sources.map(source => source.epLabels.length)),
+    sources,
   }
 }
 export async function resolveEpPlaybackUrl(_template: string | null, epPage: string, ep: number, forceRefresh = false): Promise<string | null> {
@@ -74,6 +95,7 @@ export async function resolveEpPlaybackUrl(_template: string | null, epPage: str
     : url.searchParams.has('source') ? detail.sources.find(s => s.code === url.searchParams.get('source'))
     : detail.sources[0]
   if (!source) throw new Error('该稀饭线路已调整，请重新选择线路')
+  if (!source.episodes.some(episode => episode.number === ep)) throw new Error('稀饭这条线路尚未提供该集')
   return (await client.playback(id, ep, source.id)).url
 }
 export async function resolveEpRealUrl(epPage: string, ep: number): Promise<string | null> { return resolveEpPlaybackUrl(null, epPage, ep) }

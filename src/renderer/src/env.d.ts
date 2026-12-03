@@ -137,6 +137,7 @@ declare global {
       getDiskFree: () => Promise<{ free: number; total: number }>
       /** 离开播放页时收掉在线播放的缓冲(mp4 后台流 + HLS 分片预取)。 */
       releaseMedia: () => void
+      getMediaHttpFailure: (url: string) => Promise<{ status: number; retryAfter: string | null } | null>
       pickFolder: () => Promise<string | null>
       /** 系统默认下载目录:没配自定义保存路径时所有下载器都回退到它,设置页要显示实际生效的路径。 */
       getDefaultDownloadsPath: () => Promise<string>
@@ -160,6 +161,7 @@ declare global {
       logError: (scope: string, message: string) => Promise<void>
       /** 性能探子数据,落到同一个 main.log(tag=perf)。 */
       logPerf: (message: string) => Promise<void>
+      logPlayback: (message: string) => void
       /** 打开日志目录(设置→关于)。 */
       openLogDir: () => Promise<void>
     }

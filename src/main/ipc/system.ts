@@ -4,7 +4,7 @@ import { statfs } from 'fs/promises'
 import { JsonStore } from '../shared/json-store'
 import { disposeMediaCache } from '../shared/media-cache'
 import { disposeHlsPrefetch } from '../shared/hls-prefetch'
-import { disposeMediaProxyRequests } from '../shared/media-proxy'
+import { disposeMediaProxyRequests, getMediaHttpFailure } from '../shared/media-proxy'
 
 // 默认关闭 —— 与 OS 惯例一致(× 就是真的退出),新用户不会被「看似关了其实还在跑」困惑。
 let appMinimizeOnClose = false
@@ -153,6 +153,8 @@ export function registerSystemIpc(): void {
     disposeHlsPrefetch()
     disposeMediaProxyRequests()
   })
+  ipcMain.handle('media:http-failure', (_event, target: unknown) =>
+    typeof target === 'string' ? getMediaHttpFailure(target) : null)
 
   ipcMain.handle('system:history-read', () => historyStore.read())
 

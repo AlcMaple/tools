@@ -21,6 +21,7 @@ import { promises as fsp, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { sleep } from './http-client'
+import { logError, logInfo } from './logger'
 
 /**
  * 看门狗只是兜底 —— 回收靠三条确定性路径(换集/换源、media:release、before-quit + 启动 sweep)。
@@ -148,8 +149,7 @@ interface Session {
   total: number
   done: boolean
   failed: boolean
-  /** 首个 / 分块请求拿到确定 HTTP 失败；代理不得再把同一请求直连重发。 */
-  upstreamRejected: boolean
+  upstreamRejection: RangeHttpError | RangeTransportError | null
   ac: AbortController
   ev: EventEmitter
   lastReadAt: number
@@ -292,8 +292,8 @@ interface RangeResponse {
 }
 
 class RangeHttpError extends Error {
-  constructor(readonly status: number) {
-    super(`mp4 range status ${status}`)
+  constructor(readonly status: number, readonly retryAfter: string | null) {
+    super(`MP4 Range HTTP ${status}`)
   }
 }
 
@@ -304,6 +304,12 @@ class RangeTransportError extends Error {
 }
 
 class RangeTruncatedError extends Error {}
+
+export function getCachedMediaHttpFailure(target: string): { status: number; retryAfter: string | null } | null {
+  const error = current?.key === target ? current.upstreamRejection : null
+  if (!(error instanceof RangeHttpError) || error.status < 400 || error.status >= 600) return null
+  return { status: error.status, retryAfter: error.retryAfter }
+}
 
 type CacheFile = Awaited<ReturnType<typeof fsp.open>>
 
@@ -335,7 +341,7 @@ async function openRange(
     }
     return { response, start: 0, end: total - 1, total, ranged: false, resolvedUrl }
   }
-  if (response.status !== 206) throw new RangeHttpError(response.status)
+  if (response.status !== 206) throw new RangeHttpError(response.status, response.headers.get('retry-after'))
 
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '')
   if (!match) throw new Error('mp4 content-range missing')
@@ -663,10 +669,7 @@ async function writeParallelRanges(
   if (s.written !== regionLength) throw new Error('media cache has a range gap')
 }
 
-/**
- * 后台预抓失败不做自动重试;首个响应失败时调用方仍可回落直连,已经开始播放后则让
- * <video> 收到流错误并走现有换线路路径。换集/收摊的 abort 也在这里统一结束。
- */
+// 已知上游拒绝由代理传回，避免从缓存失败分支再直连请求同一份媒体。
 async function runFetchLoop(s: Session, target: string, headers: Record<string, string>): Promise<void> {
   try {
     const first = await openRange(s, target, headers, s.regionStart, s.regionStart + CHUNK_BYTES - 1, 0)
@@ -679,7 +682,11 @@ async function runFetchLoop(s: Session, target: string, headers: Record<string, 
     else await writeSequentialResponse(s, first)
     s.done = true
   } catch (error) {
-    s.upstreamRejected = error instanceof RangeHttpError || error instanceof RangeTransportError
+    if (error instanceof RangeHttpError || error instanceof RangeTransportError) s.upstreamRejection = error
+    if (!s.ac.signal.aborted) {
+      const detail = error instanceof Error ? error.stack ?? error.message : String(error)
+      logError('media-cache', `#${s.seq} ${new URL(target).host} · Range 缓存失败 · ${detail}`)
+    }
     s.failed = true
     s.ac.abort()
   } finally {
@@ -727,7 +734,7 @@ function ensureSession(
     total: 0,
     done: false,
     failed: false,
-    upstreamRejected: false,
+    upstreamRejection: null,
     ac: new AbortController(),
     ev: new EventEmitter(),
     lastReadAt: Date.now(),
@@ -749,8 +756,8 @@ function ensureSession(
   // 拖动进度条造成的 —— 拖动会换偏移,但那时用户是有操作的。
   buildsForKey = target === lastBuiltKey ? buildsForKey + 1 : 1
   lastBuiltKey = target
-  console.log(
-    `[media-cache] #${seq} 建流：本地没有，为偏移 ${start} 新建冷 seek 缓冲` +
+  logInfo('media-cache',
+    `#${seq} ${new URL(target).host} · 建流：为偏移 ${start} 建立 Range 缓存` +
     `（同一地址第 ${buildsForKey} 次建流，防抖合并掉 ${mergedSeeks} 条中间请求）`,
   )
   mergedSeeks = 0
@@ -861,8 +868,13 @@ export async function tryServeFromCache(
       s.ev.once('progress', done)
     })
   }
-  if (s.failed) return s.upstreamRejected ? MEDIA_CACHE_UPSTREAM_REJECTED : null
-  if (s.total === 0) return null
+  if (s.failed) return s.upstreamRejection ? MEDIA_CACHE_UPSTREAM_REJECTED : null
+  if (s.total === 0) {
+    if (!isStale() && !s.ac.signal.aborted) {
+      logInfo('media-cache', `#${s.seq} ${new URL(target).host} · 等待 Range 响应头超时，转交媒体代理`)
+    }
+    return null
+  }
 
   // s.total = 资源总长度(content-range 尾部的 `/N`)。本次响应从 start 一直给到文件尾,
   // 读取端跟着写入端走,所以一个请求就能喂完整集。

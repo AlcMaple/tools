@@ -12,8 +12,9 @@
  */
 import { protocol, net } from 'electron'
 import { DESKTOP_USER_AGENT } from './download-types'
-import { MEDIA_CACHE_UPSTREAM_REJECTED, tryServeFromCache, SUPERSEDED_SEEK } from './media-cache'
+import { getCachedMediaHttpFailure, MEDIA_CACHE_UPSTREAM_REJECTED, tryServeFromCache, SUPERSEDED_SEEK } from './media-cache'
 import { HLS_SEGMENT_UPSTREAM_REJECTED, tryServeSegment, rememberPlaylist } from './hls-prefetch'
+import { logError } from './logger'
 
 export const MEDIA_PROXY_SCHEME = 'mtmedia'
 
@@ -24,10 +25,20 @@ const RESPONSE_HEADER_TIMEOUT_MS = 15_000
 const PLAYLIST_BODY_TIMEOUT_MS = 30_000
 const activeProxyRequests = new Set<AbortController>()
 let proxyGeneration = 0
+let directHttpFailure: { target: string; status: number; retryAfter: string | null } | null = null
+
+// Chromium 的原生 video error 不公开源站 HTTP 状态，保留当前地址的失败供播放器查询。
+export function getMediaHttpFailure(target: string): { status: number; retryAfter: string | null } | null {
+  if (directHttpFailure?.target === target) {
+    return { status: directHttpFailure.status, retryAfter: directHttpFailure.retryAfter }
+  }
+  return getCachedMediaHttpFailure(target)
+}
 
 /** 换集 / 换源 / 退出时中止还没拿到响应头或仍在透传的旧媒体请求。 */
 export function disposeMediaProxyRequests(): void {
   proxyGeneration++
+  directHttpFailure = null
   for (const controller of activeProxyRequests) controller.abort()
   activeProxyRequests.clear()
 }
@@ -114,6 +125,7 @@ export function registerMediaProxy(): void {
     const params = new URL(request.url).searchParams
     const target = params.get('u')
     if (!target || !/^https?:\/\//i.test(target) || !URL.canParse(target)) return new Response(null, { status: 400 })
+    const host = new URL(target).host
     // 防盗链 Referer 由生成代理 URL 的一方钉在 `r` 上(见 toMediaProxyUrl)
     const referer = params.get('r')
 
@@ -138,7 +150,11 @@ export function registerMediaProxy(): void {
       // 拖动进度条的中间位置,且已**观测确认**播放器换用了别的流(见 media-cache 的
       // SUPERSEDED_HOLD_MS):直接回错误、一个字节都不取。走直连反而制造出那串请求。
       if (cached === SUPERSEDED_SEEK) return new Response(null, { status: 503 })
-      if (cached === MEDIA_CACHE_UPSTREAM_REJECTED) return new Response(null, { status: 502 })
+      if (cached === MEDIA_CACHE_UPSTREAM_REJECTED) {
+        const failure = getCachedMediaHttpFailure(target)
+        const headers = failure?.retryAfter ? { 'retry-after': failure.retryAfter } : undefined
+        return new Response(null, { status: failure?.status ?? 502, headers })
+      }
       if (cached) return new Response(cached.stream, { status: cached.status, headers: cached.headers })
       // HLS 分片是完整小文件,hls.js 不对它发 Range —— 带 Range 的一律直连不碰缓存。
       if (!range) {
@@ -164,7 +180,13 @@ export function registerMediaProxy(): void {
     // 会在后台继续下载,占满源站并发连接,下一个视频直接卡死。
     const ac = new AbortController()
     activeProxyRequests.add(ac)
-    let headerTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => ac.abort(), RESPONSE_HEADER_TIMEOUT_MS)
+    function abortOnTimeout(phase: string, timeout: number): ReturnType<typeof setTimeout> {
+      return setTimeout(() => {
+        logError('media-proxy', `${host} · ${phase}超过 ${timeout / 1000} 秒`)
+        ac.abort()
+      }, timeout)
+    }
+    let headerTimer: ReturnType<typeof setTimeout> | null = abortOnTimeout('等待媒体响应头', RESPONSE_HEADER_TIMEOUT_MS)
     function onAbort(): void { release() }
     function release(): void {
       if (headerTimer) clearTimeout(headerTimer)
@@ -178,6 +200,19 @@ export function registerMediaProxy(): void {
       if (headerTimer) clearTimeout(headerTimer)
       headerTimer = null
 
+      if (!res.ok) {
+        const errorHeaders = new Headers({ 'cache-control': 'no-store' })
+        const retryAfter = res.headers.get('retry-after')
+        if (retryAfter) errorHeaders.set('retry-after', retryAfter)
+        if (!wantsPlaylist && requestGeneration === proxyGeneration && res.status >= 400 && res.status < 600) {
+          directHttpFailure = { target, status: res.status, retryAfter }
+        }
+        if (wantsPlaylist || range) logError('media-proxy', `${host} · 媒体请求返回 HTTP ${res.status}`)
+        ac.abort()
+        return new Response(null, { status: res.status, headers: errorHeaders })
+      }
+      if (requestGeneration === proxyGeneration && directHttpFailure?.target === target) directHttpFailure = null
+
       // ── HLS 播放列表:整份读出来重写地址后回,不走流式透传 ─────────────────────
       if (wantsPlaylist || isPlaylistType(res.headers.get('content-type'))) {
         const declared = Number(res.headers.get('content-length') ?? 0)
@@ -186,7 +221,7 @@ export function registerMediaProxy(): void {
           release()
           return new Response(null, { status: 502 })
         }
-        const bodyTimer = setTimeout(() => ac.abort(), PLAYLIST_BODY_TIMEOUT_MS)
+        const bodyTimer = abortOnTimeout('读取 HLS 列表', PLAYLIST_BODY_TIMEOUT_MS)
         let buf: Uint8Array
         try {
           buf = new Uint8Array(await res.arrayBuffer())
@@ -198,7 +233,7 @@ export function registerMediaProxy(): void {
           return new Response(null, { status: 502 })
         }
         const text = new TextDecoder().decode(buf)
-        // 真列表必以 #EXTM3U 开头。拿到 404 页 / 反爬 HTML 时原样回,别逐行当分片重写。
+        // 有些站用 200 返回风控 HTML，只有 #EXTM3U 才能当播放列表重写。
         if (!text.trimStart().startsWith('#EXTM3U')) {
           release()
           return new Response(text, {
@@ -252,7 +287,11 @@ export function registerMediaProxy(): void {
         },
       })
       return new Response(stream, { status: res.status, headers: out })
-    } catch {
+    } catch (error) {
+      if (!ac.signal.aborted) {
+        const detail = error instanceof Error ? error.stack ?? error.message : String(error)
+        logError('media-proxy', `${host} · ${wantsPlaylist ? '获取 HLS 列表失败' : '获取媒体流失败'} · ${detail}`)
+      }
       release()
       return new Response(null, { status: 502 })
     }

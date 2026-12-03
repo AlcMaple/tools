@@ -7,6 +7,7 @@ import type { XifanSource } from '../xifan/api'
 import { downloadSingleEp, cleanupParts } from '../xifan/download'
 import { xifanScheduler } from '../shared/download-scheduler'
 import { SiteQueueRegistry, newTaskId } from '../shared/site-download-queue'
+import { NextError } from '../../../web/shared/xifan-next'
 
 interface XifanPayload {
   templates: string[]
@@ -25,6 +26,17 @@ const xifanQueue = new SiteQueueRegistry<XifanPayload>({
     ),
 })
 
+async function playbackReply<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request
+  } catch (error) {
+    if (!(error instanceof NextError)) throw error
+    // Electron 通过 invoke 只传错误消息，源站的状态和等待时间须随消息一起传。
+    const retryAfter = error.retryAfter && error.retryAfter > 0 ? ` · Retry-After ${Math.ceil(error.retryAfter)}s` : ''
+    throw new Error(`${error.message}（HTTP ${error.status} · ${error.code}${retryAfter}）`, { cause: error })
+  }
+}
+
 export function registerXifanIpc(): void {
   ipcMain.handle('xifan:captcha', async () => getCaptcha())
   ipcMain.handle('xifan:verify', async (_event, code: string) => verifyCaptcha(code))
@@ -39,15 +51,15 @@ export function registerXifanIpc(): void {
   ipcMain.handle('xifan:logout', async () => logout())
 
   ipcMain.handle('xifan:watch', async (_event, watchUrl: string, preferCache?: boolean) =>
-    watch(watchUrl, preferCache))
+    playbackReply(watch(watchUrl, preferCache)))
   // 复制媒体地址与下载共用逐集解析，避免继续使用旧站的文件名模板。
   ipcMain.handle('xifan:resolve-ep-url', async (_event, epPage: string, ep: number) =>
-    resolveEpRealUrl(epPage, ep))
+    playbackReply(resolveEpRealUrl(epPage, ep)))
   // 新版媒体地址逐集签发，旧版 URL 模板和磁盘缓存不再作为播放依据。
   ipcMain.handle(
     'xifan:resolve-play-url',
     async (_event, template: string | null, epPage: string, ep: number, forceRefresh?: boolean) =>
-      resolveEpPlaybackUrl(template, epPage, ep, forceRefresh === true),
+      playbackReply(resolveEpPlaybackUrl(template, epPage, ep, forceRefresh === true)),
   )
   // 下载面板复用详情中的线路和选集；不预先签发所有线路的媒体地址。
   // 播放器**不**调这个 —— 它按需惰性解析。

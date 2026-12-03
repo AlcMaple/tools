@@ -127,9 +127,11 @@ export class NextClient {
     return response
   }
   private decode(res: NextResponse): unknown {
+    const headerWait = Number(res.retryAfter ?? NaN)
+    const retryAfter = Number.isFinite(headerWait) && headerWait >= 0 ? headerWait : null
     let data: unknown
     try { data = JSON.parse(res.body) } catch {
-      throw new NextError('INVALID_RESPONSE', `稀饭返回了非 JSON 响应（HTTP ${res.status}）`, res.status)
+      throw new NextError('INVALID_RESPONSE', `稀饭返回了非 JSON 响应（HTTP ${res.status}）`, res.status, retryAfter)
     }
     const o = record(data)
     if (res.status < 200 || res.status >= 300 || o.ok === false) {
@@ -141,8 +143,8 @@ export class NextClient {
         not_found: '稀饭这条线路尚未提供该集', rate_limited: '稀饭请求过于频繁，请稍后再试',
         playback_service_unavailable: '稀饭播放服务暂时不可用',
       }
-      const retry = Number(o.retry_after ?? res.retryAfter)
-      throw new NextError(code, messages[code] || string(o.message) || string(o.msg) || `稀饭请求失败：${code}`, res.status, Number.isFinite(retry) ? retry : null)
+      const retry = Number(o.retry_after ?? NaN)
+      throw new NextError(code, messages[code] || string(o.message) || string(o.msg) || `稀饭请求失败：${code}`, res.status, Number.isFinite(retry) && retry >= 0 ? retry : retryAfter)
     }
     return data
   }
