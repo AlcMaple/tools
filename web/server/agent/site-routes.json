@@ -1071,6 +1071,11 @@
   },
   {
     "file": "server/tracks.ts",
+    "method": "patch",
+    "path": "/sync"
+  },
+  {
+    "file": "server/tracks.ts",
     "method": "post",
     "path": "/:bgmId/cover"
   },

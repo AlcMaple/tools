@@ -410,6 +410,7 @@ declare global {
       status: () => Promise<{ loggedIn: boolean; username: string; origin: string; accountId: number; expired: boolean }>
       login: (input: { username: string; password: string }) => Promise<{ loggedIn: true; username: string; origin: string; accountId: number; expired: false }>
       logout: () => Promise<{ loggedIn: false; username: string; origin: string; accountId: number; expired: false }>
+      trackCover: (reference: string) => Promise<string | undefined>
       pullTracks: () => Promise<{
         rev: number
         data: unknown[]
@@ -419,9 +420,10 @@ declare global {
         origin: string
       }>
       pushTracks: (input: {
+        accountId: number
         baseRev: number
-        force?: boolean
         data: unknown[]
+        deletedIds: number[]
       }) => Promise<
         | {
             ok: true

@@ -392,7 +392,8 @@ contextBridge.exposeInMainWorld('webAccountApi', {
   login: (input: { username: string; password: string }) => ipcRenderer.invoke('web-account:login', input),
   logout: () => ipcRenderer.invoke('web-account:logout'),
   pullTracks: () => ipcRenderer.invoke('web-account:pull-tracks'),
-  pushTracks: (input: { baseRev: number; force?: boolean; data: unknown[] }) =>
+  trackCover: (reference: string) => ipcRenderer.invoke('web-account:track-cover', reference),
+  pushTracks: (input: { accountId: number; baseRev: number; data: unknown[]; deletedIds: number[] }) =>
     ipcRenderer.invoke('web-account:push-tracks', input),
 })
 

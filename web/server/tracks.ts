@@ -211,21 +211,16 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
   }
 }
 
-/**
- * 同步专用视图 —— 比网页视图多一个 `extra`:桌面端独有的字段原样装在里面往返。
- * 网页端根本不认识它们,也**从不改写**,所以富数据过服务器一圈不会被瘦记录抹掉。
- */
-function toSyncJson(r: TrackRow): Record<string, unknown> {
+function toSyncJson(r: TrackRow, chapters: ReturnType<typeof chapterIndex>): Record<string, unknown> {
   const extra = parseExtra(r.extra)
-  // 已发布的 v0.16.0 只认识三态：观望必须继续投影成 plan + extra.appStatus，当前客户端
-  // fromWebSyncTracks 也认这套 legacy wire。observeCount 同步镜像给旧客户端读取。
+  // v0.16.0 只认识三态。appStatus 由当前状态生成，避免网页把观望改成想看后，旧镜像又把它认成观望。
   const wireExtra = {
     ...extra,
-    ...(r.status === 'considering' ? { appStatus: 'considering' } : {}),
+    appStatus: r.status === 'done' ? 'completed' : r.status,
     observeCount: r.observe_count,
   }
   return {
-    ...toJson(r, null),
+    ...toJson(r, chapters),
     status: r.status === 'considering' ? 'plan' : r.status,
     extra: wireExtra,
   }
@@ -381,7 +376,7 @@ const readTracksSnapshot = db.transaction((uid: number) => {
 const readSyncSnapshot = db.transaction((uid: number) => {
   const chapters = chapterIndex()
   const rows = alignTrackRows(uid, listByInsertStmt.all(uid) as TrackRow[], chapters)
-  return { rev: currentRev(uid), data: rows.map(toSyncJson) }
+  return { rev: currentRev(uid), data: rows.map(row => toSyncJson(row, chapters)) }
 })
 
 function weekdayFromDate(date: unknown): number {
@@ -1537,13 +1532,6 @@ tracks.get('/:bgmId/cover-file', async (c) => {
 })
 
 // ── app 同步──────────────────────────────────
-//
-// 形态是**用户声明方向的整包覆盖**，不是自动 merge：网页实时直连服务器，app 手动「拉取 / 上传」。
-// 所以这里**没有删除墓碑** —— 覆盖模型下删除天然生效（整份替换），墓碑是 merge 模型才需要的。
-//
-// 但「整包」只管**集合**（谁存在），字段仍走**字段级 patch**：app 不认识 airWeekday / score，
-// 上传时不会带这两个字段，若整条替换就会把网页记录的放送星期抹成 0、周历分组就散了。
-// 所以已存在的记录只写 app 明确给了的字段。
 
 const SYNC_SCHEMA = 2
 
@@ -1558,6 +1546,15 @@ function syncStatus(status: unknown, extra: Record<string, unknown>): Status | n
   return STATUSES.includes(status as Status) ? status as Status : null
 }
 
+function syncCover(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  try {
+    const url = new URL(value)
+    if (/^\/api\/tracks\/-?[1-9]\d*\/cover-file$/.test(url.pathname)) return ''
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? value : ''
+  } catch { return '' }
+}
+
 function statusCounts(uid: number): Record<Status, number> {
   const counts: Record<Status, number> = { watching: 0, plan: 0, considering: 0, done: 0 }
   for (const row of listByInsertStmt.all(uid) as TrackRow[]) {
@@ -1566,7 +1563,6 @@ function statusCounts(uid: number): Record<Status, number> {
   return counts
 }
 
-/** 拉取 —— 全量（含 extra）+ 当前 rev。app 要记住这个 rev，上传时带回来做冲突检测。 */
 tracks.get('/sync', async (c) => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
@@ -1574,6 +1570,7 @@ tracks.get('/sync', async (c) => {
   fillCalendarMetadataLater(session.uid)
   return c.json({
     ...snapshot,
+    count: snapshot.data.length,
     syncSchema: SYNC_SCHEMA,
     accountId: session.uid,
     username: session.username,
@@ -1581,68 +1578,81 @@ tracks.get('/sync', async (c) => {
   })
 })
 
-/**
- * 上传 —— 整包覆盖。body: `{ baseRev, force?, data: [...] }`
- *
- * `baseRev` 对不上 = 服务器上有 app 没见过的改动（多半是你在网页上改的）→ **409，不写任何东西**，
- * 让用户去选「先拉取」还是「强制覆盖」。这是覆盖模型唯一的护栏，别为了省事默认 force。
- */
-tracks.post('/sync', async (c) => {
+async function syncTracks(c: Context): Promise<Response> {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
   const uid = session.uid
+  const patch = c.req.method === 'PATCH'
 
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
   const list = body.data
   if (!Array.isArray(list)) return c.json({ error: 'data 必须是数组' }, 400)
   if (list.length > MAX_TRACKS) return c.json({ error: `一次最多同步 ${MAX_TRACKS} 条` }, 400)
+  if (patch && body.accountId !== uid) return c.json({ error: '同步账号已变化，请重新读取网页版' }, 403)
+  if (patch && (typeof body.baseRev !== 'number' || !Number.isSafeInteger(body.baseRev) || body.baseRev < 0)) {
+    return c.json({ error: '追番同步版本不正确' }, 400)
+  }
+  const deletes = new Set<number>()
+  if (patch) {
+    if (!Array.isArray(body.deletedIds) || body.deletedIds.length > MAX_TRACKS) return c.json({ error: '同步删除列表不正确' }, 400)
+    for (const id of body.deletedIds) {
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id === 0 || deletes.has(id)) return c.json({ error: '同步删除列表包含无效编号' }, 400)
+      deletes.add(id)
+    }
+  }
 
   // 先全部校验、再落库：一条不合法就整批拒绝，不留半套数据
   const incoming = new Map<number, Record<string, unknown>>()
   for (const raw of list) {
-    if (!raw || typeof raw !== 'object') return c.json({ error: '记录格式不对' }, 400)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return c.json({ error: '记录格式不对' }, 400)
     const t = raw as Record<string, unknown>
     const id = Number(t.bgmId)
     // 负数 id 是 app 的**手动条目**（BGM 还没有的未播出续季），必须放行；0 才是非法
-    if (!Number.isInteger(id) || id === 0) return c.json({ error: `bgmId 不合法：${String(t.bgmId)}` }, 400)
+    if (!Number.isSafeInteger(id) || id === 0) return c.json({ error: `bgmId 不合法：${String(t.bgmId)}` }, 400)
     if (incoming.has(id)) return c.json({ error: `bgmId 重复：${id}` }, 400)
+    if (deletes.has(id)) return c.json({ error: `同一条目不能同时更新和删除：${id}` }, 400)
     if (t.extra !== undefined && JSON.stringify(t.extra ?? {}).length > MAX_EXTRA_BYTES) {
       return c.json({ error: `条目 ${id} 的 extra 过大` }, 400)
     }
     const extra = syncExtra(t.extra)
-    const status = syncStatus(t.status, extra)
-    if (!status) return c.json({ error: `条目 ${id} 的 status 不受支持：${String(t.status)}` }, 400)
-    incoming.set(id, { ...t, status, ...('extra' in t ? { extra } : {}) })
+    const needsStatus = !patch || 'status' in t
+    const status = needsStatus ? syncStatus(t.status, extra) : null
+    if (needsStatus && !status) return c.json({ error: `条目 ${id} 的 status 不受支持：${String(t.status)}` }, 400)
+    incoming.set(id, { ...t, ...(status ? { status } : {}), ...('extra' in t ? { extra } : {}) })
   }
 
   const now = Date.now()
-  // 这一趟同步里失去本地封面的 bgmId（被网图顶替、或整条被删）。文件删除是异步的、且不该
-  // 参与事务：事务一旦回滚，图已经删了就找不回来。所以只在这里记账，等提交成功后再落地。
   const orphaned: number[] = []
   const apply = db.transaction(() => {
     orphaned.length = 0 // 事务体可能被重入，别把上一趟的账带进来
     // baseRev 比对必须在拿到写锁后发生。否则比对与真正覆盖之间穿插一个网页 PUT，
     // 旧整包仍会通过检查并静默抹掉刚写入的数据。
     const rev = currentRev(uid)
-    if (body.force !== true && Number(body.baseRev) !== rev) {
-      return {
-        conflict: true as const,
-        rev,
-        serverCount: (listByInsertStmt.all(uid) as TrackRow[]).length,
-      }
+    const existing = new Map((listByInsertStmt.all(uid) as TrackRow[]).map((r) => [r.bgm_id, r]))
+    if ((patch || body.force !== true) && Number(body.baseRev) !== rev) {
+      return { conflict: true as const, rev, serverCount: existing.size, error: '服务器上有你还没拉取过的改动' }
+    }
+    // 旧客户端只会发送整包，遗漏条目可能是从未拉取过。拒绝整包写入，避免旧版的强制上传误删。
+    if (!patch && [...existing.keys()].some(id => !incoming.has(id))) {
+      return { conflict: true as const, rev, serverCount: existing.size, error: '网页版有未包含的追番，请先拉取后再上传' }
     }
 
-    const existing = new Map((listByInsertStmt.all(uid) as TrackRow[]).map((r) => [r.bgm_id, r]))
-
-    // 桌面端会重建 extra，不认识网页的集数来源。总数原样传回时保留来源；明确改了则按手填处理
     for (const [id, t] of incoming) {
       const previous = existing.get(id)
-      if (!previous || id <= 0) continue
+      if (!previous) {
+        if (!('status' in t)) return { invalidNew: id } as const
+        if (sharedAnimeForTrack(uid, id) !== undefined) {
+          return { conflict: true as const, rev, serverCount: existing.size, error: '网页上的追番已关联公开资料，请拉取后再上传' }
+        }
+        continue
+      }
       const old = parseExtra(previous.extra)
-      const changed = 'totalEpisodes' in t && (asTotal(t.totalEpisodes) ?? null) !== previous.total_episodes
-      const mode = changed ? 'manual' : old.episodeTotalMode
-      if ((mode !== 'manual' && mode !== 'bgm') || (!changed && !('extra' in t))) continue
-      const extra = { ...('extra' in t ? syncExtra(t.extra) : old), episodeTotalMode: mode }
+      const totalChanged = id > 0 && 'totalEpisodes' in t && (asTotal(t.totalEpisodes) ?? null) !== previous.total_episodes
+      if (!totalChanged && !('extra' in t)) continue
+      // 网页扩展值可能早于桌面支持。只更新上传明确带来的键，并保留网页版的集数来源。
+      const extra = { ...old, ...syncExtra(t.extra) }
+      if (totalChanged) extra.episodeTotalMode = 'manual'
+      else if ('episodeTotalMode' in old) extra.episodeTotalMode = old.episodeTotalMode
       if (JSON.stringify(extra).length > MAX_EXTRA_BYTES) return { invalidExtra: id } as const
       t.extra = extra
     }
@@ -1669,7 +1679,7 @@ tracks.post('/sync', async (c) => {
           total_episodes: asTotal(t.totalEpisodes) ?? null,
           title: String(t.title ?? ''),
           title_cn: String(t.titleCn ?? ''),
-          cover: String(t.cover ?? ''),
+          cover: syncCover(t.cover),
           air_weekday: resolvedWeekday,
           air_date: incomingAirDate,
           score: Number(t.score) || 0,
@@ -1690,23 +1700,14 @@ tracks.post('/sync', async (c) => {
         sets.push(`${col} = ?`)
         args.push(v)
       }
-      put('status', t.status)
+      if ('status' in t) put('status', t.status)
       if ('episode' in t) put('episode', Number(t.episode) || 0)
       if ('totalEpisodes' in t) put('total_episodes', asTotal(t.totalEpisodes) ?? null)
       if ('title' in t) put('title', String(t.title ?? ''))
       if ('titleCn' in t) put('title_cn', String(t.titleCn ?? ''))
-      // 本地上传的封面被 app 推来的网图顶替时，cover_mime 必须跟着归零、盘上的文件跟着删。
-      // 只写 cover 会落到「cover 是网址、cover_mime 却说本地还有文件」的错位态：孤儿文件永久留盘，
-      // 且 GET /cover-file 仍然认 cover_mime、继续把旧图吐出来。PUT 那条路径一直是这么处理的。
-      // 但 app 把拉取到的哨兵路径**原样推回来**不算顶替 —— 那正是本地图自己，清了就把图删没了。
-      if ('cover' in t && String(t.cover ?? '')) {
-        const nextCover = String(t.cover)
-        put('cover', nextCover)
-        if (existing.get(id)?.cover_mime && nextCover !== coverSentinel(id)) {
-          put('cover_mime', '')
-          orphaned.push(id)
-        }
-      }
+      // 桌面旧快照可能只有 BGM 网图，不能拿它覆盖用户在网页上传的图片。
+      const nextCover = syncCover(t.cover)
+      if (nextCover && !existing.get(id)?.cover_mime) put('cover', nextCover)
       // 0 / 缺失代表 app 不知道，不得把服务器从周历得到的正确信息抹掉。
       if (validIncomingWeekday) put('air_weekday', validIncomingWeekday)
       else if (existing.get(id)?.air_weekday === 0 && resolvedWeekday) put('air_weekday', resolvedWeekday)
@@ -1721,25 +1722,26 @@ tracks.post('/sync', async (c) => {
       db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE user_id = ? AND bgm_id = ?`).run(...args, uid, id)
     }
 
-    // 集合层面的覆盖：app 没带上来的，就是它那边删掉的
-    // 单条 DELETE /:bgmId 一直会顺手 unlink 本地封面；这条批量删除以前漏了，
-    // 于是从 app 删番 = 图片文件永久留在 coversDir 里只增不减。
-    for (const id of existing.keys()) {
-      if (incoming.has(id)) continue
+    let count = existing.size
+    for (const id of incoming.keys()) if (!existing.has(id)) count++
+    for (const id of deletes) {
+      if (!existing.has(id)) continue
       delStmt.run(uid, id)
+      count--
       if (existing.get(id)?.cover_mime) orphaned.push(id)
     }
 
-    bumpRev(uid)
-    return { conflict: false as const, rev: currentRev(uid), count: incoming.size }
+    if (incoming.size || count !== existing.size) bumpRev(uid)
+    return { conflict: false as const, rev: currentRev(uid), count }
   })
   const result = apply.immediate()
 
   if ('invalidExtra' in result) return c.json({ error: `条目 ${result.invalidExtra} 的 extra 过大` }, 400)
+  if ('invalidNew' in result) return c.json({ error: `新条目 ${result.invalidNew} 缺少状态` }, 400)
   if (result.conflict) {
     return c.json(
       {
-        error: '服务器上有你还没拉取过的改动',
+        error: result.error,
         rev: result.rev,
         conflict: true,
         serverCount: result.serverCount,
@@ -1764,7 +1766,10 @@ tracks.post('/sync', async (c) => {
     username: session.username,
     statusCounts: statusCounts(uid),
   })
-})
+}
+
+tracks.post('/sync', syncTracks)
+tracks.patch('/sync', syncTracks)
 
 // 备份导入导出（backup.ts）复用这里的封面锁 / rev / 归一化 —— 只暴露它需要的这几样，
 // 逻辑仍然只在本文件维护。

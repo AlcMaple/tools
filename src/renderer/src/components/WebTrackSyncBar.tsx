@@ -1,20 +1,20 @@
-// 网页版账号追番同步 —— 网页服务器是实时真相源，app 只做用户明确触发的
-// 整包上传 / 拉取。坚果云的应急备份仍由 AnimeSyncBar 独立保留，两条通道
-// 不共享 rev，避免把一个云端的版本号误拿去判断另一个云端。
-import { useEffect, useState } from 'react'
+// 本机同步基线按站点和账号保存，避免不同服务器或账号共用版本号。
+import { useEffect, useRef, useState } from 'react'
 import {
   animeTrackStore,
   useAnimeTrackList,
   type AnimeTrack,
 } from '../stores/animeTrackStore'
 import { ipcErrMsg, ModalShell } from '../pages/homework/shared'
-import { fromWebSyncTracks, keepLocalBindings, toWebSyncTracks, webTrackSyncFingerprint } from '../utils/webTrackSync'
+import { fromWebSyncTracks, keepLocalBindings, webTrackChanges, webTrackSyncFingerprint, type WebTrackChanges } from '../utils/webTrackSync'
 
 type SyncState = 'idle' | 'syncing' | 'synced' | 'error'
 type Direction = 'push' | 'pull'
 
 interface RemoteTracks {
   rev: number
+  accountId: number
+  origin: string
   tracks: AnimeTrack[]
 }
 
@@ -22,12 +22,25 @@ interface ConfirmState {
   direction: Direction
   remote: RemoteTracks
   forceArmed: boolean
+  localSnapshot: string
+  changes?: WebTrackChanges
 }
 
-const revKey = (username: string): string => `maple-web-tracks-rev:${username.toLowerCase()}`
-const snapshotKey = (username: string): string => `maple-web-tracks-snapshot:${username.toLowerCase()}`
-const timeKey = (username: string): string => `maple-web-tracks-time:${username.toLowerCase()}`
+const accountScope = ({ accountId, origin }: Pick<RemoteTracks, 'accountId' | 'origin'>): string => `${origin}:${accountId}`
+const baselineKey = (remote: Pick<RemoteTracks, 'accountId' | 'origin'>): string => `maple-web-tracks-baseline:${accountScope(remote)}`
 const snapshotOf = webTrackSyncFingerprint
+
+interface SyncBaseline { revision: number; snapshot: string; time: number | null }
+
+function readBaseline(remote: Pick<RemoteTracks, 'accountId' | 'origin'>): SyncBaseline {
+  const raw = localStorage.getItem(baselineKey(remote))
+  if (!raw) return { revision: 0, snapshot: '', time: null }
+  const parsed = JSON.parse(raw) as SyncBaseline
+  if (!parsed || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || typeof parsed.snapshot !== 'string') {
+    throw new Error('上次同步记录不完整，请重新拉取网页版追番')
+  }
+  return parsed
+}
 
 export function WebTrackSyncBar(): JSX.Element | null {
   const tracks = useAnimeTrackList()
@@ -39,6 +52,9 @@ export function WebTrackSyncBar(): JSX.Element | null {
   const [lastSnapshot, setLastSnapshot] = useState('')
   const [lastTime, setLastTime] = useState<number | null>(null)
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
+  const statusTimer = useRef<number>()
+
+  useEffect(() => () => window.clearTimeout(statusTimer.current), [])
 
   useEffect(() => {
     window.webAccountApi.status()
@@ -56,14 +72,15 @@ export function WebTrackSyncBar(): JSX.Element | null {
 
   useEffect(() => {
     if (!account?.loggedIn) return
-    setLastRev(Number(localStorage.getItem(revKey(account.username))) || 0)
-    setLastSnapshot(localStorage.getItem(snapshotKey(account.username)) || '')
-    setLastTime(Number(localStorage.getItem(timeKey(account.username))) || null)
-
     let cancelled = false
     window.webAccountApi.pullTracks()
       .then((remote) => {
-        if (!cancelled) setRemoteRev(remote.rev)
+        if (cancelled) return
+        const baseline = readBaseline(remote)
+        setLastRev(baseline.revision)
+        setLastSnapshot(baseline.snapshot)
+        setLastTime(baseline.time)
+        setRemoteRev(remote.rev)
       })
       .catch(() => {
         // 失败不重试、不改变本地数据；只回查主进程的登录态，401 才会让入口变成「登录已失效」。
@@ -90,37 +107,41 @@ export function WebTrackSyncBar(): JSX.Element | null {
   const busy = state === 'syncing' || !!confirm
 
   const settle = (next: SyncState, text: string): void => {
+    window.clearTimeout(statusTimer.current)
     setState(next)
     setMessage(text)
     if (next === 'synced' || next === 'error') {
-      window.setTimeout(() => {
+      statusTimer.current = window.setTimeout(() => {
         setState('idle')
         setMessage('')
       }, 3500)
     }
   }
 
-  const remember = (rev: number, nextTracks: AnimeTrack[]): void => {
+  const remember = (remote: RemoteTracks, rev: number, nextTracks: AnimeTrack[]): void => {
     const now = Date.now()
     const snapshot = snapshotOf(nextTracks)
+    localStorage.setItem(baselineKey(remote), JSON.stringify({ revision: rev, snapshot, time: now }))
     setLastRev(rev)
     setRemoteRev(rev)
     setLastSnapshot(snapshot)
     setLastTime(now)
-    localStorage.setItem(revKey(account.username), String(rev))
-    localStorage.setItem(snapshotKey(account.username), snapshot)
-    localStorage.setItem(timeKey(account.username), String(now))
   }
 
   const openConfirm = async (direction: Direction): Promise<void> => {
     if (busy) return
-    setState('syncing')
-    setMessage('读取网页版…')
+    settle('syncing', '读取网页版…')
     try {
       const result = await window.webAccountApi.pullTracks()
-      const remote = { rev: result.rev, tracks: fromWebSyncTracks(result.data) }
+      const remote = { rev: result.rev, accountId: result.accountId, origin: result.origin, tracks: fromWebSyncTracks(result.data, result) }
+      const baseline = direction === 'push' ? readBaseline(remote) : { revision: lastRev, snapshot: lastSnapshot, time: lastTime }
+      const local = animeTrackStore.list()
+      const changes = direction === 'push' ? webTrackChanges(local, remote.tracks, baseline.snapshot, remote.rev === baseline.revision) : undefined
+      setLastRev(baseline.revision)
+      setLastSnapshot(baseline.snapshot)
+      setLastTime(baseline.time)
       setRemoteRev(result.rev)
-      setConfirm({ direction, remote, forceArmed: false })
+      setConfirm({ direction, remote, forceArmed: false, localSnapshot: snapshotOf(local), changes })
       setState('idle')
       setMessage('')
     } catch (error: unknown) {
@@ -130,23 +151,24 @@ export function WebTrackSyncBar(): JSX.Element | null {
   }
 
   const executePush = async (): Promise<void> => {
-    if (!confirm) return
-    const force = confirm.forceArmed
+    if (!confirm?.changes) return
+    const { remote, changes, localSnapshot } = confirm
+    const local = animeTrackStore.list()
     setConfirm(null)
-    setState('syncing')
-    setMessage('上传到网页版…')
+    settle('syncing', '上传到网页版…')
     try {
+      if (snapshotOf(local) !== localSnapshot) throw new Error('本地追番已变化，请重新确认上传')
       const result = await window.webAccountApi.pushTracks({
-        baseRev: lastRev,
-        force,
-        data: toWebSyncTracks(tracks),
+        accountId: remote.accountId,
+        baseRev: remote.rev,
+        ...changes,
       })
       if (!result.ok) {
         setRemoteRev(result.rev)
-        settle('error', '网页版刚有新改动，请先拉取或重新确认强制覆盖')
+        settle('error', result.error)
         return
       }
-      remember(result.rev, fromWebSyncTracks(result.data))
+      remember(remote, result.rev, local)
       settle('synced', '网页版上传成功')
     } catch (error: unknown) {
       settle('error', ipcErrMsg(error, '上传网页版失败'))
@@ -154,16 +176,19 @@ export function WebTrackSyncBar(): JSX.Element | null {
     }
   }
 
-  const executePull = (): void => {
+  const executePull = async (): Promise<void> => {
     if (!confirm) return
     const remote = confirm.remote
     setConfirm(null)
-    setState('syncing')
-    setMessage('应用网页版数据…')
+    settle('syncing', '应用网页版数据…')
     try {
-      animeTrackStore.replaceAll(keepLocalBindings(remote.tracks, tracks))
+      const active = await window.webAccountApi.status()
+      if (!active.loggedIn || accountScope(active) !== accountScope(remote)) throw new Error('同步账号已变化，请重新读取网页版')
+      const local = animeTrackStore.list()
+      if (snapshotOf(local) !== confirm.localSnapshot) throw new Error('本地追番已变化，请重新确认拉取')
+      animeTrackStore.replaceAll(keepLocalBindings(remote.tracks, local))
       // 快照记网页那份：本机多出来的绑定显示为「本地未上传」，提醒用户传上去给另一台电脑。
-      remember(remote.rev, remote.tracks)
+      remember(remote, remote.rev, remote.tracks)
       settle('synced', '网页版拉取成功')
     } catch (error: unknown) {
       settle('error', ipcErrMsg(error, '应用网页版数据失败'))
@@ -226,7 +251,7 @@ export function WebTrackSyncBar(): JSX.Element | null {
           lastRev={lastRev}
           setState={setConfirm}
           onPush={executePush}
-          onPull={executePull}
+          onPull={() => void executePull()}
         />
       )}
     </>
@@ -273,7 +298,7 @@ function WebSyncConfirmModal({
         <div>
           <h3 className="text-base font-black tracking-tight">{push ? '上传到网页版' : '从网页版拉取'}</h3>
           <p className="text-[11px] text-on-surface-variant/60 mt-0.5 font-label">
-            {push ? '网页版同步列表将按下方本地条目覆盖' : '本地列表将按下方网页版条目覆盖'}
+            {push ? '上传本机改动，保留只在网页版的追番' : '本地列表将按下方网页版条目覆盖'}
           </p>
         </div>
       </div>
@@ -288,12 +313,14 @@ function WebSyncConfirmModal({
               </p>
               <p className="text-[11px] text-error/85 mt-0.5 font-label leading-relaxed">
                 {push
-                  ? `网页版 rev=${state.remote.rev}，本地最后同步 rev=${lastRev}。建议取消并先拉取。`
-                  : '继续拉取会覆盖当前本地修改。建议取消并先上传。'}
+                  ? '可以先拉取核对，也可以继续上传本机改过的内容'
+                  : '继续拉取会覆盖当前本地修改，建议先上传'}
               </p>
             </div>
           </div>
         )}
+
+        {!!state.changes?.deletedIds.length && <p className="text-xs text-error">将同步删除 {state.changes.deletedIds.length} 条已在本机删除的追番</p>}
 
         <div className="rounded-xl border border-outline-variant/15 bg-surface-container px-4 py-4 grid grid-cols-[1fr_auto_1fr] gap-3 items-center">
           <div>
@@ -332,7 +359,7 @@ function WebSyncConfirmModal({
           }`}
         >
           {hasConflict
-            ? state.forceArmed ? '再次确认覆盖' : '我知道风险，强制覆盖'
+            ? push ? state.forceArmed ? '确认上传本机改动' : '继续上传' : state.forceArmed ? '再次确认拉取' : '继续拉取'
             : push ? '确认上传' : '确认拉取'}
         </button>
       </div>

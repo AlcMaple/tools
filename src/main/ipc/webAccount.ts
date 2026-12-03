@@ -7,6 +7,7 @@ import { app, ipcMain } from 'electron'
 import { JsonStore } from '../shared/json-store'
 import { netRequest, type NetResult } from '../shared/net-request'
 import { netLines, WebRequestError } from '../shared/net-lines'
+import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../../../web/shared/cover-image'
 
 export const WEB_BASE = (process.env.MAPLETOOLS_WEB_URL || 'https://anime.alcmaple.cn').replace(/\/+$/, '')
 const SYNC_SCHEMA = 2
@@ -23,9 +24,10 @@ interface WebAccountState {
 }
 
 interface SyncPushInput {
+  accountId: number
   baseRev: number
-  force?: boolean
   data: unknown[]
+  deletedIds: number[]
 }
 
 interface SyncIdentity {
@@ -89,10 +91,22 @@ function syncIdentity(body: Record<string, unknown>): SyncIdentity {
 function syncSnapshot(body: Record<string, unknown>): SyncSnapshot {
   const identity = syncIdentity(body)
   const rev = Number(body.rev)
-  if (!Number.isSafeInteger(rev) || rev < 0 || !Array.isArray(body.data)) {
+  if (!Number.isSafeInteger(rev) || rev < 0 || !Array.isArray(body.data) || (body.count !== undefined && body.count !== body.data.length)) {
     throw new Error('网页版同步响应格式无效')
   }
+  syncTrackIds(body.data)
   return { ...identity, rev, data: body.data }
+}
+
+function syncTrackIds(data: unknown[]): Set<number> {
+  const ids = new Set<number>()
+  for (const raw of data) {
+    const id = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).bgmId : undefined
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id === 0) throw new Error('追番同步记录缺少有效编号')
+    if (ids.has(id)) throw new Error(`追番同步记录的编号重复：${id}`)
+    ids.add(id)
+  }
+  return ids
 }
 
 export async function rememberVerifiedAccount(username: string, accountId: number): Promise<void> {
@@ -150,9 +164,14 @@ export async function authedRequest(path: string, options: {
   method?: string
   body?: string
   signal?: AbortSignal
+  maxBytes?: number
+  accountId?: number
 } = {}): Promise<NetResult> {
   const account = await accountStore.read()
   if (!account.token) throw new WebRequestError('AUTH_REQUIRED', '请先在设置中登录网页版账号', 401)
+  if (options.accountId !== undefined && account.accountId !== options.accountId) {
+    throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已变化，请重新读取网页版', 403)
+  }
   if (account.origin && account.origin !== WEB_BASE) {
     throw new WebRequestError('ORIGIN_CHANGED', `网页版同步目标已从 ${account.origin} 变为 ${WEB_BASE}，请重新登录确认`, 409)
   }
@@ -162,6 +181,7 @@ export async function authedRequest(path: string, options: {
     body: options.body,
     headers: requestHeaders(account.token),
     timeoutMs: 15000,
+    maxBytes: options.maxBytes,
     signal: options.signal,
   }) } catch (cause) { throw Object.assign(new WebRequestError(options.signal?.aborted ? 'ABORTED' : 'NETWORK', cause instanceof Error ? cause.message : String(cause)), { cause }) }
   if ((await accountStore.read()).token !== account.token) throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已切换，旧请求已停止。')
@@ -236,25 +256,36 @@ export function registerWebAccountIpc(): void {
     return { ...snapshot, origin: WEB_BASE }
   })
 
-  ipcMain.handle('web-account:push-tracks', async (_event, input: SyncPushInput) => {
-    const data = Array.isArray(input?.data) ? input.data : []
-    const ids = new Set<number>()
-    for (const raw of data) {
-      const id = raw && typeof raw === 'object' ? Number((raw as Record<string, unknown>).bgmId) : 0
-      if (!Number.isInteger(id) || id === 0) throw new Error(`上传记录的 bgmId 不合法：${String(id)}`)
-      if (ids.has(id)) throw new Error(`上传记录的 bgmId 重复：${id}`)
-      ids.add(id)
+  ipcMain.handle('web-account:track-cover', async (_event, reference: string) => {
+    const { origin, pathname, hash } = new URL(reference)
+    const owner = Number(hash.match(/^#maple-account=([1-9]\d*)$/)?.[1])
+    if (origin !== new URL(WEB_BASE).origin || !/^\/api\/tracks\/-?[1-9]\d*\/cover-file$/.test(pathname) || !Number.isSafeInteger(owner)) {
+      throw new Error('网页版追番封面地址无效')
     }
+    const res = await authedRequest(pathname, { maxBytes: COVER_IMAGE_MAX_BYTES, accountId: owner })
+    if (res.status === 404) return undefined
+    if (res.status !== 200) throw responseError(res, '读取网页版封面失败')
+    const type = res.headers['content-type']
+    if (typeof type !== 'string' || !COVER_IMAGE_TYPES.includes(type as typeof COVER_IMAGE_TYPES[number])) throw new Error('网页版封面格式无效')
+    return `data:${type};base64,${res.body.toString('base64')}`
+  })
+
+  ipcMain.handle('web-account:push-tracks', async (_event, input: SyncPushInput) => {
+    if (!input || !Number.isSafeInteger(input.accountId) || input.accountId <= 0 || !Number.isSafeInteger(input.baseRev) || input.baseRev < 0
+      || !Array.isArray(input.data) || !Array.isArray(input.deletedIds)) throw new Error('上传请求缺少同步账号、版本或变更列表')
+    const ids = syncTrackIds(input.data)
     const payload = {
       syncSchema: SYNC_SCHEMA,
-      baseRev: Number(input?.baseRev) || 0,
-      force: input?.force === true,
-      data,
+      accountId: input.accountId,
+      baseRev: input.baseRev,
+      data: input.data,
+      deletedIds: input.deletedIds,
     }
     const res = await authedRequest('/api/tracks/sync', {
-      method: 'POST',
+      method: 'PATCH',
       body: JSON.stringify(payload),
     })
+    if (res.status === 404 || res.status === 405) throw new Error('网页版服务需更新后才能安全上传追番')
     ensureSyncEndpoint(res)
     const body = responseJson(res)
     if (res.status === 409) {
@@ -273,19 +304,21 @@ export function registerWebAccountIpc(): void {
     if (!Number.isSafeInteger(rev) || rev < 0 || !Number.isSafeInteger(count) || count < 0) {
       throw new Error('网页版上传响应格式无效')
     }
-    if (count !== ids.size) throw new Error(`网页版只保存了 ${count}/${ids.size} 条，上传未通过校验`)
-
     // HTTP 200 只表示事务提交；立刻从同一 Cookie / origin 回读，防协议降级、账号串线或后续写入
     // 被误报成“已同步”。回读失败时不更新本地同步基线。
     const verifyRes = await authedRequest('/api/tracks/sync')
     ensureSyncEndpoint(verifyRes)
     if (verifyRes.status !== 200) throw responseError(verifyRes, '上传后校验失败')
     const verified = syncSnapshot(responseJson(verifyRes))
+    const saved = syncTrackIds(verified.data)
     if (
       verified.rev !== rev ||
       verified.data.length !== count ||
+      identity.accountId !== input.accountId ||
       verified.accountId !== identity.accountId ||
-      verified.username !== identity.username
+      verified.username !== identity.username ||
+      [...ids].some(id => !saved.has(id)) ||
+      input.deletedIds.some(id => saved.has(id))
     ) {
       throw new Error('网页版数据在上传后发生变化，请重新读取并确认')
     }

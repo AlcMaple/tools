@@ -23,6 +23,11 @@ interface WebSyncTrack {
   extra: Record<string, unknown>
 }
 
+export interface WebTrackChanges {
+  data: Array<Partial<WebSyncTrack> & { bgmId: number }>
+  deletedIds: number[]
+}
+
 const APP_STATUSES: ReadonlyArray<AnimeStatus> = ['plan', 'watching', 'completed', 'considering']
 
 function webStatus(status: AnimeStatus): WebSyncTrack['status'] {
@@ -88,11 +93,15 @@ export function toWebSyncTracks(tracks: AnimeTrack[]): WebSyncTrack[] {
  * 网页记录 → app 记录。先展开 extra,再用公共字段覆盖,确保网页对进度、标签、标题的修改能回来;
  * 最后统一走 store 的 normalize,老记录和缺字段的记录都能安全补默认值。
  */
-export function fromWebSyncTracks(input: unknown): AnimeTrack[] {
-  if (!Array.isArray(input)) return []
+export function fromWebSyncTracks(input: unknown, site?: { origin: string; accountId: number }): AnimeTrack[] {
+  if (!Array.isArray(input)) throw new Error('网页版没有返回完整的追番列表')
+  const ids = new Set<number>()
   const projected = input.map((value, remoteIndex) => {
-    if (!value || typeof value !== 'object') return { value, appOrder: null, remoteIndex, createdAt: 0 }
+    if (!value || typeof value !== 'object') throw new Error('网页版有无法读取的追番记录')
     const row = value as Record<string, unknown>
+    const id = row.bgmId
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id === 0 || ids.has(id)) throw new Error('网页版追番编号无效或重复')
+    ids.add(id)
     const extra = row.extra && typeof row.extra === 'object' && !Array.isArray(row.extra)
       ? row.extra as Record<string, unknown>
       : {}
@@ -107,8 +116,9 @@ export function fromWebSyncTracks(input: unknown): AnimeTrack[] {
       ? preserved
       : appStatus(row.status)
     const updatedAtMs = Number(row.updatedAt)
+    const createdAtMs = Number(row.createdAt)
     const startedAtMs = typeof extra.startedAt === 'string' ? Date.parse(extra.startedAt) : NaN
-    const appOrder = Number(extra.appOrder)
+    const appOrder = extra.appOrder
     const formalObserve = Number(row.observeCount)
     const legacyObserve = Number(extra.observeCount)
     const observeCount = Number.isInteger(formalObserve) && formalObserve >= 0
@@ -116,23 +126,31 @@ export function fromWebSyncTracks(input: unknown): AnimeTrack[] {
         ? legacyObserve
         : formalObserve
       : Number.isInteger(legacyObserve) && legacyObserve >= 0 ? legacyObserve : 0
+    let cover = typeof row.cover === 'string' ? row.cover : ''
+    if (site && cover === `/api/tracks/${id}/cover-file`) {
+      const reference = new URL(cover, site.origin)
+      reference.hash = `maple-account=${site.accountId}`
+      cover = reference.href
+    } else if (site && !cover && typeof row.publicCover === 'string' && row.publicCover.startsWith(`/api/catalog/${id}/cover-file?`)) {
+      cover = new URL(row.publicCover, site.origin).href
+    }
     return {
-      appOrder: Number.isInteger(appOrder) && appOrder >= 0 ? appOrder : null,
+      appOrder: typeof appOrder === 'number' && Number.isSafeInteger(appOrder) && appOrder >= 0 ? appOrder : null,
       remoteIndex,
       // 旧同步数据还没有 appOrder，但 app 的 startedAt 一直存在，可据此恢复
       // 原始添加顺序；纯网页创建的记录再用 updatedAt 当创建时刻兜底。
       createdAt: Number.isFinite(startedAtMs)
-        ? startedAtMs
-        : Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
+        ? startedAtMs : dateValue(createdAtMs) || dateValue(updatedAtMs),
       value: {
         ...extra,
-        bgmId: Number(row.bgmId),
+        bgmId: id,
+        subjectType: extra.subjectType ?? row.subjectType,
         status,
         episode: Number(row.episode) || 0,
         totalEpisodes: row.totalEpisodes == null ? undefined : Number(row.totalEpisodes),
         title: typeof row.title === 'string' ? row.title : '',
         titleCn: typeof row.titleCn === 'string' && row.titleCn ? row.titleCn : undefined,
-        cover: typeof row.cover === 'string' && row.cover ? row.cover : undefined,
+        cover: cover || undefined,
         airDate: typeof row.airDate === 'string' ? row.airDate : undefined,
         airWeekday: Number.isInteger(Number(row.airWeekday))
           && Number(row.airWeekday) >= 1 && Number(row.airWeekday) <= 7
@@ -142,9 +160,8 @@ export function fromWebSyncTracks(input: unknown): AnimeTrack[] {
         bgmTags: Array.isArray(row.bgmTags) ? row.bgmTags : [],
         userTags: Array.isArray(row.userTags) ? row.userTags : [],
         aliases: Array.isArray(row.aliases) ? row.aliases : [],
-        updatedAt: Number.isFinite(updatedAtMs) && updatedAtMs > 0
-          ? new Date(updatedAtMs).toISOString()
-          : undefined,
+        startedAt: new Date(Number.isFinite(startedAtMs) ? startedAtMs : dateValue(createdAtMs) || dateValue(updatedAtMs)).toISOString(),
+        updatedAt: new Date(dateValue(updatedAtMs)).toISOString(),
       },
     }
   })
@@ -155,6 +172,10 @@ export function fromWebSyncTracks(input: unknown): AnimeTrack[] {
     return a.createdAt - b.createdAt || a.remoteIndex - b.remoteIndex
   })
   return normalizeTracks(projected.map((entry) => entry.value))
+}
+
+function dateValue(value: number): number {
+  return Number.isFinite(value) && value > 0 && value <= 8.64e15 ? value : 0
 }
 
 /** 上传后回读只比较跨端协议拥有的语义；不含 updatedAt（服务器会夹掉未来时钟）。 */
@@ -185,6 +206,54 @@ export function webTrackSyncFingerprint(tracks: AnimeTrack[]): string {
   }))
   projected.sort((a, b) => a.bgmId - b.bgmId)
   return JSON.stringify(projected)
+}
+
+function populated(value: unknown): boolean {
+  if (typeof value === 'string') return value.length > 0
+  if (typeof value === 'number') return value > 0
+  return !!value && typeof value === 'object' && Object.keys(value).length > 0
+}
+
+function changedValues(next: Record<string, unknown>, base: Record<string, unknown>, allowEmpty: boolean): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+    JSON.stringify(value) !== JSON.stringify(base[key]) && (allowEmpty || populated(value))))
+}
+
+export function webTrackChanges(local: AnimeTrack[], remote: AnimeTrack[], snapshot: string, canDelete: boolean): WebTrackChanges {
+  const stored: unknown = snapshot ? JSON.parse(snapshot) : []
+  const baseline = normalizeTracks(stored)
+  if (!Array.isArray(stored) || baseline.length !== stored.length) throw new Error('上次同步记录不完整，请先拉取网页版追番')
+  const beforeTracks = new Map(baseline.map(track => [track.bgmId, track]))
+  const beforeRows = new Map(toWebSyncTracks(baseline).map(row => [row.bgmId, row]))
+  const remoteRows = new Map(toWebSyncTracks(remote).map(row => [row.bgmId, row]))
+  const localById = new Map(local.map(track => [track.bgmId, track]))
+  const deletedIds = [...beforeRows.keys()].filter(id => !localById.has(id) && remoteRows.has(id))
+  if (deletedIds.length && !canDelete) throw new Error('网页版有新改动，请先拉取并核对要删除的追番')
+  const data: WebTrackChanges['data'] = []
+  for (const row of toWebSyncTracks(local)) {
+    const { bgmId, updatedAt, extra, ...fields } = row
+    const currentRemote = remoteRows.get(bgmId)
+    const before = beforeRows.get(bgmId)
+    if (!currentRemote) {
+      if (!before) data.push(row)
+      else {
+        const track = localById.get(bgmId)!
+        if (webTrackSyncFingerprint([track]) !== webTrackSyncFingerprint([beforeTracks.get(bgmId)!])) {
+          throw new Error(`网页版已移除或关联「${row.titleCn || row.title}」，请先拉取追番`)
+        }
+      }
+      continue
+    }
+    const base = before ?? currentRemote
+    const { appOrder: _order, startedAt: _startedAt, subjectType: _type, ...extraFields } = extra
+    const changes = changedValues(fields, { ...base }, !!before)
+    // 初次同步无法区分默认空值与手动清除。保留网页已有值，等到本机有基线后才同步清空操作。
+    const extraChanges = changedValues(extraFields, base.extra, !!before)
+    if (Object.keys(changes).length || Object.keys(extraChanges).length) {
+      data.push({ bgmId, updatedAt, ...changes, ...(Object.keys(extraChanges).length ? { extra: extraChanges } : {}) })
+    }
+  }
+  return { data, deletedIds }
 }
 
 /**

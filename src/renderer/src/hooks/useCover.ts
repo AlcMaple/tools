@@ -16,6 +16,8 @@ const resolved = new Map<string, string>()
 const resolvedKey = (key: string, maxWidth?: number): string =>
   maxWidth ? `${key}@${maxWidth}` : key
 
+const webTrackCover = (url: string): boolean => /\/api\/tracks\/-?[1-9]\d*\/cover-file#maple-account=[1-9]\d*$/.test(url)
+
 /**
  * @param maxWidth 缓存封面的最大宽度。省略 = 默认缩略尺寸（480，列表/周历用）;
  *   AnimeInfo 详情页大封面传 600 拿更清晰的版本。
@@ -28,6 +30,7 @@ export function useCover(
   const rkey = resolvedKey(key, maxWidth)
   const [src, setSrc] = useState<string | undefined>(() => {
     if (!url || url.startsWith('archivist://')) return url
+    if (webTrackCover(url)) return undefined
     return resolved.get(rkey) ?? url
   })
 
@@ -35,6 +38,14 @@ export function useCover(
     if (!url || url.startsWith('archivist://')) {
       setSrc(url)
       return
+    }
+    if (webTrackCover(url)) {
+      let cancelled = false
+      setSrc(undefined)
+      window.webAccountApi.trackCover(url).then(cover => {
+        if (!cancelled) setSrc(cover)
+      }).catch(() => { if (!cancelled) setSrc(undefined) })
+      return () => { cancelled = true }
     }
     const cached = resolved.get(rkey)
     if (cached) {
