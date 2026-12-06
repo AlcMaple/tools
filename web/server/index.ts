@@ -268,9 +268,20 @@ app.get('/api/catalog/:id/external-watch/:episode', async (c) => {
   const rawEpisode = c.req.param('episode')
   const episode = rawEpisode === 'current' ? currentWatchEpisode(session.uid, id) : Number(rawEpisode)
   if (!Number.isSafeInteger(episode) || episode < 1) return c.json({ error: '集数不正确' }, 400)
-  const url = resolveExternalWatch(id, episode)
-  if (!url) return c.html(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>暂时无法观看</title><h1>第 ${episode} 集暂无观看链接</h1><p>可以稍后再来，或在追番里调整集数</p><a href="/#/tracks">返回我的追番</a></html>`, 404)
-  return c.redirect(url, 302)
+  const { url, alternatives } = resolveExternalWatch(id, episode)
+  if (url) return c.redirect(url, 302)
+  const choices = alternatives.map(n => `<li><a href="/api/catalog/${id}/external-watch/${n}">观看第 ${n} 集</a></li>`).join('')
+  return c.html(`<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>暂时无法观看</title>
+<main>
+  <h1>第 ${episode} 集暂无观看链接</h1>
+  ${choices ? `<ul aria-label="其他集数">${choices}</ul>` : '<p>可以稍后再来</p>'}
+  <p><a href="/#/anime">返回全部番剧</a> · <a href="/#/tracks">返回我的追番</a></p>
+</main>
+</html>`, 404)
 })
 
 async function catalogSubjectTarget(c: Context, edit = false) {
