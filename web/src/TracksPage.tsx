@@ -85,11 +85,8 @@ function nextCustomBgmId(tracks: Track[]): number {
   return candidate
 }
 
-/** 标题 / 别名命中(网页版没有备注字段) */
-function matches(t: Track, q: string): boolean {
-  if (!q) return true
-  const hay = [t.title, t.titleCn, ...t.aliases].join(' ').toLowerCase()
-  return hay.includes(q.toLowerCase())
+function normalizeTrackSearch(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 }
 
 /** 本地乐观更新 —— 跟服务端 patch 同样的夹取规则，免得手感和落库结果对不上 */
@@ -378,8 +375,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const filtered = useMemo(() => {
     let list = animeTracks
     if (filter !== 'all') list = list.filter((t) => t.status === filter)
-    const q = query.trim()
-    if (q) list = list.filter((t) => matches(t, q))
+    const q = normalizeTrackSearch(query)
+    if (q) list = list.filter(t => [t.title, t.titleCn, ...t.aliases].some(title => normalizeTrackSearch(title).includes(q)))
     if (tags.size) list = list.filter((t) => allTagsOf(t).some((x) => tags.has(x)))
     list = sortTracks(list, sort)
     // 默认「最近加入」时今天更新的番仍置顶；用户主动选了别的顺序就严格按那个顺序，
