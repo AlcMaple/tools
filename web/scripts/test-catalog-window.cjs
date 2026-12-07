@@ -29,6 +29,7 @@ async function fixture() {
     const json = (body, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)) }
     const path = url.pathname
     if (path === '/__catalog-fixture') return json(requests)
+    if (path === '/api/catalog/external-watch') return json({ ids: [] })
     if (path === '/api/catalog') {
       const offset = Number(url.searchParams.get('offset'))
       const limit = Number(url.searchParams.get('limit'))
@@ -76,7 +77,11 @@ async function fixture() {
     }
     const details = /^\/api\/catalog\/(\d+)\/details$/.exec(path)
     if (details) return json({ item: rows[Number(details[1]) - 1], aliases: [], summary: '合成测试简介', summaryStatus: 'available' })
-    if (path === '/api/auth/me') return json({ id: resume.owner, username: 'testcatalog' + resume.owner, hasSecurity: true, hasEmail: false, hasPassword: true })
+    if (path === '/api/auth/me') {
+      // 分页用例需要一次冷读才能触发追番故障，先跑的定位用例会缓存它自己的账号
+      const owner = paging.active ? 3 : resume.owner
+      return json({ id: owner, username: 'testcatalog' + owner, hasSecurity: true, hasEmail: false, hasPassword: true })
+    }
     if (path === '/api/tracks' && paging.active) {
       paging.trackFailures++
       return json({ error: '请求超时，请检查网络后重试' }, 503)
@@ -112,7 +117,8 @@ function locate(target) {
   const heights = css.gridTemplateRows.split(/\s+/).map(parseFloat)
   const gap = parseFloat(css.rowGap)
   const ids = Array.from(grid.children, card => Number(card.querySelector('.poster-title')?.textContent.split('#')[1]))
-  let top = grid.getBoundingClientRect().top + parseFloat(css.paddingTop)
+  // 数百万像素的占位若读成 CSS 字符串会被舍入，足以让同一张卡的转屏误差虚增数像素
+  let top = grid.getBoundingClientRect().top + grid.computedStyleMap().get('padding-top').value
   let first = null, selected = null
   for (const [row, height] of heights.entries()) {
     const id = ids[row * columns]
@@ -358,7 +364,19 @@ async function browser(fixture, data) {
     await go(end.height * 0.83)
     const deep = await snap()
     assert(deep.first?.id > 20000 && deep.distinctHeights > 1 && deep.mounted <= 36)
-    await go(0)
+    const tap = await read(`(() => {
+      const button = document.querySelector('.back-to-top')
+      const { x, y, width, height } = button.getBoundingClientRect()
+      const find = document.querySelector('.m-find-fab').getBoundingClientRect()
+      if (x < innerWidth / 2 || y + height > find.top || button.textContent.trim()) return null
+      const point = { x: x + width / 2, y: y + height / 2 }
+      return button.contains(document.elementFromPoint(point.x, point.y)) ? point : null
+    })()`)
+    assert(tap, 'the return icon must be reachable on the right above Find Anime')
+    await rpc('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [tap] })
+    await rpc('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await waitFor(() => read('scrollY === 0 && !document.querySelector(".back-to-top")'), 'return to catalog top')
+    await settled()
     assert.equal(await read('document.querySelector(".catalog-grid .poster-title").textContent'), '样本番剧 #1')
     await go(deep.y)
     const returned = await snap()
@@ -402,6 +420,21 @@ async function browser(fixture, data) {
     assert.equal((await snap()).last, SMALL)
     assert.deepEqual(await requests(), sortedRequests)
     console.log('PASS 离屏不关闭片源选择；排序后在两次请求内续载到末尾')
+    await rpc('Emulation.setDeviceMetricsOverride', { width: 1542, height: 829, deviceScaleFactor: 1, mobile: false })
+    await rpc('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await go((await snap()).height)
+    const desktopIcon = `(() => {
+      const button = document.querySelector('.back-to-top')
+      const avatar = document.querySelector('.agent-launcher')?.getBoundingClientRect()
+      if (!button || !avatar?.width) return false
+      const rect = button.getBoundingClientRect()
+      return !button.textContent.trim() && button.getAttribute('aria-label') === '回到顶部' &&
+        rect.left > innerWidth / 2 && rect.bottom < avatar.top &&
+        button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    })()`
+    await waitFor(() => read(desktopIcon), 'desktop return icon above the assistant')
+    await read('document.querySelector(".agent-intro button")?.click();true')
+    assert(await read(desktopIcon), 'desktop return icon after dismissing the assistant hint')
     await closeTab()
     }
 
@@ -413,10 +446,19 @@ async function browser(fixture, data) {
     const resumeButton = 'document.querySelector(".catalog-resume button")'
     const catalogReady = () => waitFor(async () => (await snap())?.mounted > 0 && await read('document.querySelector(".catalog-grid")?.getAttribute("aria-busy") === "false"'), 'catalog is ready')
     const click = (selector, content) => read(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(e => e.textContent.trim() === ${JSON.stringify(content)}).click();true`)
-    const swipe = async (distance) => {
-      await rpc('Input.synthesizeScrollGesture', {
-        x: 190, y: 435, yDistance: distance, speed: 6400, gestureSourceType: 'touch', preventFling: true,
+    const swipeUp = async (distance) => {
+      // Windows Chrome 可能接受合成滚动手势却不滚动，直接派发视口内的触点
+      const touch = (type, y) => rpc('Input.dispatchTouchEvent', {
+        type, touchPoints: y === undefined ? [] : [{ x: 190, y }],
       })
+      for (let remaining = distance; remaining > 0; remaining -= 560) {
+        const end = 700 - Math.min(remaining, 560)
+        await touch('touchStart', 700)
+        await touch('touchMove', (700 + end) / 2)
+        await touch('touchMove', end)
+        await delay(100)
+        await touch('touchEnd')
+      }
       await settled()
     }
     const leave = async () => {
@@ -469,7 +511,7 @@ async function browser(fixture, data) {
     await waitFor(() => recorded.some(r => r.sort === 'date' && r.year === 2024 && r.maxEps === 13 && r.finished && r.include[0] === '奇幻' && r.exclude[0] === '运动'), 'filtered request')
     await catalogReady()
     assert.equal(await position(), null)
-    for (let i = 0; i < 8; i++) await swipe(-3900)
+    for (let i = 0; i < 8; i++) await swipeUp(3900)
     assert(recorded.some(r => r.offset === 48), JSON.stringify(recorded))
     const saved = await position()
     assert(saved, 'TOUCH_ONLY_MUST_SAVE')
@@ -490,7 +532,7 @@ async function browser(fixture, data) {
     await fill('.catalog-toolbar input', '临时搜索')
     await waitFor(() => recorded.some(r => r.q === '临时搜索'), 'temporary search started')
     await catalogReady()
-    await swipe(-4600)
+    await swipeUp(4600)
     assert.equal(await position(), saved, 'search scrolling must keep the previous bookmark')
     await closeTab()
 
@@ -548,7 +590,7 @@ async function browser(fixture, data) {
     await catalogReady()
     await settled()
     assert.equal(await read('!!' + resumeButton), false, 'ACCOUNT_2_MUST_NOT_SEE_ACCOUNT_1_BOOKMARK')
-    await swipe(-4500)
+    await swipeUp(4500)
     assert(await read('localStorage.getItem("mapletools-catalog-position-v1:2")'), 'account 2 writes its own slot')
     assert.equal(await position(), saved)
     await closeTab()
@@ -559,7 +601,7 @@ async function browser(fixture, data) {
     await findBookmark()
     console.log('PASS 目标移除时继续同屏下一部；都移除时提示；同浏览器换账号互不显示或覆盖')
     await restored(id, recorded.length)
-    await swipe(-1250)
+    await swipeUp(1250)
     const advanced = JSON.parse(await position())
     assert(advanced.ids[0] < id, JSON.stringify(advanced))
     assert.deepEqual(advanced.filters, bookmark.filters)

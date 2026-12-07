@@ -99,6 +99,12 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
   const [announcementArmed, setAnnouncementArmed] = useState(false)
   const [introComplete, setIntroComplete] = useState(false)
   const sheetRef = useRef<HTMLElement>(null)
+  const backToTop = (): void => {
+    // 全部番剧滚动途中会按实测行高补位，这会打断浏览器的平滑滚动
+    const instant = route === 'catalog' || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    sheetRef.current?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0, behavior: instant ? 'instant' : 'smooth' })
+  }
 
   useEffect(() => {
     captureInviteFromLocation()
@@ -348,7 +354,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
         </aside>
 
         {/* 内页 */}
-        <main ref={sheetRef} className="sheet">
+        <main ref={sheetRef} className="sheet" tabIndex={-1}>
           <div className="sheet-wrap">
             <NagBar onGoSettings={() => go('settings')} />
             {route === 'feedback' ? <FeedbackPanel key={user?.id ?? 'guest'} /> : route === 'settings'
@@ -367,18 +373,21 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
                   ? <RoomPage />
                 : route === 'rewards'
                   ? <RewardsPage />
-                  : <CalendarPage />}
+                  : <CalendarPage onBackToTop={backToTop} />}
           </div>
         </main>
       </div>
 
+      <div className="page-fabs">
+        <BackToTop onClick={backToTop} />
+        {FIND_FAB_ROUTES.has(route) && (
+          <button type="button" className="m-find-fab" onClick={openFindAnime} aria-label="找番" title="找番">
+            <Ic name="search" cls="ic" />
+          </button>
+        )}
+      </div>
       {/* 移动端底部书签条 + 目录（桌面隐藏）：设计稿 docs/design-mockups/移动端导航-目录书签.html */}
       <MobileDirectory route={route} feedbackUnread={feedbackUnread} />
-      {FIND_FAB_ROUTES.has(route) && (
-        <button type="button" className="m-find-fab" onClick={openFindAnime} aria-label="找番" title="找番">
-          <Ic name="search" cls="ic" />
-        </button>
-      )}
       <FindAnime onLogin={openLogin} />
 
       <AuthModal
@@ -405,6 +414,25 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
       <ToastRoot />
     </>
   )
+}
+
+function BackToTop({ onClick }: { onClick: () => void }): JSX.Element | null {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const update = (): void => setVisible(window.scrollY >= window.innerHeight)
+    update()
+    window.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [])
+  return visible ? (
+    <button type="button" className="back-to-top" aria-label="回到顶部" onClick={onClick}>
+      <Ic name="arrow-up-to-line" />
+    </button>
+  ) : null
 }
 
 function IdxLink({

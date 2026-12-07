@@ -18,6 +18,37 @@
 }
 .sheet-wrap { max-width: 1080px; margin: 0 auto; }
 
+.page-fabs {
+  position: fixed;
+  right: 16px;
+  bottom: calc(80px + var(--agent-intro-space, 0px));
+  z-index: 40;
+  width: 52px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.page-fabs > button { pointer-events: auto; }
+@media (min-width: 961px) {
+  body:has(.agent-layer[data-phone=false] .agent-intro) { --agent-intro-space: 64px; }
+}
+.back-to-top {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--teal);
+  box-shadow: var(--shadow-1);
+  cursor: pointer;
+}
+.back-to-top .ic { width: 22px; height: 22px; }
+.back-to-top:active { transform: translateY(1px); }
+
 /* 书脊（侧栏） */
 .spine {
   position: sticky;
@@ -3671,11 +3702,11 @@ body[data-auth='out'] .track-btn { display: none; }
 }
 @media (max-width: 960px) {
   .spine-find { display: none; }
-  .m-find-fab {
-    position: fixed;
-    right: 16px;
+  .page-fabs {
     bottom: calc(var(--tabbar-h) + 14px);
-    z-index: 61;
+    width: 54px;
+  }
+  .m-find-fab {
     display: inline-grid;
     place-items: center;
     width: 54px;

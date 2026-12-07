@@ -322,7 +322,7 @@ function useSketchbook(todayId: number, ready: boolean) {
   return { heroRef, dockRef, paint, docked, shown, dayLabel }
 }
 
-export function CalendarPage(): JSX.Element {
+export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.Element {
   const [result, setResult] = useState<CalendarResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -630,9 +630,8 @@ export function CalendarPage(): JSX.Element {
       {!legacySprite && <button
         type="button"
         className={`sketch-dock${book.shown ? ' on' : ''}`}
-        onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-        title="回到页头"
-        aria-label="回到页头"
+        onClick={onBackToTop}
+        aria-label="回到顶部"
         tabIndex={book.docked ? 0 : -1}
       >
         <SketchSheet
@@ -641,7 +640,9 @@ export function CalendarPage(): JSX.Element {
           paint={book.paint}
           sheetRef={book.dockRef}
           sign={book.paint >= 1 ? `${dates[todayId]?.m}.${dates[todayId]?.d} 紗霧` : book.dayLabel ? `画到${book.dayLabel}…` : undefined}
-        />
+        >
+          <Ic name="arrow-up-to-line" cls="ic sketch-dock-arrow" />
+        </SketchSheet>
       </button>}
 
       {loading && !result && (

@@ -73,9 +73,26 @@ async function main() {
       assert(geometry.text.includes('今天'), scene.name + ': must reach today')
       assert(geometry.top >= geometry.barBottom + 1, scene.name + ': today heading must stay below the sticky topbar')
       assert(geometry.bottom < geometry.viewportHeight, scene.name + ': full today heading must remain in the viewport')
-      await click(button('回到页头'))
+      await read('window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" })')
+      const visibleBackButtons = `Array.from(document.querySelectorAll('.sketch-dock, .back-to-top')).filter(
+        el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible')`
+      await waitFor(`scrollY >= innerHeight && (${visibleBackButtons}).length === 1`)
+      const backButton = `(${visibleBackButtons})[0]`
+      assert.equal(await read(`${backButton}.matches('.sketch-dock')`),
+        await read('matchMedia("(min-width: 961px) and (hover: hover)").matches'))
+      const hit = await read(`(() => {
+        const element = ${backButton}
+        const { x, y, width, height } = element.getBoundingClientRect()
+        return x > innerWidth / 2 && !element.innerText.includes('回到顶部') &&
+          element.getAttribute('aria-label') === '回到顶部' && !!element.querySelector('use[href="#i-arrow-up-to-line"]') &&
+          element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+      })()`)
+      assert(hit, scene.name + ': the right-side return icon must be visible, named and reachable')
+      await click(backButton)
       await settleScroll()
       assert((await read('window.scrollY')) < 1, scene.name + ': return-to-top must still work')
+      await waitFor(`(${visibleBackButtons}).length === 0`)
+      assert(await read("document.activeElement.matches('main.sheet')"), scene.name + ': focus returns to page content')
       console.log('PASS calendar today: ' + scene.name + ' date visible and return-to-top preserved')
     } else {
       await waitFor("document.querySelectorAll('.dstamp').length === 7")
