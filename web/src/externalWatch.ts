@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { auth, useAuth } from './auth'
 import { fetchApi } from './request'
-import type { ExternalWatchConfig } from '../shared/external-watch'
+import type { ExternalWatchConfig, ExternalWatchResult } from '../shared/external-watch'
 
 type Phase = 'idle' | 'loading' | 'ready' | 'error'
 interface Snapshot { uid: number | null; phase: Phase; ids: ReadonlySet<number>; error: string; checkedAt: number }
@@ -71,21 +71,27 @@ export function externalWatchHref(id: number, episode: number | 'current'): stri
   return `/api/catalog/${id}/external-watch/${episode}`
 }
 
-async function configRequest(id: number, init: RequestInit, season?: string): Promise<ExternalWatchConfig> {
+export const CATALOG_EPISODES_EVENT = 'maple:catalog-episodes'
+export function publishCatalogEpisodes(id: number, eps: number): void {
+  window.dispatchEvent(new CustomEvent(CATALOG_EPISODES_EVENT, { detail: { id, eps } }))
+}
+
+async function configRequest(id: number, init: RequestInit, season?: string): Promise<ExternalWatchResult> {
   const query = season ? `?season=${encodeURIComponent(season)}` : ''
   const response = await fetchApi(`/api/catalog/${id}/external-watch${query}`, init, 15_000)
-  const body = await response.json().catch(() => null) as (ExternalWatchConfig & { error?: string }) | null
+  const body = await response.json().catch(() => null) as (ExternalWatchResult & { error?: string }) | null
   if (!response.ok) throw new Error(body?.error || `观看链接请求失败（HTTP ${response.status}）`)
   if (!body || typeof body.revision !== 'string' || !Number.isSafeInteger(body.total) || !body.links || typeof body.links !== 'object' || Array.isArray(body.links)) throw new Error('观看链接数据格式不正确')
+  if (typeof body.catalogEpisodes === 'number') publishCatalogEpisodes(id, body.catalogEpisodes)
   return body
 }
 
-export function fetchExternalWatch(id: number, signal: AbortSignal, season?: string): Promise<ExternalWatchConfig> {
+export function fetchExternalWatch(id: number, signal: AbortSignal, season?: string): Promise<ExternalWatchResult> {
   return configRequest(id, { signal }, season)
 }
 
-export async function saveExternalWatch(id: number, config: ExternalWatchConfig, season?: string): Promise<ExternalWatchConfig> {
-  const saved = await configRequest(id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) }, season)
+export async function saveExternalWatch(id: number, { total, revision, links }: ExternalWatchConfig, season?: string): Promise<ExternalWatchResult> {
+  const saved = await configRequest(id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ total, revision, links }) }, season)
   updateExternalWatchId(id, Object.values(saved.links).some(Boolean))
   return saved
 }

@@ -6,6 +6,7 @@ import { CatalogDialog } from './CatalogDialog'
 import { SharedAnimeEditor } from './SharedAnimeEditor'
 import { useAuth } from './auth'
 import { toast } from './Toast'
+import { publishCatalogEpisodes } from './externalWatch'
 
 export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackError, onTrack, onWatch, onSharedSaved }: {
   id: number
@@ -26,7 +27,9 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
   useEffect(() => {
     const ctl = new AbortController()
     void fetchCatalogDetails(id, ctl.signal).then(result => {
-      if (!ctl.signal.aborted) setDetail(result)
+      if (ctl.signal.aborted) return
+      setDetail(result)
+      publishCatalogEpisodes(id, result.item.eps)
     }).catch((e: Error) => { if (!ctl.signal.aborted) setError(e.message) })
     return () => ctl.abort()
   }, [id, refresh])

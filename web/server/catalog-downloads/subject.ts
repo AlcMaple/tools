@@ -12,9 +12,9 @@ function calendarItem(id: number, days?: CalendarWeekday[]): CalendarItem | unde
   }
 }
 
-export function downloadSubject(id: number, uid: number | undefined, season?: string): { ready: boolean; subject: DownloadSubject | null } {
+export function downloadSubject(id: number, uid: number | undefined, season?: string): { ready: boolean; indexedEpisodes?: number; subject: DownloadSubject | null } {
   const catalog = getCatalogDetails(id, !!uid)
-  if (catalog.detail) return { ready: true, subject: catalog.detail }
+  if (catalog.detail) return { ready: true, indexedEpisodes: catalog.indexedEpisodes, subject: catalog.detail }
   if (!uid && (!catalog.ready || isAdultEntry(id))) return { ready: catalog.ready, subject: null }
 
   // 周历和在线加番可能先于每周归档，只读已经取得的 Bangumi 资料

@@ -24,6 +24,7 @@ import { publicAddress } from '../agent/external-runtime'
 import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeCoverUrl, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES, sniffCoverMime } from '../../shared/cover-image'
 import { openOfflineIndex, searchAnime } from './anime-index'
+import { externalEpisodeTotals } from './external-watch'
 
 // 实测口径：约 3 万部 × 2 次请求（条目 + 图片），8 秒一部约 2.8 天补完，远低于 BGM 对单 IP 的容忍度
 const BACKFILL_GAP_MS = 8_000
@@ -129,7 +130,8 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
   const cover = ov?.cover_mime ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-1' : ''}`
     : legacyUrl ? legacyUrl
     : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
-  const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps: Number(row.eps) || 0, tags, cover }
+  const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
+  const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps, tags, cover }
   if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!legacyUrl }
   return item
 }
@@ -178,7 +180,7 @@ export function getCatalogItem(id: number): CatalogItem | null {
 }
 
 // 详情沿用目录可见性和管理员覆写，只按需读取公开归档文本，不经过私人鉴赏材料或在线详情
-export function getCatalogDetails(id: number, adult: boolean, viewerId?: number, admin = false): { ready: boolean; detail: { item: CatalogItem; aliases: string[]; endDate: string; summary: string; summaryStatus: 'available' | 'empty' | 'unavailable' } | null } {
+export function getCatalogDetails(id: number, adult: boolean, viewerId?: number, admin = false): { ready: boolean; indexedEpisodes?: number; detail: { item: CatalogItem; aliases: string[]; endDate: string; summary: string; summaryStatus: 'available' | 'empty' | 'unavailable' } | null } {
   if (isSharedAnimeId(id)) {
     const row = findSharedAnime(id)
     if (!row || (row.adult && !adult)) return { ready: true, detail: null }
@@ -191,7 +193,7 @@ export function getCatalogDetails(id: number, adult: boolean, viewerId?: number,
   const row = h.prepare(`SELECT ${colsSql()}, aliases, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, ${summaryReady ? 'summary' : "'' AS summary"} FROM anime WHERE bgm_id = ? ${adult ? '' : `AND (${visibleSql()})`}`).get(id) as (IndexRow & { aliases: string; end_date: string; summary: string }) | undefined
   if (!row) return { ready: true, detail: null }
   const summary = typeof row.summary === 'string' ? row.summary.trim().slice(0, 20_000) : ''
-  return { ready: true, detail: {
+  return { ready: true, indexedEpisodes: Number(row.eps) || 0, detail: {
     item: toItem(row, false), aliases: parseTags(row.aliases, 20).map(alias => alias.slice(0, 200)), endDate: row.end_date, summary,
     summaryStatus: !summaryReady ? 'unavailable' : summary ? 'available' : 'empty',
   } }
@@ -202,6 +204,7 @@ export function getCatalogDetails(id: number, adult: boolean, viewerId?: number,
 // 整表两种排序预排好，同一组条件复用匹配的 ID，卡片资料每页从当前数据读取
 interface SnapshotEntry { id: number; eps: number; endDate: string; year: string; visible: boolean; tags: string[] }
 interface CatalogSnapshot {
+  episodeTotals: ReadonlyMap<number, number>
   handle: object | null; overrides: number; sharedVersion: number; byScore: SnapshotEntry[]; byDate: SnapshotEntry[]
   scoreRank: Map<number, number>; dateRank: Map<number, number>; genres: { guest: TagCount[]; adult: TagCount[] }
   matchedIds: Map<string, number[]>
@@ -257,12 +260,13 @@ const cmp = (a: string | number, b: string | number): number => (a < b ? -1 : a 
 
 function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapshot {
   const sharedVersion = sharedAnimeVersion()
-  if (snapshot && snapshot.handle === h && snapshot.overrides === overrideVersion && snapshot.sharedVersion === sharedVersion) return snapshot
+  const episodeTotals = externalEpisodeTotals()
+  if (snapshot && snapshot.handle === h && snapshot.overrides === overrideVersion && snapshot.sharedVersion === sharedVersion && snapshot.episodeTotals === episodeTotals) return snapshot
   const overrides = new Map((db.prepare('SELECT bgm_id, tags FROM catalog_override WHERE tags IS NOT NULL').all() as { bgm_id: number; tags: string }[]).map((row) => [row.bgm_id, row.tags]))
   const enough = hasColumn('votes') ? `votes >= ${MIN_VOTES}` : '1'
   const rows = h ? h.prepare(`SELECT bgm_id, date, score, tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number }[] : []
   const keyed = rows.map((row) => ({
-    entry: { id: row.bgm_id, eps: Number(row.eps) || 0, endDate: row.end_date, year: row.date.slice(0, 4), visible: !!row.visible, tags: parseTags(overrides.get(row.bgm_id) ?? row.tags, Number.MAX_SAFE_INTEGER) },
+    entry: { id: row.bgm_id, eps: episodeTotals.get(row.bgm_id) ?? (Number(row.eps) || 0), endDate: row.end_date, year: row.date.slice(0, 4), visible: !!row.visible, tags: parseTags(overrides.get(row.bgm_id) ?? row.tags, Number.MAX_SAFE_INTEGER) },
     date: row.date, score: row.score, enough: row.enough,
   }))
   for (const row of allSharedAnime()) keyed.push({
@@ -273,7 +277,7 @@ function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapsho
   const byScore = [...keyed].sort((a, b) => b.enough - a.enough || b.score - a.score || cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date)).map((k) => k.entry)
   const byDate = [...keyed].sort((a, b) => cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date) || b.score - a.score).map((k) => k.entry)
   const rank = (list: SnapshotEntry[]): Map<number, number> => new Map(list.map((e, i) => [e.id, i]))
-  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate),
+  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, episodeTotals, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate),
     genres: { guest: tagCounts(byScore.filter((e) => e.visible)), adult: tagCounts(byScore) }, matchedIds: new Map() }
   return snapshot
 }

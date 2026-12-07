@@ -49,6 +49,7 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
     fetchExternalWatch(bgmId, controller.signal, season).then(value => {
       setConfig(value)
       setTotal(String(value.total))
+      setError(value.episodeWarning ?? '')
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '读取失败')
     })
@@ -72,7 +73,9 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
     try {
       const saved = await saveExternalWatch(bgmId, { ...config, total: value }, season)
       setConfig(saved)
-      toast('在线观看设置已保存')
+      setError(saved.episodeWarning ?? '')
+      const keptIndex = !saved.episodeWarning && saved.catalogEpisodes !== undefined && saved.catalogEpisodes !== value
+      toast(keptIndex ? '在线观看设置已保存，作品详情沿用 Bangumi 集数' : '在线观看设置已保存')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败')
     } finally { setBusy(false) }
@@ -90,7 +93,7 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
         <p className="dlg-sub">{title}</p>
         {!config ? error ? <p className="form-note err" role="alert">{error}</p> : <div className="external-watch-loading"><Spinner size={24} /></div> : <>
           <div className="external-watch-toolbar">
-            <label className="external-watch-total">总集数 <input type="number" min="1" max={EXTERNAL_WATCH_MAX_EPISODES} value={total} onChange={event => setTotal(event.target.value)} /></label>
+            <label className="external-watch-total">总集数 <input type="number" min="1" max={EXTERNAL_WATCH_MAX_EPISODES} value={total} disabled={busy} onChange={event => setTotal(event.target.value)} /></label>
             <button type="button" className="btn btn-sm btn-ghost" disabled={busy || !Object.keys(config.links).length} onClick={() => setConfig({ ...config, links: {} })}>清空全部链接</button>
           </div>
           <p className="external-watch-hint">填写每集链接后会自动推测后续集数，请核对</p>

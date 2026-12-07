@@ -22,6 +22,7 @@ import { WatchSourceDialog } from './tracks/TrackCard'
 import { watchEp } from './tracks/common'
 import { RequestTransportError } from './request'
 import { toast } from './Toast'
+import { CATALOG_EPISODES_EVENT } from './externalWatch'
 
 const PAGE = 48
 const NEXT_PAGE = 96
@@ -295,6 +296,20 @@ export function CatalogPage(): JSX.Element {
     else load({ kind: 'first' })
   }, [viewKey])
   useEffect(() => () => controller.current?.abort(), [])
+
+  useEffect(() => {
+    const update = (event: Event): void => {
+      const { id, eps } = (event as CustomEvent<{ id: number; eps: number }>).detail
+      const item = range.items.find(row => row.bgmId === id)
+      if (!item || item.eps === eps) return
+      viewCache.clear()
+      setEditing(prev => prev?.bgmId === id ? { ...prev, eps } : prev)
+      if (maxEps && (eps <= 0 || eps > maxEps)) load({ kind: 'first' })
+      else setRange(prev => ({ ...prev, items: prev.items.map(row => row.bgmId === id ? { ...row, eps } : row) }))
+    }
+    window.addEventListener(CATALOG_EPISODES_EVENT, update)
+    return () => window.removeEventListener(CATALOG_EPISODES_EVENT, update)
+  }, [range, viewKey])
 
   const hasBefore = !stale && range.start > 0
   const hasMore = !stale && range.end < total

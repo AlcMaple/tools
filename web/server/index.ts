@@ -14,7 +14,7 @@ import { getCalendar } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
-import { configuredExternalWatchIds, ExternalWatchError, readExternalWatch, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
+import { configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
 import { searchAnime, indexStatus } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
@@ -225,6 +225,8 @@ app.get('/api/catalog/:id/details', async (c) => {
   const result = getCatalogDetails(id, !!session, session?.uid, !!session && isAdminUid(session.uid))
   if (!result.ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!result.detail) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
+  const { catalogEpisodes } = await reconcileWatchEpisodes(id, result.indexedEpisodes)
+  if (catalogEpisodes !== undefined) result.detail.item.eps = catalogEpisodes
   return c.json(result.detail)
 })
 
@@ -282,10 +284,10 @@ async function catalogSubjectTarget(c: Context, edit = false) {
   if (!isCatalogAnimeId(id)) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
   const season = c.req.query('season')
   if (season !== undefined && !isSeasonKey(season)) return c.json({ error: '季度不合法' }, 400)
-  const { ready, subject } = downloadSubject(id, session?.uid, season)
+  const { ready, subject, indexedEpisodes } = downloadSubject(id, session?.uid, season)
   if (!ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!subject) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
-  return { id, subject, session, season, panel: { canEdit, episodes: subject.item.eps } }
+  return { id, subject, indexedEpisodes, session, season, panel: { canEdit, episodes: subject.item.eps } }
 }
 
 app.get('/api/catalog/:id/downloads', async (c) => {
@@ -329,14 +331,18 @@ const catalogEditFailed = (c: Context, error: unknown): Response => {
 app.get('/api/catalog/:id/external-watch', async (c) => {
   const target = await catalogSubjectTarget(c, true)
   if (target instanceof Response) return target
-  return c.json(readExternalWatch(target.id, target.subject.item.eps))
+  const review = await reconcileWatchEpisodes(target.id, target.indexedEpisodes)
+  return c.json({ ...readExternalWatch(target.id, target.subject.item.eps), ...review })
 })
 
 app.put('/api/catalog/:id/external-watch', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ error: '链接内容太多' }, 413) }), async (c) => {
   const target = await catalogSubjectTarget(c, true)
   if (target instanceof Response) return target
   const body: unknown = await c.req.json().catch(() => null)
-  try { return c.json(saveExternalWatch(target.id, body)) }
+  try {
+    const saved = saveExternalWatch(target.id, body)
+    return c.json({ ...saved, ...await reconcileWatchEpisodes(target.id, target.indexedEpisodes, true) })
+  }
   catch (error) {
     if (error instanceof ExternalWatchError) return c.json({ error: error.message }, error.status)
     throw error

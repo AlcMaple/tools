@@ -7,6 +7,11 @@ export interface ExternalWatchConfig {
   links: Record<string, string>
 }
 
+export interface ExternalWatchResult extends ExternalWatchConfig {
+  catalogEpisodes?: number
+  episodeWarning?: string
+}
+
 export type ExternalWatchLink = { url: string; kind: 'manual' | 'inferred' }
 
 export function externalWatchUrl(value: string): string {

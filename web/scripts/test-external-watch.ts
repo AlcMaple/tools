@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { externalWatchResolver, externalWatchUrl } from '../shared/external-watch'
 import type { CalendarWeekday } from '../server/bgm/calendar'
 import { createAgentUiFixture, fixtureBrowserEnv } from './agent-ui-fixture'
+import type { CatalogDetails, CatalogResult } from '../src/api'
 
 const infer = (links: Record<string, string>, episode: number): string | null => externalWatchResolver(links)(episode)?.url ?? null
 assert.equal(infer({ 1: 'https://example.test/play/001' }, 12), 'https://example.test/play/012')
@@ -28,6 +29,17 @@ process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
 const webRoot = fileURLToPath(new URL('../', import.meta.url))
 const fixture = await createAgentUiFixture()
+const missingPage = '<div id="colunmNotice"><div class="message"><h2>呜咕，出错了</h2><p class="text">数据库中没有查询您所指定的条目</p></div></div>'
+const subjectPage = '<h1 class="nameSingle"><a href="/subject/101">公开条目</a></h1>'
+let pageResponse = { html: subjectPage, status: 200 }
+let checks = 0
+const fixtureFetch = globalThis.fetch
+globalThis.fetch = async (input, init) => {
+  if (!/^https:\/\/bgm\.tv\/subject\/(101|74467)$/.test(String(input))) return fixtureFetch(input, init)
+  checks++
+  if (pageResponse.status === 0) throw new DOMException('fixture timeout', 'TimeoutError')
+  return new Response(pageResponse.html, { status: pageResponse.status, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+}
 process.env.FEEDBACK_ADMIN_USER_IDS = String(fixture.alice)
 fixture.db.prepare('INSERT INTO tracks(user_id, bgm_id, title, title_cn, status, episode, total_episodes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
   .run(fixture.alice, 202, 'Track fixture', '手帐独有番剧', 'plan', 0, 31, new Date().toISOString())
@@ -46,9 +58,11 @@ try {
     updatedAt: Date.UTC(2024, 0, 1), data: [{ id: 1, label: '星期一', items: [{ ...weeklyItem, id: 203, name: 'History fixture', name_cn: '往期独有番剧', episodes: 8 }] }],
   }))
   const archive = join(dataDir, 'external-watch-subjects.jsonlines')
-  writeFileSync(archive, [101, 102, 103, 104].map(id => JSON.stringify({ id, type: 2, name: `Fixture ${id}`, name_cn: `测试 ${id}`, date: '2023-01-01', score: 8, eps: 28, tags: ['冒险'] })).join('\n'))
+  writeFileSync(archive, [101, 102, 103, 104, 74467].map(id => JSON.stringify({ id, type: 2, name: `Fixture ${id}`, name_cn: `测试 ${id}`, nsfw: id === 74467, date: '2023-01-01', score: 8, tags: ['冒险'] })).join('\n'))
+  const episodeFile = join(dataDir, 'external-watch-episodes.jsonlines')
+  writeFileSync(episodeFile, [101, 74467].flatMap(subject_id => Array.from({ length: 12 }, (_, i) => JSON.stringify({ subject_id, type: 0, sort: i + 1 }))).join('\n'))
   const npmCli = process.env.npm_execpath
-  const args = ['run', 'sync:index', '--', '--file', archive]
+  const args = ['run', 'sync:index', '--', '--file', archive, '--episode-file', episodeFile]
   const result = spawnSync(npmCli ? process.execPath : 'npm', npmCli ? [npmCli, ...args] : args, { cwd: webRoot, env: process.env, encoding: 'utf8' })
   if (result.error) throw result.error
   assert.equal(result.status, 0, result.stderr)
@@ -68,6 +82,46 @@ try {
     ...init, redirect: 'manual', headers: { ...(cookie ? { cookie } : {}), ...(init.headers ?? {}) },
   })
   const get = '/api/catalog/101/external-watch'
+  const details = async (id: number): Promise<number> => ((await (await request(`/api/catalog/${id}/details`, alice)).json()) as CatalogDetails).item.eps
+  const filtered = async (): Promise<number[]> => ((await (await request('/api/catalog?maxEps=13', alice)).json()) as CatalogResult).items.map(i => i.bgmId)
+  // 模拟升级前已有的 15 集外链，保留旧 revision，用户无需重新保存
+  fixture.db.prepare('INSERT INTO catalog_external_watch (bgm_id,revision,total,links,active) VALUES (?, ?, ?, ?, ?)').run(74467, 'legacy', 15, '{"1":"https://example.test/01"}', 1)
+  assert((await filtered()).includes(74467))
+  assert.equal((await request('/api/catalog/74467/details')).status, 404)
+  assert.equal(checks, 0)
+  pageResponse = { html: missingPage, status: 200 }
+  assert.deepEqual(await Promise.all([details(74467), details(74467)]), [15, 15])
+  assert.equal(checks, 1)
+  assert(!(await filtered()).includes(74467))
+  const legacyPath = '/api/catalog/74467/external-watch'
+  const editLegacy = async (total: number) => {
+    const current = await (await request(legacyPath, alice)).json()
+    return (await request(legacyPath, alice, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...current, total, catalogEpisodes: 99, missing: true }),
+    })).json()
+  }
+  assert.equal((await editLegacy(11)).catalogEpisodes, 11)
+  assert((await filtered()).includes(74467))
+  pageResponse = { html: subjectPage, status: 200 }
+  assert.equal((await editLegacy(15)).catalogEpisodes, 12)
+  assert.equal(await details(74467), 12)
+  for (const [status, html] of [[200, '<h1>请登录</h1>'], [403, missingPage], [429, missingPage], [503, missingPage], [404, '<p>proxy not found</p>'], [0, '']] as const) {
+    fixture.db.prepare('UPDATE catalog_watch_page_check SET checked_at = 0 WHERE bgm_id = 74467').run()
+    pageResponse = { status, html }
+    const result = await editLegacy(15)
+    assert.equal(result.total, 15)
+    assert.equal(result.catalogEpisodes, 12)
+    assert.match(result.episodeWarning, /核验失败/)
+    const before = checks
+    assert.equal(await details(74467), 12)
+    assert.equal(checks, before)
+  }
+  // 其余旧用例断言仅 101 配置了可跳转的链接
+  const legacy = await (await request(legacyPath, alice)).json()
+  await request(legacyPath, alice, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...legacy, links: {} }) })
+  pageResponse = { html: subjectPage, status: 200 }
+  console.log('PASS legacy 12→15, visible-only checks, cached filters, restored online entry, login page and HTTP errors')
   assert.equal((await (await request('/api/auth/me', alice)).json() as { admin: boolean }).admin, true)
   assert.equal((await (await request('/api/auth/me', bob)).json() as { admin: boolean }).admin, false)
   assert.equal((await request('/api/catalog/external-watch')).status, 401)
@@ -86,6 +140,7 @@ try {
   const savedResponse = await put(alice, config)
   assert.equal(savedResponse.status, 200)
   const saved = await savedResponse.json() as typeof config
+  assert.equal(await details(101), 12)
   assert.deepEqual(await (await request('/api/catalog/external-watch', bob)).json(), { ids: [101] })
   assert.equal((await request('/api/catalog/101/external-watch/1')).status, 401)
   const explicit = await request('/api/catalog/101/external-watch/12', bob)
@@ -112,6 +167,7 @@ try {
   assert.equal(fixture.metrics.externalRequests, 0, 'CONFIGURATION_AND_REDIRECT_MUST_NOT_FETCH_EXTERNAL_SITES')
   console.log('PASS authorization, isolated saves, revision conflicts, progress redirects, missing episodes and deletion')
   const profile = join(process.env.DATA_DIR!, 'external-watch-browser-profile')
+  pageResponse = { html: missingPage, status: 200 }
   mkdirSync(profile)
   const electron = createRequire(import.meta.url)('electron') as string
   const runner = fileURLToPath(new URL('./external-watch-browser.cjs', import.meta.url))
