@@ -27,14 +27,16 @@ import { PasswordInput } from './PasswordInput'
 import { Select } from './Select'
 import { keyEndpoint, readByokKey, writeByokKey } from './ai-key'
 import { BackupModule } from './BackupModule'
+import { AdminSettings } from './AdminSettings'
 import { SketchSheet } from './SketchSheet'
 import { LegacyRig, setSpriteStyle, useSpriteStyle } from './sprites'
 
-type Module = 'profile' | 'security' | 'xifan' | 'privacy' | 'ai' | 'backup' | 'cache' | 'look'
+type Module = 'profile' | 'security' | 'admins' | 'xifan' | 'privacy' | 'ai' | 'backup' | 'cache' | 'look'
 
 function moduleFromHash(): Module {
   if (window.location.hash === '#/settings/xifan') return 'xifan'
   if (window.location.hash === '#/settings/security') return 'security'
+  if (window.location.hash === '#/settings/admins') return 'admins'
   if (window.location.hash === '#/settings/privacy') return 'privacy'
   if (window.location.hash === '#/settings/ai') return 'ai'
   if (window.location.hash === '#/settings/backup') return 'backup'
@@ -159,6 +161,17 @@ export function SettingsPage(): JSX.Element | null {
                 <Ic name="chev" cls="ic chev" />
               </button>
               <div className="pocket-body">{module === 'security' && <SecurityModule />}</div>
+            </section>
+          )}
+
+          {user.admin && (
+            <section className={`pocket${module === 'admins' ? ' open' : ''}`} data-mod="admins">
+              <button className="pocket-tab" type="button" aria-expanded={module === 'admins'} onClick={() => selectModule('admins')}>
+                <Ic name="user" />
+                管理员
+                <Ic name="chev" cls="ic chev" />
+              </button>
+              <div className="pocket-body">{module === 'admins' && <AdminSettings key={user.id} owner={user.id} />}</div>
             </section>
           )}
 

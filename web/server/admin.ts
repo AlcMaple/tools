@@ -1,12 +1,55 @@
-// 管理员判定：反馈管理、重置账号共用同一套名单（环境变量 ID 列表，或绑定并验证过的指定邮箱）。
 import { db } from './db'
+import type { AdminAccount, AdminChange } from '../shared/admin'
 
-const adminIds = (): Set<number> =>
-  new Set((process.env.FEEDBACK_ADMIN_USER_IDS ?? '').split(',').map(v => Number(v.trim())).filter(v => Number.isSafeInteger(v) && v > 0))
+const verifiedEmail = "lower(email) = ? AND email_verified_at IS NOT NULL AND email_verified_at <> ''"
+const verifiedEmailAdmins = db.prepare<[string], { id: number }>(`SELECT id FROM users WHERE ${verifiedEmail}`)
+const adminAccount = db.prepare<[number, string | null]>(
+  `SELECT 1 FROM users WHERE id = ? AND (admin_granted = 1 OR (${verifiedEmail}))`,
+)
+const accounts = db.prepare<[], { id: number; username: string; admin_granted: number }>(
+  'SELECT id, username, admin_granted FROM users ORDER BY username, id',
+)
+const setGrant = db.prepare('UPDATE users SET admin_granted = ? WHERE id = ?')
+
+const configuredEmail = () => process.env.FEEDBACK_ADMIN_EMAIL?.trim().toLowerCase() || null
+const configuredIds = () => new Set((process.env.FEEDBACK_ADMIN_USER_IDS ?? '').split(',').map(v => Number(v.trim())).filter(v => Number.isSafeInteger(v) && v > 0))
+
+export function configuredAdminIds(): Set<number> {
+  const ids = configuredIds()
+  const email = configuredEmail()
+  if (email) for (const { id } of verifiedEmailAdmins.all(email)) ids.add(id)
+  return ids
+}
 
 export function isAdminUid(uid: number): boolean {
-  if (adminIds().has(uid)) return true
-  const email = process.env.FEEDBACK_ADMIN_EMAIL?.trim().toLowerCase()
-  if (!email) return false
-  return !!db.prepare("SELECT 1 FROM users WHERE id=? AND lower(email)=? AND email_verified_at IS NOT NULL AND email_verified_at <> ''").get(uid, email)
+  return configuredIds().has(uid) || !!adminAccount.get(uid, configuredEmail())
 }
+
+export function listAdminAccounts(): AdminAccount[] {
+  const configuredIds = configuredAdminIds()
+  return accounts.all().map(({ id, username, admin_granted }) => {
+    const configured = configuredIds.has(id)
+    return { id, username, admin: configured || admin_granted === 1, configured }
+  }).sort((a, b) => Number(b.admin) - Number(a.admin))
+}
+
+export const updateAdminAccounts = db.transaction((actor: number, changes: AdminChange[]) => {
+  if (!isAdminUid(actor)) return { status: 403, error: '需要管理员权限' } as const
+  const users = listAdminAccounts()
+  const byId = new Map(users.map(user => [user.id, user]))
+  for (const { id } of changes) {
+    const user = byId.get(id)
+    if (!user) return { status: 404, error: '选中的用户已不存在，请重新打开管理员设置' } as const
+    if (id === actor) return { status: 409, error: '不能修改自己的管理员权限' } as const
+    if (user.configured) return { status: 409, error: '固定管理员的权限由服务器配置' } as const
+  }
+  // 只写勾选发生变化的账号，同时编辑其他用户的管理员不会互相覆盖
+  for (const { id, admin } of changes) {
+    if (byId.get(id)?.admin === admin) continue
+    setGrant.run(Number(admin), id)
+    // 授权前给目标签的旧链接、撤权者此前签的链接都不能成为找回管理员权限的入口
+    if (admin) db.prepare('DELETE FROM password_reset WHERE user_id = ? AND used_at IS NULL').run(id)
+    else db.prepare('DELETE FROM password_reset WHERE issued_by = ? AND used_at IS NULL').run(id)
+  }
+  return { users: listAdminAccounts() }
+})

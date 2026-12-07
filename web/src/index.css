@@ -84,6 +84,18 @@
 .form-note { min-height: 18px; margin: 8px 0 2px; font-size: 12.5px; color: var(--teal); }
 .form-note.err { color: var(--sakura); }
 
+.admin-settings { display: grid; gap: 10px; max-width: 36rem; padding-top: 12px; }
+.admin-settings p { margin: 0; }
+.admin-settings-list { max-height: 18rem; overflow-y: auto; }
+.admin-settings-list::-webkit-scrollbar { width: 4px; }
+.admin-settings-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+.admin-settings-user { display: flex; align-items: center; gap: 10px; min-height: 44px; border-bottom: 1px dashed var(--line); cursor: pointer; }
+.admin-settings-user:has(input:disabled) { cursor: default; }
+.admin-settings-user input { width: 18px; height: 18px; accent-color: var(--teal); }
+.admin-settings-user > span { flex: 1; overflow-wrap: anywhere; }
+.admin-settings-user > small { flex: none; }
+.admin-settings > button { justify-self: start; }
+
 /* AI 设置 */
 .ai-settings { display: grid; gap: 16px; max-width: 36rem; padding-top: 12px; }
 .ai-settings-source { align-self: flex-start; display: inline-grid; grid-template-columns: repeat(2, 1fr); }

@@ -302,6 +302,11 @@
   {
     "file": "server/auth.ts",
     "method": "get",
+    "path": "/admins"
+  },
+  {
+    "file": "server/auth.ts",
+    "method": "get",
     "path": "/me"
   },
   {
@@ -318,6 +323,11 @@
     "file": "server/auth.ts",
     "method": "get",
     "path": "/reset/users"
+  },
+  {
+    "file": "server/auth.ts",
+    "method": "post",
+    "path": "/admins"
   },
   {
     "file": "server/auth.ts",

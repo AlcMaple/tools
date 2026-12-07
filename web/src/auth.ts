@@ -2,6 +2,7 @@
 // 不需要拿；登录态靠 /me 探。极简 store：单个 user 值 + 订阅，够登录入口和后续追番用。
 import { useEffect, useState } from 'react'
 import { fetchApi } from './request'
+import type { AdminAccount, AdminChange } from '../shared/admin'
 
 const INVITE_STORAGE_KEY = 'mapletools-pending-invite'
 
@@ -221,6 +222,12 @@ export const auth = {
   },
   async resetUsers(): Promise<{ total: number; users: { username: string; self: boolean }[] }> {
     return request('/reset/users')
+  },
+  adminAccounts(): Promise<{ users: AdminAccount[] }> {
+    return request('/admins')
+  },
+  saveAdminAccounts(expectedOwner: number, changes: AdminChange[]): Promise<{ users: AdminAccount[] }> {
+    return request('/admins', { expectedOwner, changes })
   },
   async checkReset(token: string): Promise<{ username: string }> {
     return request(`/reset/check?token=${encodeURIComponent(token)}`)

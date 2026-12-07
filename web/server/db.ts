@@ -210,6 +210,7 @@ ensureColumn('users', 'security_question', 'security_question TEXT')
 ensureColumn('users', 'security_answer_hash', 'security_answer_hash TEXT')
 ensureColumn('users', 'email', 'email TEXT')
 ensureColumn('users', 'email_verified_at', 'email_verified_at TEXT')
+ensureColumn('users', 'admin_granted', 'admin_granted INTEGER NOT NULL DEFAULT 0 CHECK (admin_granted IN (0, 1))')
 ensureColumn('users', 'bgm_uid', "bgm_uid TEXT NOT NULL DEFAULT ''")
 // 默认关闭是隐私边界；公开大厅只筛选用户明确打开的账号。
 ensureColumn('users', 'tracks_public', 'tracks_public INTEGER NOT NULL DEFAULT 0 CHECK (tracks_public IN (0, 1))')
@@ -262,6 +263,8 @@ db.exec(`
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 `)
+
+ensureColumn('password_reset', 'issued_by', 'issued_by INTEGER REFERENCES users(id) ON DELETE CASCADE')
 
 // LinuxDO 不提供已验证邮箱，以 provider + 不可变 subject 识别账号。
 // 历史 Google 身份仍留在此表，但 Google / GitHub 登录只按已验证邮箱匹配。
