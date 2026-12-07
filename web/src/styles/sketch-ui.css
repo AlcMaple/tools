@@ -3,7 +3,7 @@
    依赖 tokens.css。主体风格：手帐/剪贴簿；装饰：漫画网点语汇。
    触摸优先红线：一切功能不依赖 hover（hover 只是桌面点缀）；
    触控目标 ≥40px；无明暗切换；临时提示绝对定位不挤布局；
-   下拉与触发器同宽；滚动条 4px。
+   下拉与触发器同宽；组件内滚动条 4px。
    ============================================================ */
 
 /* ---------- 应用骨架：左书脊 + 右内页（移动端顶栏+底部标签） ---------- */
@@ -1245,7 +1245,7 @@ input[type='checkbox'] { accent-color: var(--teal-mid); width: 16px; height: 16p
 @media (hover: hover) { .dd-item:hover { background: var(--teal-wash); color: var(--ink); } }
 .dd-item.on { color: var(--teal); font-weight: 600; }
 .dd-item .ic { flex: none; margin-left: auto; }
-/* 滚动条沿用全站 4px 细条（别写 scrollbar-width，Chrome 会改用系统滚动条），上下让开圆角，不戳出浮层 */
+/* 浮层沿用组件内的 4px 细条（别写 scrollbar-width，Chrome 会改用系统滚动条），上下让开圆角 */
 .dd::-webkit-scrollbar-track, .tag-filter-list::-webkit-scrollbar-track { margin-block: 8px; }
 /* 浮层与触发器同宽，选项文字一律单行：窄触发器里折行会把「全部年份」拆成两截 */
 .dd-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

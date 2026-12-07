@@ -435,6 +435,17 @@ async function browser(fixture, data) {
     await waitFor(() => read(desktopIcon), 'desktop return icon above the assistant')
     await read('document.querySelector(".agent-intro button")?.click();true')
     assert(await read(desktopIcon), 'desktop return icon after dismissing the assistant hint')
+    await rpc('Emulation.clearDeviceMetricsOverride')
+    await rpc('Page.bringToFront')
+    await go(0)
+    const viewport = await read('({ width: innerWidth, gutter: innerWidth - document.documentElement.clientWidth, height: innerHeight })')
+    assert.equal(viewport.gutter, 16, 'the page scrollbar must occupy the full drag target')
+    const x = viewport.width - 15
+    const y = Math.floor(viewport.height / 2)
+    await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y: 24 })
+    await rpc('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x, y })
+    await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x, y })
+    await waitFor(() => read('scrollY > document.documentElement.scrollHeight / 4'), 'dragging the inner edge of the viewport thumb scrolls the catalog')
     await closeTab()
     }
 
