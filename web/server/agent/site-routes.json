@@ -1067,6 +1067,11 @@
   {
     "file": "server/tracks.ts",
     "method": "get",
+    "path": "/desktop-image/:name"
+  },
+  {
+    "file": "server/tracks.ts",
+    "method": "get",
     "path": "/import/bgm/status"
   },
   {
@@ -1123,6 +1128,11 @@
     "file": "server/tracks.ts",
     "method": "put",
     "path": "/:bgmId"
+  },
+  {
+    "file": "server/tracks.ts",
+    "method": "put",
+    "path": "/desktop-image/:name"
   },
   {
     "file": "server/xifan.ts",

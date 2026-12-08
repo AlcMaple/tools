@@ -494,6 +494,7 @@ auth.post('/login', async (c) => {
   buckets.delete(userKey)
   await issueSession(c, { uid: row.id, username: row.username, tv: row.token_version })
   return c.json({
+    id: row.id,
     username: row.username,
     hasSecurity: !!row.security_answer_hash,
     hasEmail: !!row.email && !!row.email_verified_at,

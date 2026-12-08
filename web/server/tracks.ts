@@ -3,6 +3,7 @@
 // **写入一律是字段级 patch,绝不整条替换**:body 里没给的字段保持原样,沉默 ≠ 置空。
 // 这样桌面端推富记录过来时,网页端只写自己拥有的那几个字段,对方的鉴赏神回 / 绑定之类不会被抹掉。
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { stream } from 'hono/streaming'
 import type { Context } from 'hono'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
@@ -37,6 +38,8 @@ import { getSession } from './auth'
 import { publicAnimeForAction } from './community'
 import { parsePlaybackBindings } from '../shared/playback-binding'
 import { playbackBindingsForUser, playbackSyncRevision, writePlaybackBindings } from './playback-bindings'
+import { DESKTOP_BATCH_MAX_BYTES, DESKTOP_IMAGE_MAX_BYTES, DESKTOP_IMAGE_NAME, desktopKey } from '../shared/desktop-library'
+import { checkDesktopReceipt, desktopLibraryEnabled, parsePrivateLibrary, readDesktopImage, readDesktopLibrary, saveDesktopLibrary, writeDesktopImage } from './desktop-library'
 import { findSharedAnime, publishSharedAnime, readSharedAnimeSubmission, sharedAnimeBodyLimit, sharedAnimeCoverUrl, sharedAnimeData, sharedAnimeForTrack, SharedAnimeError } from './shared-anime'
 
 const tracks = new Hono()
@@ -1604,14 +1607,19 @@ tracks.get('/sync', async (c) => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
   c.header('Cache-Control', 'no-store')
+  const desktop = c.req.query('desktop') === '1'
+  const viewRev = currentViewRev(session.uid)
+  const identity = { syncSchema: SYNC_SCHEMA, accountId: session.uid, username: session.username }
+  if (desktop && c.req.query('rev') === String(playbackSyncRevision(session.uid)) && c.req.query('viewRev') === String(viewRev)) {
+    return c.json({ ...identity, desktopSchema: 1, unchanged: true })
+  }
   const snapshot = readSyncSnapshot.immediate(session.uid)
   fillCalendarMetadataLater(session.uid)
   return c.json({
     ...snapshot,
     count: snapshot.data.length,
-    syncSchema: SYNC_SCHEMA,
-    accountId: session.uid,
-    username: session.username,
+    ...identity,
+    ...(desktop ? { ...readDesktopLibrary(session.uid), viewRev, desktopSchema: 1 } : {}),
     statusCounts: statusCounts(session.uid),
   })
 })
@@ -1623,6 +1631,12 @@ async function syncTracks(c: Context): Promise<Response> {
   const patch = c.req.method === 'PATCH'
 
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+  const desktop = patch && body.desktopSchema === 1
+  if (!desktop && desktopLibraryEnabled(uid)) return c.json({ error: '此账号已启用自动同步，请更新桌面应用' }, 409)
+  const batch = typeof body.batchId === 'string' && desktopKey.test(body.batchId) ? body.batchId : ''
+  const privateChanges = desktop ? parsePrivateLibrary(body.privateChanges) : []
+  if (!privateChanges || (desktop && !batch)) return c.json({ error: '桌面同步批次不正确' }, 400)
+  const digest = desktop ? createHash('sha256').update(JSON.stringify(body)).digest('hex') : ''
   const list = body.data
   if (!Array.isArray(list)) return c.json({ error: 'data 必须是数组' }, 400)
   if (list.length > MAX_TRACKS) return c.json({ error: `一次最多同步 ${MAX_TRACKS} 条` }, 400)
@@ -1671,6 +1685,11 @@ async function syncTracks(c: Context): Promise<Response> {
     // 旧整包仍会通过检查并静默抹掉刚写入的数据。
     const rev = playbackSyncRevision(uid)
     const existing = new Map((listByInsertStmt.all(uid) as TrackRow[]).map((r) => [r.bgm_id, r]))
+    if (desktop) {
+      const receipt = checkDesktopReceipt(uid, batch, digest)
+      if (receipt === 'match') return { conflict: false as const, rev, count: existing.size }
+      if (receipt === 'different') return { invalidBatch: true } as const
+    }
     if ((patch || body.force !== true) && Number(body.baseRev) !== rev) {
       return { conflict: true as const, rev, serverCount: existing.size, error: '服务器上有你还没拉取过的改动' }
     }
@@ -1773,12 +1792,14 @@ async function syncTracks(c: Context): Promise<Response> {
       if (existing.get(id)?.cover_mime) orphaned.push(id)
     }
 
-    if (incoming.size || count !== existing.size) bumpRev(uid)
+    if (desktop) saveDesktopLibrary(uid, batch, digest, privateChanges)
+    if (incoming.size || count !== existing.size || privateChanges.length || desktop) bumpRev(uid)
     if (playbackChanges.length) writePlaybackBindings(uid, playbackChanges)
     return { conflict: false as const, rev: playbackSyncRevision(uid), count }
   })
   const result = apply.immediate()
 
+  if ('invalidBatch' in result) return c.json({ error: '桌面同步批次已经用于其他改动' }, 400)
   if ('invalidExtra' in result) return c.json({ error: `条目 ${result.invalidExtra} 的 extra 过大` }, 400)
   if ('invalidNew' in result) return c.json({ error: `新条目 ${result.invalidNew} 缺少状态` }, 400)
   if (result.conflict) {
@@ -1803,6 +1824,7 @@ async function syncTracks(c: Context): Promise<Response> {
   fillCalendarMetadataLater(uid)
   return c.json({
     rev: result.rev,
+    ...(desktop ? { desktopSchema: 1, batchId: batch } : {}),
     count: result.count,
     syncSchema: SYNC_SCHEMA,
     accountId: uid,
@@ -1812,7 +1834,27 @@ async function syncTracks(c: Context): Promise<Response> {
 }
 
 tracks.post('/sync', syncTracks)
-tracks.patch('/sync', syncTracks)
+tracks.patch('/sync', bodyLimit({ maxSize: DESKTOP_BATCH_MAX_BYTES }), syncTracks)
+
+tracks.get('/desktop-image/:name', async c => {
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const name = c.req.param('name')
+  const bytes = DESKTOP_IMAGE_NAME.test(name) ? readDesktopImage(session.uid, name) : undefined
+  if (!bytes) return c.json({ error: '妙语库图片不存在' }, 404)
+  c.header('Cache-Control', 'no-store')
+  return c.body(new Uint8Array(bytes), 200, { 'Content-Type': 'application/octet-stream' })
+})
+
+tracks.put('/desktop-image/:name', bodyLimit({ maxSize: DESKTOP_IMAGE_MAX_BYTES }), async c => {
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const name = c.req.param('name')
+  if (!DESKTOP_IMAGE_NAME.test(name) || !writeDesktopImage(session.uid, name, Buffer.from(await c.req.arrayBuffer()))) {
+    return c.json({ error: '妙语库图片校验失败' }, 400)
+  }
+  return c.json({ saved: true })
+})
 
 // 备份导入导出（backup.ts）复用这里的封面锁 / rev / 归一化 —— 只暴露它需要的这几样，
 // 逻辑仍然只在本文件维护。
