@@ -217,7 +217,7 @@ export default function MiaoyuLibrary(): JSX.Element {
             </div>
           </div>
 
-          <div className="mt-3 flex items-center"><DesktopLibraryStatus /></div>
+          <div className="mt-3 flex items-center"><DesktopLibraryStatus promptLogin /></div>
         </div>
 
         {/* 帖子流 */}

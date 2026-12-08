@@ -17,6 +17,8 @@ interface Status {
   scope: string
   username?: string
   detail?: string
+  legacyReadFailed?: boolean
+  legacyDeferred?: boolean
   migration?: { local: number; web: number; legacy: number }
   conflicts: LibraryConflict[]
 }
@@ -40,6 +42,8 @@ interface Profile {
   migration?: Migration
   confirmedMigration: boolean
   reviewLegacy?: boolean
+  skipLegacy?: boolean
+  legacyReadFailed?: boolean
 }
 
 const emptyJournal = (): DesktopLibraryJournal => ({ initialized: false, base: {}, working: {}, conflicts: [] })
@@ -80,6 +84,7 @@ class DesktopLibraryStore {
     this.status = {
       mode, detail, migration, conflicts: p?.current.conflicts ?? [],
       username: this.account?.username, scope: p ? `${p.origin}:${p.id}` : mode === 'local' ? 'local' : 'starting',
+      legacyReadFailed: p?.legacyReadFailed, legacyDeferred: p?.current.legacyDeferred,
     }
     this.emit()
   }
@@ -269,7 +274,7 @@ class DesktopLibraryStore {
     this.resume()
   }
 
-  checkLegacy = (): void => {
+  retryLegacy = (): void => {
     const profile = this.profile
     if (!profile || !this.account?.loggedIn || this.running) return
     if (profile.current.initialized && !libraryEqual(profile.current.base, profile.current.working)) {
@@ -277,8 +282,19 @@ class DesktopLibraryStore {
       return
     }
     profile.reviewLegacy = true
+    profile.skipLegacy = false
     profile.migration = undefined
     profile.confirmedMigration = false
+    this.resume()
+  }
+
+  deferLegacy = (): void => {
+    const profile = this.profile
+    if (!profile?.legacyReadFailed) return
+    profile.legacyReadFailed = false
+    profile.skipLegacy = true
+    profile.reviewLegacy = false
+    profile.migration = undefined
     this.resume()
   }
 
@@ -312,14 +328,27 @@ class DesktopLibraryStore {
 
   private async migration(profile: Profile, snapshot: DesktopLibrarySnapshot, check: () => void): Promise<boolean> {
     if (!profile.migration) {
-      let legacy = profile.owner === false && !profile.reviewLegacy ? {} : await window.desktopLibraryApi.legacy(profile.id)
-      check()
+      let legacy: OldFiles = {}
       let digest: string | undefined
-      if (Object.keys(legacy).length) {
-        const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(legacy)))
-        digest = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('')
-        if (snapshot.privateData.imports?.[digest]) legacy = {}
+      let old: ReturnType<typeof decodeLegacy>
+      try {
+        if (!profile.skipLegacy && (profile.owner !== false || profile.reviewLegacy)) {
+          legacy = await window.desktopLibraryApi.legacy(profile.id)
+          check()
+        }
+        if (Object.keys(legacy).length) {
+          const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(legacy)))
+          digest = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('')
+          if (snapshot.privateData.imports?.[digest]) legacy = {}
+        }
+        old = decodeLegacy(legacy)
         check()
+        profile.legacyReadFailed = false
+      } catch (error) {
+        check()
+        profile.legacyReadFailed = true
+        this.fail(error)
+        return false
       }
       const local: Record<string, string> = {}
       if (profile.owner !== false && !profile.current.initialized) {
@@ -335,7 +364,6 @@ class DesktopLibraryStore {
       for (const collection of ['homework', 'jjc', 'pjjc', 'classic', 'log', 'miaoyu'] as const) {
         data[collection] = pageRows(collection, parsed(legacyKeys[collection]))
       }
-      const old = decodeLegacy(legacy)
       profile.migration = { source: { local, legacy }, local: data, legacy: old.data, legacyImages: old.images,
         covers: [...legacyCoverRefs(tracks), ...old.covers], digest }
     }
@@ -370,6 +398,7 @@ class DesktopLibraryStore {
     if (legacyCount && migration.digest) (merged.view.imports ??= {})[migration.digest] = { imported: true }
     profile.reviewLegacy = false
     profile.current = { ...profile.current, initialized: true, base: web, working: merged.view, legacyCovers: covers,
+      legacyDeferred: profile.skipLegacy || undefined,
       conflicts: joinConflicts(profile.current.conflicts, joinConflicts(fromDevice.conflicts, joinConflicts(oldAndDevice.conflicts, merged.conflicts))) }
     await this.persist(profile)
     check()

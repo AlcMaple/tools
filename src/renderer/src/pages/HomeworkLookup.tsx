@@ -187,7 +187,7 @@ export default function HomeworkLookup(): JSX.Element {
               <TabSelect tabs={TABS} value={activeTab} onChange={setActiveTab} />
             </div>
 
-            <DesktopLibraryStatus />
+            <DesktopLibraryStatus promptLogin />
           </div>
         </div>
 

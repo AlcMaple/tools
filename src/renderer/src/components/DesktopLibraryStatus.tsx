@@ -1,8 +1,9 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { desktopLibraryStore, useDesktopLibraryStatus } from '../stores/desktopLibraryStore'
 import { ModalShell } from '../pages/homework/shared'
 import type { LibraryCollection } from '../../../../web/shared/desktop-library'
+import { DesktopAccountLoginDialog } from './DesktopAccountLoginDialog'
 
 const labels: Record<LibraryCollection, string> = {
   tracks: '追番', recommendations: '推荐', bindings: '片源', homework: '作业查询', jjc: 'JJC 换防',
@@ -16,6 +17,7 @@ const fields: Record<string, string> = {
 }
 const control = 'rounded-md border border-outline-variant/30 px-2.5 py-1 text-xs font-label focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70'
 const choice = 'rounded-md border border-outline-variant/30 px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70'
+const promptedRoutes = new Set<string>()
 
 function display(value: unknown): string {
   if (value === null || value === undefined) return '空'
@@ -24,19 +26,32 @@ function display(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-export function DesktopLibraryStatus(): JSX.Element {
+export function DesktopLibraryStatus({ promptLogin = false }: { promptLogin?: boolean }): JSX.Element {
   const status = useDesktopLibraryStatus()
-  const [open, setOpen] = useState<'conflicts' | 'migration' | 'error' | null>(null)
+  const { pathname } = useLocation()
+  const [open, setOpen] = useState<'login' | 'conflicts' | 'migration' | 'error' | null>(null)
+  const loginNeeded = status.mode === 'local' || status.mode === 'expired'
+  useEffect(() => {
+    if (!promptLogin) return
+    if (!loginNeeded) {
+      if (status.mode !== 'starting') promptedRoutes.clear()
+      return
+    }
+    const key = status.mode + ':' + pathname
+    if (promptedRoutes.has(key)) return
+    promptedRoutes.add(key)
+    setOpen('login')
+  }, [loginNeeded, pathname, promptLogin, status.mode])
   const text = status.mode === 'synced' ? '已同步' : status.mode === 'offline' ? '离线 · 改动保存在本机'
     : status.mode === 'saving' ? '正在保存…' : '正在同步…'
   const close = () => setOpen(null)
   return (
     <div className="relative flex items-center gap-2 shrink-0" aria-live="polite">
-      {status.mode === 'local' ? <Link to="/settings?section=sync" className={control}>登录后自动同步</Link>
-        : status.mode === 'expired' ? <Link to="/settings?section=sync" className={control}>重新登录</Link>
+      {loginNeeded ? <button className={control} onClick={() => setOpen('login')}>{status.mode === 'expired' ? '重新登录' : '登录后自动同步'}</button>
         : status.mode === 'migration' ? <button className={control + ' text-primary'} onClick={() => setOpen('migration')}>合并旧记录</button>
         : status.mode === 'error' ? <button className={control + ' text-error'} onClick={() => setOpen('error')}>查看同步问题</button>
         : <span className="text-xs font-label text-on-surface-variant">{text}</span>}
+      {open === 'login' && loginNeeded && <DesktopAccountLoginDialog username={status.username} expired={status.mode === 'expired'} onClose={close} />}
       {status.conflicts.length > 0 && (
         <button className={control + ' text-tertiary'} onClick={() => setOpen('conflicts')}>{status.conflicts.length} 项冲突</button>
       )}
@@ -47,7 +62,7 @@ export function DesktopLibraryStatus(): JSX.Element {
             <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
               <dt>本机</dt><dd>{status.migration.local} 条</dd>
               <dt>账号</dt><dd>{status.migration.web} 条</dd>
-              <dt>坚果云</dt><dd>{status.migration.legacy} 条</dd>
+              {status.migration.legacy > 0 && <><dt>坚果云旧记录</dt><dd>{status.migration.legacy} 条</dd></>}
             </dl>
             <p className="text-sm text-on-surface-variant">先备份现有数据，再合并追番、锦囊妙计和妙语库</p>
             <div className="flex justify-end gap-2">
@@ -62,12 +77,16 @@ export function DesktopLibraryStatus(): JSX.Element {
           <section className="space-y-4 p-5" role="dialog" aria-modal="true" aria-label="同步问题">
             <h2 className="text-lg font-bold">同步遇到问题</h2>
             <p className="break-words text-sm text-on-surface-variant">{status.detail}</p>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <button className={choice} onClick={close}>关闭</button>
+              {status.legacyReadFailed && <button className={choice} onClick={() => { close(); desktopLibraryStore.deferLegacy() }}>先同步本机和网页</button>}
               <button className={choice + ' text-primary'} onClick={() => { close(); desktopLibraryStore.resume() }}>重新连接</button>
             </div>
           </section>
         </ModalShell>
+      )}
+      {status.legacyDeferred && status.mode === 'synced' && (
+        <button className={control} onClick={desktopLibraryStore.retryLegacy}>继续迁移旧记录</button>
       )}
       {open === 'conflicts' && status.conflicts.length > 0 && (
         <ModalShell onBackdrop={close}>

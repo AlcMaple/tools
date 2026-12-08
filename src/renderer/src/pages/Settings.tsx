@@ -9,7 +9,6 @@ import type { BgmAuthStatus } from "../types/bgm";
 import { setCachedAuth } from "../utils/bgmAuth";
 import { ipcErrMsg } from "./homework/shared";
 import { DesktopLibraryStatus } from "../components/DesktopLibraryStatus";
-import { desktopLibraryStore } from "../stores/desktopLibraryStore";
 
 // ── persistence keys ─────────────────────────────────────────
 const NODE_ID_KEY = "xifan_node_id";
@@ -120,7 +119,7 @@ const CATEGORIES: ReadonlyArray<{
 }> = [
   { id: "general", label: "通用", en: "General", icon: "tune", desc: "常用偏好与基础行为" },
   { id: "downloads", label: "下载", en: "Downloads", icon: "download", desc: "保存路径与下载默认行为" },
-  { id: "sync", label: "云同步", en: "Sync", icon: "cloud_sync", desc: "账号同步与旧记录迁移" },
+  { id: "sync", label: "云同步", en: "Sync", icon: "cloud_sync", desc: "管理番外小站账号" },
   { id: "notify", label: "邮件提醒", en: "Mail", icon: "outgoing_mail", desc: "周历刷新后自动发送 QQ 邮件" },
   { id: "appearance", label: "外观", en: "Appearance", icon: "palette", desc: "主题切换" },
   { id: "about", label: "关于", en: "About", icon: "info", desc: "版本、节点与系统信息" },
@@ -735,77 +734,26 @@ function Settings(): JSX.Element {
     }
   };
 
-  // WebDAV:提交(回车 / 失焦)时保存。
-  const [webdavAccount, setWebdavAccount] = useState("");
-  const [webdavPassword, setWebdavPassword] = useState("");
-  const [webdavPath, setWebdavPath] = useState("MapleTools");
-  const [webdavShowPwd, setWebdavShowPwd] = useState(false);
-  const [webdavTestState, setWebdavTestState] = useState<"idle" | "testing" | "ok" | "error">("idle");
-  const [webdavTestMsg, setWebdavTestMsg] = useState("");
-  const lastSavedWebdav = useRef({ account: "", password: "", path: "MapleTools" });
-
+  const [webAccount, setWebAccount] = useState({ loggedIn: false, username: "" });
+  const [webLogoutError, setWebLogoutError] = useState("");
   useEffect(() => {
-    window.webdavApi
-      .getConfig()
-      .then((cfg) => {
-        if (!cfg) return;
-        setWebdavAccount(cfg.account);
-        setWebdavPassword(cfg.appPassword);
-        // 老配置里 remotePath 可能是完整文件路径,主进程 loadConfig 时已经剥成基准目录,这里直接用。
-        const p = cfg.remotePath || "MapleTools";
-        setWebdavPath(p);
-        lastSavedWebdav.current = { account: cfg.account, password: cfg.appPassword, path: p };
-      })
-      .catch(() => {});
+    let active = true;
+    const refresh = () => {
+      void window.webAccountApi.status().then((status) => {
+        if (active) setWebAccount(status);
+      }).catch((error) => reportError("settings:account-status", error));
+    };
+    const stop = window.desktopLibraryApi.onAccountChanged(refresh);
+    refresh();
+    return () => { active = false; stop(); };
   }, []);
-
-  const persistWebdav = (): void => {
-    const cur = { account: webdavAccount.trim(), appPassword: webdavPassword, remotePath: webdavPath.trim() };
-    const last = lastSavedWebdav.current;
-    if (cur.account === last.account && cur.appPassword === last.password && cur.remotePath === last.path) {
-      return; // unchanged — skip the IPC roundtrip
-    }
-    window.webdavApi.saveConfig(cur).then(() => {
-      lastSavedWebdav.current = { account: cur.account, password: cur.appPassword, path: cur.remotePath };
-    }).catch((err) => reportError("settings:webdav-save", err));
-  };
-
-  // 网页版账号 —— JWT 只在主进程持有,这里只拿登录状态。密码只用于本次登录请求
-  // 不写 localStorage,也不通过 status IPC 回显。
-  const [webAccount, setWebAccount] = useState<{ loggedIn: boolean; username: string }>({
-    loggedIn: false,
-    username: "",
-  });
-  const [webUsername, setWebUsername] = useState("");
-  const [webPassword, setWebPassword] = useState("");
-  const [webShowPwd, setWebShowPwd] = useState(false);
-  const [webLoginState, setWebLoginState] = useState<"idle" | "loading" | "error">("idle");
-  const [webLoginMsg, setWebLoginMsg] = useState("");
-  useEffect(() => {
-    window.webAccountApi.status().then(setWebAccount).catch(() => { /* 当未登录 */ });
-  }, []);
-  const doWebLogin = async (): Promise<void> => {
-    if (!webUsername.trim() || !webPassword) return;
-    setWebLoginState("loading");
-    setWebLoginMsg("");
-    try {
-      const status = await window.webAccountApi.login({
-        username: webUsername.trim(),
-        password: webPassword,
-      });
-      setWebAccount(status);
-      setWebPassword("");
-      setWebLoginState("idle");
-    } catch (error: unknown) {
-      setWebLoginState("error");
-      setWebLoginMsg(ipcErrMsg(error, "登录失败"));
-    }
-  };
   const doWebLogout = async (): Promise<void> => {
-    setWebAccount(await window.webAccountApi.logout());
-    setWebPassword("");
-    setWebLoginMsg("");
-    setWebLoginState("idle");
+    setWebLogoutError("");
+    try {
+      setWebAccount(await window.webAccountApi.logout());
+    } catch (error) {
+      setWebLogoutError(ipcErrMsg(error, "退出登录失败"));
+    }
   };
 
   // 系统默认下载目录:Settings.downloadPath 留空时下载器会回退到它。进程生命周期内不变,拉一次即可。
@@ -861,7 +809,7 @@ function Settings(): JSX.Element {
     applyBgm(await window.bgmApi.logout());
   };
 
-  // BGM 登录邮箱/密码,供内嵌登录窗自动填充。纯本地、不同步,与 WebDAV 应用密码同一处理
+  // BGM 登录邮箱/密码,供内嵌登录窗自动填充。纯本地，不参与账号同步
   // 所以明文回显 + 小眼睛。
   const [bgmEmail, setBgmEmail] = useState("");
   const [bgmPassword, setBgmPassword] = useState("");
@@ -1045,23 +993,6 @@ function Settings(): JSX.Element {
     const picked = await window.systemApi.pickFolder();
     if (!picked) return;
     updateSettings({ downloadPath: picked });
-  };
-
-  const handleWebdavTest = async (): Promise<void> => {
-    setWebdavTestState("testing");
-    setWebdavTestMsg("");
-    try {
-      const cur = { account: webdavAccount.trim(), appPassword: webdavPassword, remotePath: webdavPath.trim() };
-      await window.webdavApi.saveConfig(cur);
-      lastSavedWebdav.current = { account: cur.account, password: cur.appPassword, path: cur.remotePath };
-      await window.webdavApi.test();
-      setWebdavTestState("ok");
-      setWebdavTestMsg("连接成功");
-    } catch (e: unknown) {
-      setWebdavTestState("error");
-      setWebdavTestMsg(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': /, "") : "连接失败");
-    }
-    setTimeout(() => { setWebdavTestState("idle"); setWebdavTestMsg(""); }, 4000);
   };
 
   const cat = CATEGORIES.find((c) => c.id === active)!;
@@ -1444,189 +1375,29 @@ function Settings(): JSX.Element {
               )}
 
               {active === "sync" && (
-                <>
-                  <Block
-                    title="番外小站网页版账号"
-                    hint="登录后自动同步追番、锦囊妙计和妙语库"
-                    footer={
-                      <div className="flex items-center gap-3 min-h-9">
-                        {!webAccount.loggedIn && (
-                          <button
-                            type="button"
-                            onClick={() => void doWebLogin()}
-                            disabled={webLoginState === "loading" || !webUsername.trim() || !webPassword}
-                            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary/20 text-primary border border-primary/40 hover:bg-primary/30 hover:border-primary/55 disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-label font-bold uppercase tracking-wider transition-colors"
-                          >
-                            <span
-                              className={`material-symbols-outlined leading-none ${webLoginState === "loading" ? "animate-spin" : ""}`}
-                              style={{ fontSize: 16 }}
-                            >
-                              {webLoginState === "loading" ? "progress_activity" : "login"}
-                            </span>
-                            {webLoginState === "loading" ? "登录中…" : "登录"}
-                          </button>
-                        )}
-                        <span className="font-label text-[11px] text-error">{webLoginMsg}</span>
-                      </div>
-                    }
-                  >
-                    {webAccount.loggedIn ? (
-                      <Row
-                        icon="account_circle"
-                        title={webAccount.username}
-                        desc="已连接番外小站网页版账号。"
-                        density={tweaks.density}
-                        control={
-                          <button
-                            type="button"
-                            onClick={() => void doWebLogout()}
-                            className="px-4 py-2 rounded-lg border border-outline-variant/20 text-on-surface-variant hover:text-error hover:border-error/30 hover:bg-error/[0.08] text-[12px] font-label transition-colors"
-                          >
-                            退出
-                          </button>
-                        }
-                      />
-                    ) : (
-                      <>
-                        <Row
-                          icon="person"
-                          title="用户名"
-                          desc="填写番外小站网页版的用户名。"
-                          density={tweaks.density}
-                          stack
-                          control={
-                            <TextControl
-                              value={webUsername}
-                              placeholder="用户名"
-                              onChange={setWebUsername}
-                              onCommit={() => {}}
-                            />
-                          }
-                        />
-                        <Row
-                          icon="key"
-                          title="密码"
-                          desc="用于登录网页版账号。"
-                          density={tweaks.density}
-                          stack
-                          control={
-                            <TextControl
-                              value={webPassword}
-                              placeholder="••••••••"
-                              type={webShowPwd ? "text" : "password"}
-                              onChange={setWebPassword}
-                              onCommit={() => void doWebLogin()}
-                              commitOnBlur={false}
-                              trailing={
-                                <button
-                                  type="button"
-                                  onClick={() => setWebShowPwd((v) => !v)}
-                                  className="text-on-surface-variant/40 hover:text-on-surface transition-colors flex-shrink-0 px-1"
-                                >
-                                  <span className="material-symbols-outlined leading-none" style={{ fontSize: 16 }}>
-                                    {webShowPwd ? "visibility_off" : "visibility"}
-                                  </span>
-                                </button>
-                              }
-                            />
-                          }
-                        />
-                      </>
-                    )}
-                  </Block>
-
-                  {webAccount.loggedIn && <DesktopLibraryStatus />}
-                  <Block
-                  title="迁入坚果云旧记录"
-                  hint="应用密码在坚果云「账号信息 → 安全选项 → 第三方应用管理」生成。"
-                  footer={
-                    <div className="flex items-center gap-3">
-                      <button
-                        onClick={handleWebdavTest}
-                        disabled={webdavTestState === "testing"}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-outline-variant/20 hover:bg-on-surface/[0.04] disabled:opacity-50 text-on-surface text-[12px] font-label uppercase tracking-wider transition-colors"
-                      >
-                        <span
-                          className={`material-symbols-outlined leading-none ${webdavTestState === "testing" ? "animate-spin" : ""}`}
-                          style={{ fontSize: 16 }}
-                        >
-                          {webdavTestState === "ok" ? "check_circle" : webdavTestState === "error" ? "error" : "wifi_find"}
-                        </span>
-                        {webdavTestState === "testing" ? "测试中…" : webdavTestState === "ok" ? "连接成功" : "测试连接"}
-                      </button>
-                      {webdavTestMsg && (
-                        <span className={`font-label text-[11px] ${webdavTestState === "ok" ? "text-tertiary" : "text-error"}`}>
-                          {webdavTestMsg}
-                        </span>
-                      )}
-                      {webAccount.loggedIn && (
-                        <button type="button" onClick={desktopLibraryStore.checkLegacy}
-                          className="rounded-md border border-outline-variant/25 px-3 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70">
-                          检查旧记录
-                        </button>
-                      )}
-                    </div>
-                  }
+                <Block
+                  title="番外小站账号"
+                  hint="登录后自动同步追番、锦囊妙计和妙语库"
+                  footer={<DesktopLibraryStatus />}
                 >
-                  <Row
-                    icon="account_circle"
-                    title="账号（注册邮箱）"
-                    desc="登录坚果云的邮箱地址。"
-                    density={tweaks.density}
-                    stack
-                    control={
-                      <TextControl
-                        value={webdavAccount}
-                        placeholder="example@email.com"
-                        onChange={setWebdavAccount}
-                        onCommit={persistWebdav}
-                      />
-                    }
-                  />
-                  <Row
-                    icon="key"
-                    title="应用密码"
-                    desc="坚果云后台生成的第三方应用密码（不是登录密码）。"
-                    density={tweaks.density}
-                    stack
-                    control={
-                      <TextControl
-                        value={webdavPassword}
-                        placeholder="••••••••"
-                        type={webdavShowPwd ? "text" : "password"}
-                        onChange={setWebdavPassword}
-                        onCommit={persistWebdav}
-                        trailing={
-                          <button
-                            onClick={() => setWebdavShowPwd((v) => !v)}
-                            className="text-on-surface-variant/40 hover:text-on-surface transition-colors flex-shrink-0 px-1"
-                            type="button"
-                          >
-                            <span className="material-symbols-outlined leading-none" style={{ fontSize: 16 }}>
-                              {webdavShowPwd ? "visibility_off" : "visibility"}
-                            </span>
+                  {webAccount.loggedIn && (
+                    <Row
+                      icon="account_circle"
+                      title={webAccount.username}
+                      desc="已登录"
+                      density={tweaks.density}
+                      control={
+                        <div className="relative">
+                          <button type="button" onClick={() => void doWebLogout()}
+                            className="rounded-lg border border-outline-variant/30 px-4 py-2 text-xs font-label text-on-surface-variant focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70">
+                            退出登录
                           </button>
-                        }
-                      />
-                    }
-                  />
-                  <Row
-                    icon="folder_zip"
-                    title="远程文件夹"
-                    desc="填写原来存放追番、锦囊妙计和妙语库备份的文件夹"
-                    density={tweaks.density}
-                    stack
-                    control={
-                      <TextControl
-                        value={webdavPath}
-                        placeholder="MapleTools"
-                        onChange={setWebdavPath}
-                        onCommit={persistWebdav}
-                      />
-                    }
-                  />
-                  </Block>
-                </>
+                          {webLogoutError && <span role="alert" className="absolute right-0 top-full z-10 w-max max-w-52 rounded bg-surface-container-high px-2 py-1 text-xs text-error">{webLogoutError}</span>}
+                        </div>
+                      }
+                    />
+                  )}
+                </Block>
               )}
 
               {active === "notify" && (

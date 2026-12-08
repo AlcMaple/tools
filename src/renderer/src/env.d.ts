@@ -190,10 +190,6 @@ declare global {
       imagesBase: () => Promise<string>
       /** 存一张图（data URL）；主进程超宽则缩 + 转 JPEG，按内容 sha1 去重落盘，返回 {hash, ext}。 */
       saveImage: (dataUrl: string) => Promise<{ hash: string; ext: string }>
-      /** 坚果云同步：把一批图片（`hash.ext`）读成 base64，缺图跳过。 */
-      exportImages: (names: string[]) => Promise<Record<string, string>>
-      /** 坚果云同步：把 base64 图片写回本地（按文件名跳过已存在），返回写入张数。 */
-      importImages: (map: Record<string, string>) => Promise<number>
     }
     bgmApi: {
       /**
@@ -402,11 +398,6 @@ declare global {
       onDownloaded: (cb: (info: { version: string }) => void) => () => void
       onNotAvailable: (cb: (info: { version: string }) => void) => () => void
       onError: (cb: (info: { message: string }) => void) => () => void
-    }
-    webdavApi: {
-      getConfig: () => Promise<{ account: string; appPassword: string; remotePath: string } | null>
-      saveConfig: (config: { account: string; appPassword: string; remotePath: string }) => Promise<boolean>
-      test: () => Promise<boolean>
     }
     desktopLibraryApi: {
       onAccountChanged: (listener: () => void) => () => void

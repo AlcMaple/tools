@@ -59,6 +59,7 @@ export interface DesktopLibraryJournal {
   working: Library
   conflicts: LibraryConflict[]
   legacyCovers?: Record<string, string>
+  legacyDeferred?: boolean
   batch?: { request: DesktopLibraryBatch; expected: Library; before: Library }
 }
 

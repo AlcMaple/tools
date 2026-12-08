@@ -334,7 +334,7 @@ export default function MyAnime(): JSX.Element {
               />
             </div>
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              <DesktopLibraryStatus />
+              <DesktopLibraryStatus promptLogin />
               <AnimeReportButton />
             </div>
           </div>

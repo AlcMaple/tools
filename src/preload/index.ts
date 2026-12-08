@@ -377,13 +377,6 @@ contextBridge.exposeInMainWorld('updaterApi', {
   },
 })
 
-contextBridge.exposeInMainWorld('webdavApi', {
-  getConfig: () => ipcRenderer.invoke('webdav:get-config'),
-  saveConfig: (config: { account: string; appPassword: string; remotePath: string }) =>
-    ipcRenderer.invoke('webdav:save-config', config),
-  test: () => ipcRenderer.invoke('webdav:test'),
-})
-
 contextBridge.exposeInMainWorld('desktopLibraryApi', {
   onAccountChanged: (listener: () => void) => {
     const handler = (): void => listener()
@@ -419,12 +412,6 @@ contextBridge.exposeInMainWorld('miaoyuApi', {
   /** 存一张图（data URL），主进程按内容 sha1 去重落盘，返回 {hash, ext}。 */
   saveImage: (dataUrl: string) =>
     ipcRenderer.invoke('miaoyu:save-image', dataUrl) as Promise<{ hash: string; ext: string }>,
-  /** 坚果云同步：把一批图片（`hash.ext`）读成 base64，塞进同步 blob。 */
-  exportImages: (names: string[]) =>
-    ipcRenderer.invoke('miaoyu:export-images', names) as Promise<Record<string, string>>,
-  /** 坚果云同步：把 blob 里的 base64 图片写回本地（按文件名跳过已存在），返回写入张数。 */
-  importImages: (map: Record<string, string>) =>
-    ipcRenderer.invoke('miaoyu:import-images', map) as Promise<number>,
 })
 
 contextBridge.exposeInMainWorld('orderJudgeApi', {

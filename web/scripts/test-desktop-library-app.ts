@@ -31,7 +31,9 @@ const davFiles: Record<string, object> = {
     images: { [hash + '.png']: png.toString('base64') } },
 }
 let davReads = 0
+let davUnavailable = false
 web.get('/test-dav/:name', c => {
+  if (davUnavailable) return c.body(null, 503)
   if (c.req.header('Authorization') !== 'Basic ' + Buffer.from('dav-fixture:test-local').toString('base64')) return c.body(null, 401)
   const match = davFiles[c.req.param('name')]
   if (!match) return c.body(null, 404)
@@ -130,10 +132,20 @@ async function boot(profile: string) {
   const text = (value: string) => until(() => evalJS(`document.body.innerText.includes(${JSON.stringify(value)})`), value)
   const login = (username: string) => evalJS(`window.webAccountApi.login(${JSON.stringify({ username, password })})`)
   const click = (content: string) => evalJS(`Array.from(document.querySelectorAll('button')).find(el => el.getClientRects().length && [el.textContent.trim(), el.lastChild?.textContent.trim()].includes(${JSON.stringify(content)}))?.click()`)
+  const dialogOpen = () => evalJS("Boolean(document.querySelector('dialog[open]'))")
+  const fillLogin = (username: string, credential: string) => evalJS(`(() => {
+    const form = document.querySelector('dialog[open] form')
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    for (const [selector, value] of Object.entries(${JSON.stringify({ 'input[autocomplete="username"]': username, 'input[type="password"]': credential })})) {
+      const field = form.querySelector(selector)
+      setter.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })()`)
   const advance = () => evalJS(`document.querySelector('[data-track-id="-410"] button[title="看下一集"]')?.click()`)
   const network = (online: boolean) => evalJS(`Object.defineProperty(navigator, 'onLine', { configurable: true, value: ${online} }); dispatchEvent(new Event('${online ? 'online' : 'offline'}'))`)
   const stop = async () => { ws.close(); await end(child) }
-  return { directory, evalJS, view, text, login, click, advance, network, stop }
+  return { directory, evalJS, view, text, login, click, dialogOpen, fillLogin, advance, network, stop }
 }
 
 try {
@@ -145,9 +157,28 @@ try {
   const coverRef = 'archivist://local/' + cover.replace(/\\/g, '/').replace(/^\//, '').split('/').map(encodeURIComponent).join('/')
   let pc = await boot('pc-one')
   await pc.evalJS(`localStorage.setItem('maple-anime-tracks-v1', JSON.stringify([{ bgmId: -410, title: '桌面旧追番', status: 'watching', episode: 1, cover: ${JSON.stringify(coverRef)}, notes: ['历史备注'] }])); localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 1, title: '锦囊旧记录'}])); localStorage.setItem('maple-miaoyu-data-v1', JSON.stringify([{id: 'older-post', text: '旧妙语', images: [], comments: []}])); true`)
-  await pc.login('localalice')
+  await pc.view('settings?section=sync')
+  await pc.text('番外小站账号')
+  assert.equal(await pc.evalJS("document.body.innerText.includes('坚果云') || Boolean(window.webdavApi)"), false)
+  for (const page of ['my-anime', 'homework', 'miaoyu']) {
+    await pc.view(page)
+    await pc.text('登录番外小站')
+    assert.equal(await pc.evalJS("document.activeElement.getAttribute('autocomplete')"), 'username')
+    await pc.click('先在本机使用')
+    assert.equal(await pc.dialogOpen(), false)
+  }
   await pc.view('my-anime')
+  await pc.text('桌面旧追番')
+  assert.equal(await pc.dialogOpen(), false)
+  await pc.click('登录后自动同步')
+  await pc.fillLogin('localalice', 'fixture-password-mismatch')
+  await pc.click('登录')
+  await pc.text('用户名或密码错误')
+  await pc.fillLogin('localalice', password)
+  await pc.click('登录')
   await pc.text('合并旧记录')
+  assert.equal(await pc.dialogOpen(), false)
+  console.log('PASS all three entry pages prompt for login, allow local use, and surface rejected credentials')
   await pc.click('合并旧记录')
   await pc.click('备份并合并')
   await pc.text('桌面旧追番')
@@ -202,12 +233,41 @@ try {
   await until(async () => (await episode()) === 2, '用户选择离线进度')
   console.log('PASS Electron offline write survives restart and reconciles a concurrent web edit')
 
+  db.prepare('UPDATE users SET token_version = token_version + 1 WHERE username = ?').run('localalice')
+  await pc.evalJS("dispatchEvent(new Event('focus'))")
+  await pc.text('重新登录番外小站')
+  assert.equal(await pc.evalJS("document.activeElement.getAttribute('autocomplete')"), 'current-password')
+  await pc.click('稍后登录')
+  await pc.text('桌面旧追番')
+  assert.equal(await pc.dialogOpen(), false)
+  console.log('PASS expired sessions prompt with the account name and keep the cached library usable')
+
   await pc.evalJS('window.webAccountApi.logout()')
   await pc.login('localbob')
   await pc.text('已同步')
   assert.equal(await pc.evalJS("document.body.innerText.includes('桌面旧追番')"), false)
   assert.equal(await pc.evalJS("Boolean(document.querySelector('button[title=\"上传追番到坚果云\"]'))"), false)
   console.log('PASS second desktop reads all three collections, skips the imported archive, and isolates accounts')
+
+  davUnavailable = true
+  await mkdir(join(dataDir, 'pc-three'), { recursive: true })
+  await writeFile(join(dataDir, 'pc-three', 'webdav_config.json'), JSON.stringify({ account: 'dav-fixture', appPassword: 'test-local', remotePath: '' }))
+  const deferred = await boot('pc-three')
+  await deferred.login('localbob')
+  await deferred.view('my-anime')
+  await deferred.text('查看同步问题')
+  await deferred.click('查看同步问题')
+  await deferred.text('HTTP 503')
+  await deferred.click('先同步本机和网页')
+  await deferred.text('继续迁移旧记录')
+  davUnavailable = false
+  await deferred.click('继续迁移旧记录')
+  await deferred.text('合并旧记录')
+  await deferred.click('合并旧记录')
+  await deferred.click('备份并合并')
+  await deferred.text('坚果云独有追番')
+  console.log('PASS an unavailable legacy archive can be deferred and later migrated')
+  await deferred.stop()
   await other.stop()
   await pc.stop()
 } finally {
