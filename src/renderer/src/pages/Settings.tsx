@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import BiliLoginModal from "../components/BiliLoginModal";
 import BiliSmsLoginModal from "../components/BiliSmsLoginModal";
 import { useSystemStats } from "../hooks/useSystemStats";
@@ -8,6 +8,8 @@ import { reportError } from "../utils/reportError";
 import type { BgmAuthStatus } from "../types/bgm";
 import { setCachedAuth } from "../utils/bgmAuth";
 import { ipcErrMsg } from "./homework/shared";
+import { DesktopLibraryStatus } from "../components/DesktopLibraryStatus";
+import { desktopLibraryStore } from "../stores/desktopLibraryStore";
 
 // ── persistence keys ─────────────────────────────────────────
 const NODE_ID_KEY = "xifan_node_id";
@@ -118,7 +120,7 @@ const CATEGORIES: ReadonlyArray<{
 }> = [
   { id: "general", label: "通用", en: "General", icon: "tune", desc: "常用偏好与基础行为" },
   { id: "downloads", label: "下载", en: "Downloads", icon: "download", desc: "保存路径与下载默认行为" },
-  { id: "sync", label: "云同步", en: "Sync", icon: "cloud_sync", desc: "网页版同步与 WebDAV 备份" },
+  { id: "sync", label: "云同步", en: "Sync", icon: "cloud_sync", desc: "账号同步与旧记录迁移" },
   { id: "notify", label: "邮件提醒", en: "Mail", icon: "outgoing_mail", desc: "周历刷新后自动发送 QQ 邮件" },
   { id: "appearance", label: "外观", en: "Appearance", icon: "palette", desc: "主题切换" },
   { id: "about", label: "关于", en: "About", icon: "info", desc: "版本、节点与系统信息" },
@@ -703,9 +705,11 @@ function TweakRadio({
 // ── main component ───────────────────────────────────────────
 function Settings(): JSX.Element {
   const navigate = useNavigate();
+  const location = useLocation();
 
   // 当前分类,跨会话持久化。
   const [active, setActive] = useState<CategoryId>(() => {
+    if (new URLSearchParams(location.search).get("section") === "sync") return "sync";
     const v = localStorage.getItem(ACTIVE_CATEGORY_KEY) as CategoryId | null;
     return v && CATEGORIES.some((c) => c.id === v) ? v : "general";
   });
@@ -1443,7 +1447,7 @@ function Settings(): JSX.Element {
                 <>
                   <Block
                     title="番外小站网页版账号"
-                    hint="登录后可在「我的追番」页手动上传或拉取，与网页版共用追番列表。"
+                    hint="登录后自动同步追番、锦囊妙计和妙语库"
                     footer={
                       <div className="flex items-center gap-3 min-h-9">
                         {!webAccount.loggedIn && (
@@ -1531,8 +1535,9 @@ function Settings(): JSX.Element {
                     )}
                   </Block>
 
+                  {webAccount.loggedIn && <DesktopLibraryStatus />}
                   <Block
-                  title="坚果云 WebDAV"
+                  title="迁入坚果云旧记录"
                   hint="应用密码在坚果云「账号信息 → 安全选项 → 第三方应用管理」生成。"
                   footer={
                     <div className="flex items-center gap-3">
@@ -1553,6 +1558,12 @@ function Settings(): JSX.Element {
                         <span className={`font-label text-[11px] ${webdavTestState === "ok" ? "text-tertiary" : "text-error"}`}>
                           {webdavTestMsg}
                         </span>
+                      )}
+                      {webAccount.loggedIn && (
+                        <button type="button" onClick={desktopLibraryStore.checkLegacy}
+                          className="rounded-md border border-outline-variant/25 px-3 py-2 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70">
+                          检查旧记录
+                        </button>
                       )}
                     </div>
                   }
@@ -1602,7 +1613,7 @@ function Settings(): JSX.Element {
                   <Row
                     icon="folder_zip"
                     title="远程文件夹"
-                    desc="相对于 WebDAV 根目录的基础文件夹，会在下面分别存放 homework.json 与 anime.json（追番数据），不存在时自动创建。"
+                    desc="填写原来存放追番、锦囊妙计和妙语库备份的文件夹"
                     density={tweaks.density}
                     stack
                     control={

@@ -108,6 +108,7 @@ function genId(): string {
 
 class RecommendationStore {
   private cache: Recommendation[] | null = null
+  private accountMode = false
   private listeners = new Set<() => void>()
 
   private ensure(): Recommendation[] {
@@ -119,8 +120,9 @@ class RecommendationStore {
     if (this.cache === null) return
     // 同 animeTrackStore:先同步通知 UI,序列化 + 写盘挪到 idle 合并执行。
     this.listeners.forEach(cb => cb())
+    if (this.accountMode) return
     scheduleStorageWrite(STORAGE_KEY, () => {
-      if (this.cache === null) return
+      if (this.cache === null || this.accountMode) return
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.cache))
       } catch { /* ignore quota errors */ }
@@ -234,6 +236,13 @@ class RecommendationStore {
   replaceAll(items: Recommendation[]): void {
     this.cache = [...items]
     this.persist()
+  }
+
+  useAccount(items: Recommendation[] | null): void {
+    if (!this.accountMode && items && this.cache) localStorage.setItem(STORAGE_KEY, JSON.stringify(this.cache))
+    this.accountMode = items !== null
+    this.cache = items ? [...items] : null
+    this.listeners.forEach(listener => listener())
   }
 
   subscribe(cb: () => void): () => void {

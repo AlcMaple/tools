@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { PlaybackBindingEntry } from '../../web/shared/playback-binding'
 
 contextBridge.exposeInMainWorld('versions', {
   node: () => process.versions.node,
@@ -383,22 +382,35 @@ contextBridge.exposeInMainWorld('webdavApi', {
   saveConfig: (config: { account: string; appPassword: string; remotePath: string }) =>
     ipcRenderer.invoke('webdav:save-config', config),
   test: () => ipcRenderer.invoke('webdav:test'),
-  /**
-   * 把一份 JSON 推到该类别对应的远端文件。每一类各有自己的 rev 和冲突检测,
-   * 各个页面只推自己那一类。
-   */
-  push: (kind: 'homework' | 'anime' | 'miaoyu', jsonStr: string) => ipcRenderer.invoke('webdav:push', kind, jsonStr),
-  pull: (kind: 'homework' | 'anime' | 'miaoyu') => ipcRenderer.invoke('webdav:pull', kind),
+})
+
+contextBridge.exposeInMainWorld('desktopLibraryApi', {
+  onAccountChanged: (listener: () => void) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('desktop-library:account-changed', handler)
+    return () => ipcRenderer.removeListener('desktop-library:account-changed', handler)
+  },
+  load: (id: number) => ipcRenderer.invoke('desktop-library:load', id),
+  save: (id: number, journal: unknown) => ipcRenderer.invoke('desktop-library:save', id, journal),
+  legacy: (id: number) => ipcRenderer.invoke('desktop-library:legacy', id),
+  claim: (id: number) => ipcRenderer.invoke('desktop-library:claim', id),
+  backup: (id: number, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) =>
+    ipcRenderer.invoke('desktop-library:backup', id, sources, images, includeWeb, covers),
+  snapshot: (id: number, version?: { rev: number; viewRev: number }) => ipcRenderer.invoke('desktop-library:snapshot', id, version),
+  write: (batch: unknown) => ipcRenderer.invoke('desktop-library:write', batch),
+  image: (id: number, name: string, action: 'put' | 'get', legacy?: string) =>
+    ipcRenderer.invoke('desktop-library:image', id, name, action, legacy),
+  cacheLegacyImage: (id: number, name: string, data: string) =>
+    ipcRenderer.invoke('desktop-library:cache-legacy-image', id, name, data),
+  uploadLegacyCover: (id: number, trackId: string, name: string) =>
+    ipcRenderer.invoke('desktop-library:upload-legacy-cover', id, trackId, name),
 })
 
 contextBridge.exposeInMainWorld('webAccountApi', {
   status: () => ipcRenderer.invoke('web-account:status'),
   login: (input: { username: string; password: string }) => ipcRenderer.invoke('web-account:login', input),
   logout: () => ipcRenderer.invoke('web-account:logout'),
-  pullTracks: () => ipcRenderer.invoke('web-account:pull-tracks'),
   trackCover: (reference: string) => ipcRenderer.invoke('web-account:track-cover', reference),
-  pushTracks: (input: { accountId: number; baseRev: number; data: unknown[]; deletedIds: number[]; playbackChanges?: PlaybackBindingEntry[] }) =>
-    ipcRenderer.invoke('web-account:push-tracks', input),
 })
 
 contextBridge.exposeInMainWorld('miaoyuApi', {

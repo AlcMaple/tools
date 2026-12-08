@@ -11,6 +11,7 @@ import { registerMiaoyuIpc } from './miaoyu'
 import { registerOrderJudgeIpc } from './orderJudge'
 import { registerBiliIpc } from './bili'
 import { registerWebAccountIpc } from './webAccount'
+import { registerDesktopLibraryIpc } from './desktopLibrary'
 import { registerLogIpc } from '../shared/logger'
 
 export function registerAllIpc(): void {
@@ -28,6 +29,7 @@ export function registerAllIpc(): void {
   registerOrderJudgeIpc()
   registerBiliIpc()
   registerWebAccountIpc()
+  registerDesktopLibraryIpc()
 }
 
 export { getMinimizeOnClose } from './system'

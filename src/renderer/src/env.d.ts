@@ -14,7 +14,7 @@ import type { OrderJudgeView, OrderJudgeOrganizeInput, OrderJudgeOrganizeResult,
 import type { Project } from '../../../web/shared/order-judge-api'
 import type { QuoteState } from '../../../web/shared/order-judge-sheet'
 import type { Maintenance } from '../../../web/shared/order-judge-maintenance'
-import type { PlaybackBindingEntry } from '../../../web/shared/playback-binding'
+import type { DesktopLibraryBatch, DesktopLibraryJournal, DesktopLibrarySnapshot } from '../../../web/shared/desktop-library'
 import type { MediaFailure, XifanPlaybackCooldown } from '../../shared/playback-status'
 
 export interface LibraryPath {
@@ -407,45 +407,25 @@ declare global {
       getConfig: () => Promise<{ account: string; appPassword: string; remotePath: string } | null>
       saveConfig: (config: { account: string; appPassword: string; remotePath: string }) => Promise<boolean>
       test: () => Promise<boolean>
-      /** 把一份 JSON 推到该类别对应的远端文件,`kind` 决定写基准目录下的哪一个。 */
-      push: (kind: 'homework' | 'anime' | 'miaoyu', jsonStr: string) => Promise<boolean>
-      pull: (kind: 'homework' | 'anime' | 'miaoyu') => Promise<string>
+    }
+    desktopLibraryApi: {
+      onAccountChanged: (listener: () => void) => () => void
+      load: (id: number) => Promise<{ journal: DesktopLibraryJournal | null; legacyOwned: boolean | null }>
+      save: (id: number, journal: DesktopLibraryJournal) => Promise<void>
+      legacy: (id: number) => Promise<Partial<Record<'anime' | 'homework' | 'miaoyu', string>>>
+      claim: (id: number) => Promise<void>
+      backup: (id: number, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) => Promise<Record<string, string>>
+      snapshot: (id: number, version?: { rev: number; viewRev: number }) => Promise<DesktopLibrarySnapshot | null>
+      write: (batch: DesktopLibraryBatch) => Promise<boolean>
+      image: (id: number, name: string, action: 'put' | 'get', legacy?: string) => Promise<boolean>
+      cacheLegacyImage: (id: number, name: string, data: string) => Promise<void>
+      uploadLegacyCover: (id: number, trackId: string, name: string) => Promise<void>
     }
     webAccountApi: {
       status: () => Promise<{ loggedIn: boolean; username: string; origin: string; accountId: number; expired: boolean }>
       login: (input: { username: string; password: string }) => Promise<{ loggedIn: true; username: string; origin: string; accountId: number; expired: false }>
       logout: () => Promise<{ loggedIn: false; username: string; origin: string; accountId: number; expired: false }>
       trackCover: (reference: string) => Promise<string | undefined>
-      pullTracks: () => Promise<{
-        rev: number
-        data: unknown[]
-        playbackBindings?: PlaybackBindingEntry[]
-        syncSchema: number
-        accountId: number
-        username: string
-        origin: string
-      }>
-      pushTracks: (input: {
-        accountId: number
-        baseRev: number
-        data: unknown[]
-        deletedIds: number[]
-        playbackChanges?: PlaybackBindingEntry[]
-      }) => Promise<
-        | {
-            ok: true
-            conflict: false
-            rev: number
-            count: number
-            data: unknown[]
-            playbackBindings?: PlaybackBindingEntry[]
-            syncSchema: number
-            accountId: number
-            username: string
-            origin: string
-          }
-        | { ok: false; conflict: true; rev: number; serverCount: number; error: string }
-      >
     }
     libraryApi: {
       getPaths: () => Promise<LibraryPath[]>

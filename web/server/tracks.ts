@@ -1427,6 +1427,9 @@ tracks.post('/:bgmId/cover', async (c) => {
 
   const bytes = new Uint8Array(await file.arrayBuffer())
   const updated = await withCoverFileLock(uid, bgmId, async () => {
+    const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
+    if (!current) return undefined
+    if (c.req.query('desktopMissingOnly') === '1' && current.cover) return current
     await writeFile(coverFilePath(uid, bgmId), bytes)
     const apply = db.transaction(() => {
       if (!oneStmt.get(uid, bgmId)) return undefined

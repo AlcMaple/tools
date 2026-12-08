@@ -68,7 +68,6 @@ export interface ClassicGroup {
 
 /**
  * 补 `updatedAt`、把老的 `note: string` 迁成 `notes: string[]`。幂等,只动缺日期或还带老字段的。
- * 跑完后用户要手动 push 一次,把带日期的数据同步到 WebDAV。
  */
 export function normalizeClassic(groups: ClassicGroup[]): ClassicGroup[] {
   const now = todayStr()

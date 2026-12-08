@@ -1,7 +1,5 @@
 // 我的追番 —— 汇总列表,也是改状态 / 集数的唯一编辑面(AnimeInfo 那边只留追番开关
 // 左栏放不下编辑 UI)。一部番一行,行内直接编辑,没有二级详情页。
-//
-// WebDAV 同步走顶部 AnimeSyncBar 的 `anime.json`,与知识库的 `homework.json` 完全分开。
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -22,8 +20,8 @@ import coverFallback from '../assets/cover-fallback.png'
 import { WatchHere } from '../components/WatchHere'
 import { AddBindingModal } from '../components/AddBindingModal'
 import { SearchSourceModal } from '../components/SearchSourceModal'
-import { AnimeSyncBar } from '../components/AnimeSyncBar'
-import { WebTrackSyncBar } from '../components/WebTrackSyncBar'
+import { DesktopLibraryStatus } from '../components/DesktopLibraryStatus'
+import { AnimeReportButton } from '../components/AnimeReportButton'
 import {
   RecommendationView,
   REC_STATUS_META,
@@ -301,10 +299,6 @@ export default function MyAnime(): JSX.Element {
             </div>
           </div>
 
-          {/* Tab 导航行 —— 顶级切换「动画 / 漫画 / 小说 / 推荐」(005 阶段从
-              「追番列表 / 推荐」拆出来)。
-              AnimeSyncBar 永远跟着这一行 —— 三个类目 + 推荐共用同一份 anime.json
-              blob 同步，每个 tab 都能看到同步状态、点上传/下载。 */}
           <div className="mt-4 flex items-center justify-between gap-4 flex-wrap">
             {/* 平板 + 桌面：分段 tab（蓝图：平板像 PC 一样用分段条） */}
             <div className="hidden md:inline-flex bg-surface-container rounded-lg p-1 border border-outline-variant/15 gap-1">
@@ -340,8 +334,8 @@ export default function MyAnime(): JSX.Element {
               />
             </div>
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              <WebTrackSyncBar />
-              <AnimeSyncBar />
+              <DesktopLibraryStatus />
+              <AnimeReportButton />
             </div>
           </div>
 
@@ -569,7 +563,7 @@ function ManualAddModal({
       setError('标题不能为空')
       return
     }
-    // bgmId：填了正整数用真的；留空 / 非法 → 编辑时保留原 id、新增时负数兜底（-Date.now()）。
+    // 不同设备离线加番也要得到独立编号，不能用毫秒时间当账号范围的 ID。
     let bgmId: number
     const raw = bgmIdInput.trim()
     if (raw) {
@@ -585,7 +579,8 @@ function ManualAddModal({
       }
       bgmId = parsed
     } else {
-      bgmId = editing ? editing.bgmId : -Date.now()
+      const [high, low] = crypto.getRandomValues(new Uint32Array(2))
+      bgmId = editing?.bgmId ?? -(((high & 0xfffff) * 0x100000000 + low) || 1)
     }
 
     const epsParsed = parseInt(totalEps.trim(), 10)
@@ -1086,6 +1081,7 @@ const TrackRow = memo(function TrackRow({ track }: { track: AnimeTrack }): JSX.E
   )
   return (
     <div
+      data-track-id={track.bgmId}
       className="bg-surface-container rounded-xl border border-outline-variant/15 overflow-hidden flex min-h-[140px]"
       // content-visibility:auto 让浏览器跳过视口外行的布局/绘制,上百条追番时首屏排版开销
       // 大幅降低;contain-intrinsic-size 给占位高度,保持滚动条尺寸稳定。这条只省浏览器侧的
