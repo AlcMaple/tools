@@ -333,15 +333,15 @@ app.post('/api/catalog/:id/downloads', async (c) => {
 })
 
 // 管理员手改卡片：中文名、标签、封面。改的是全站共用的目录，不是某个用户自己的追番
-const catalogAdmin = async (c: Context): Promise<number | Response> => {
+const catalogAdmin = async (c: Context): Promise<{ id: number; uid: number } | Response> => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
   if (!isAdminUid(session.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
   const id = Number(c.req.param('id'))
-  return Number.isSafeInteger(id) && id > 0 ? id : c.json({ error: 'bgmId 不合法' }, 400)
+  return Number.isSafeInteger(id) && id > 0 ? { id, uid: session.uid } : c.json({ error: 'bgmId 不合法' }, 400)
 }
 const catalogEditFailed = (c: Context, error: unknown): Response => {
-  if (error instanceof CatalogEditError) return c.json({ error: error.message }, error.status)
+  if (error instanceof CatalogEditError) return c.json({ error: error.message, code: error.code }, error.status)
   throw error
 }
 
@@ -397,8 +397,9 @@ app.put('/api/catalog/genres', async (c) => {
 })
 
 app.put('/api/catalog/:id', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id } = target
   const body = await c.req.json().catch(() => null) as { nameCn?: unknown; tags?: unknown } | null
   if (!body) return c.json({ error: '请求格式不对' }, 400)
   try { saveCatalogText(id, { nameCn: body.nameCn, tags: body.tags }) } catch (error) { return catalogEditFailed(c, error) }
@@ -406,26 +407,29 @@ app.put('/api/catalog/:id', async (c) => {
 })
 
 app.post('/api/catalog/:id/cover', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id, uid } = target
   const file = (await c.req.parseBody().catch(() => null))?.file
   if (!(file instanceof File)) return c.json({ error: '没有收到图片' }, 400)
-  try { await saveCatalogCover(id, file) } catch (error) { return catalogEditFailed(c, error) }
+  try { await saveCatalogCover(id, file, uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 
 app.put('/api/catalog/:id/cover', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id, uid } = target
   const body = await c.req.json().catch(() => null) as { url?: unknown } | null
-  try { await saveCatalogCoverUrl(id, body?.url) } catch (error) { return catalogEditFailed(c, error) }
+  try { await saveCatalogCoverUrl(id, body?.url, uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 
 app.delete('/api/catalog/:id/cover', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
-  await clearCatalogCover(id)
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id, uid } = target
+  try { await clearCatalogCover(id, uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 

@@ -9,14 +9,16 @@ import { isSharedAnimeId } from '../../shared/shared-anime'
 // - 后台一部一部补，两部之间隔 BACKFILL_GAP_MS，和周历封面共用同一条错峰队列与 429 冷却
 // - 遇到 429 / 队列冷却当天就停，第二天再接着补，不在惩罚窗口里探测
 // - 结果存 web.db：索引每周整库重建，封面不跟着丢；新入库的番自然排进队尾
-import { mkdirSync } from 'node:fs'
-import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { linkSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { lookup as lookupAddress } from 'node:dns'
 import { join } from 'node:path'
 import { Agent, fetch as undiciFetch } from 'undici'
 import { db } from '../db'
+import { isAdminUid } from '../admin'
 import { dataDir } from '../data-dir'
 import { getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
@@ -35,6 +37,8 @@ const COVER_PATH_RE = /^\/pic\//
 // 不够人数的照样列出，只是排在够人数的后面
 const MIN_VOTES = 50
 const DAY = 86_400_000
+const COVER_DAILY_LIMIT = 31
+const BEIJING_OFFSET = 8 * 60 * 60 * 1000
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS anime_cover (
@@ -62,6 +66,14 @@ if (!(db.prepare('PRAGMA table_info(catalog_override)').all() as { name: string 
   db.exec("ALTER TABLE catalog_override ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
 }
 export const catalogCoversDir = join(dataDir, 'catalog-covers')
+db.exec(`
+  CREATE TABLE IF NOT EXISTS catalog_cover_updates (
+    day INTEGER NOT NULL,
+    admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    bgm_id INTEGER NOT NULL,
+    PRIMARY KEY (day, admin_id, bgm_id)
+  );
+`)
 mkdirSync(catalogCoversDir, { recursive: true })
 
 // 从浏览器开发者工具里复制的地址，中间会被省略成「…」，这种地址在哪都打不开。
@@ -369,7 +381,7 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
 // ── 管理员编辑 ───────────────────────────────────────────────────────────────
 
 export class CatalogEditError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) { super(message) }
+  constructor(message: string, readonly status: 400 | 403 | 404 | 429 = 400, readonly code?: string) { super(message) }
 }
 
 const MAX_TAGS = 10
@@ -391,15 +403,6 @@ function indexedAnimeAdultFlag(id: number): number | undefined {
 
 export function isPublicIndexedAnime(id: number): boolean {
   return indexedAnimeAdultFlag(id) === 0
-}
-
-// 同一部番的上传 / 删除按顺序来，否则先发的删除可能晚于后发的上传落盘，把刚传的图删掉
-const locks = new Map<number, Promise<unknown>>()
-function withLock<T>(id: number, task: () => Promise<T>): Promise<T> {
-  const run = (locks.get(id) ?? Promise.resolve()).catch(() => undefined).then(task)
-  locks.set(id, run)
-  void run.finally(() => { if (locks.get(id) === run) locks.delete(id) }).catch(() => undefined)
-  return run
 }
 
 const upsertText = db.prepare(`
@@ -430,24 +433,78 @@ export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unkn
   overrideVersion++
 }
 
-function storeCover(id: number, bytes: Uint8Array, mime: string): Promise<void> {
-  return withLock(id, async () => {
-    // 先写临时文件再改名：读取端要么读到旧图、要么读到新图，不会读到写了一半的
-    const tmp = `${coverFile(id)}.tmp`
-    await writeFile(tmp, bytes)
-    await rename(tmp, coverFile(id))
-    db.prepare(`
-      INSERT INTO catalog_override (bgm_id, cover_mime, cover_url, updated_at) VALUES (?, ?, '', ?)
-      ON CONFLICT(bgm_id) DO UPDATE SET cover_mime = excluded.cover_mime, cover_url = '', updated_at = excluded.updated_at
-    `).run(id, mime, Date.now())
-  })
+const priorCoverUpdate = db.prepare<[number, number, number]>('SELECT 1 FROM catalog_cover_updates WHERE day = ? AND admin_id = ? AND bgm_id = ?')
+const coverUpdateCount = db.prepare<[number, number], { n: number }>('SELECT count(*) AS n FROM catalog_cover_updates WHERE day = ? AND admin_id = ?')
+const recordCoverUpdate = db.prepare('INSERT OR IGNORE INTO catalog_cover_updates (day, admin_id, bgm_id) VALUES (?, ?, ?)')
+const pruneCoverUpdates = db.prepare('DELETE FROM catalog_cover_updates WHERE day < ?')
+const upsertCoverOverride = db.prepare(`
+  INSERT INTO catalog_override (bgm_id, cover_mime, cover_url, updated_at) VALUES (?, ?, '', ?)
+  ON CONFLICT(bgm_id) DO UPDATE SET cover_mime = excluded.cover_mime, cover_url = '', updated_at = excluded.updated_at
+`)
+
+function checkCoverQuota(adminId: number, id: number): number {
+  if (!isAdminUid(adminId)) throw new CatalogEditError('只有管理员能编辑', 403)
+  const day = Math.floor((Date.now() + BEIJING_OFFSET) / DAY)
+  if (!priorCoverUpdate.get(day, adminId, id) && (coverUpdateCount.get(day, adminId)?.n ?? 0) >= COVER_DAILY_LIMIT) {
+    throw new CatalogEditError(`今天已更新 ${COVER_DAILY_LIMIT} 部番剧的封面，北京时间零点恢复额度`, 429, 'CATALOG_COVER_DAILY_LIMIT')
+  }
+  return day
 }
 
-export async function saveCatalogCover(id: number, file: File): Promise<void> {
+async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null): Promise<void> {
+  const file = coverFile(id)
+  const suffix = randomUUID()
+  const tmp = `${file}.${suffix}.tmp`
+  const previous = `${file}.${suffix}.bak`
+  let replaced = false
+  let keepBackup = false
+  let hadFile = false
+  const commit = db.transaction(() => {
+    const current = overrideRow.get(id) as OverrideRow | undefined
+    if (!image && !current?.cover_mime && !current?.cover_url) return
+    const day = checkCoverQuota(adminId, id)
+    pruneCoverUpdates.run(day)
+    recordCoverUpdate.run(day, adminId, id)
+    upsertCoverOverride.run(id, image?.mime ?? '', Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
+    if (!image) dropEmpty.run(id)
+    // 持有同一个写事务直到改名，额度拒绝和并发换图不能碰到其他请求的封面。
+    try {
+      linkSync(file, previous)
+      hadFile = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    if (image) renameSync(tmp, file)
+    else if (hadFile) rmSync(file)
+    replaced = true
+  })
+  try {
+    if (image) await writeFile(tmp, image.bytes, { flag: 'wx' })
+    commit.immediate()
+  } catch (error) {
+    if (replaced) {
+      keepBackup = hadFile
+      if (hadFile) renameSync(previous, file)
+      else rmSync(file, { force: true })
+      keepBackup = false
+    }
+    throw error
+  } finally {
+    for (const path of keepBackup ? [tmp] : [tmp, previous]) {
+      try { rmSync(path, { force: true }) } catch (error) { console.warn('[catalog] 封面临时文件清理失败', error) }
+    }
+  }
+}
+
+export async function saveCatalogCover(id: number, file: File, adminId: number): Promise<void> {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   if (!COVER_MIME.has(file.type)) throw new CatalogEditError('只支持 PNG / JPEG / WebP / GIF')
   if (file.size > COVER_IMAGE_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
-  await storeCover(id, new Uint8Array(await file.arrayBuffer()), file.type)
+  checkCoverQuota(adminId, id)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const mime = sniffCoverMime(bytes)
+  if (!mime) throw new CatalogEditError('图片格式不支持')
+  await storeCover(adminId, id, { bytes, mime })
 }
 
 const COVER_URL_MAX = 1000
@@ -510,7 +567,7 @@ async function downloadCover(start: string): Promise<{ bytes: Uint8Array; mime: 
 
 // 网图在保存时就下载到服务器，之后和本地上传走同一条路。直接把外链交给浏览器会裂：
 // 百科图床按 Referer 防盗链，维基图床国内直连不通
-export async function saveCatalogCoverUrl(id: number, raw: unknown): Promise<void> {
+export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: number): Promise<void> {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   if (typeof raw !== 'string' || !raw.trim()) throw new CatalogEditError('请填写图片地址')
   if (isTruncatedUrl(raw)) throw new CatalogEditError('这个地址中间被「…」省略了一段，请复制完整的图片地址')
@@ -519,6 +576,7 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown): Promise<voi
   if (url.protocol === 'http:') url.protocol = 'https:'
   const value = url.toString()
   if (value.length > COVER_URL_MAX) throw new CatalogEditError('图片地址太长')
+  checkCoverQuota(adminId, id)
   let image: { bytes: Uint8Array; mime: string }
   try {
     image = await downloadCover(value)
@@ -528,20 +586,11 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown): Promise<voi
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     throw new CatalogEditError(timedOut ? '服务器 20 秒内没下载完这张图，可以先存到本地再上传' : '服务器连不上图片所在网站，可以先存到本地再上传')
   }
-  await storeCover(id, image.bytes, image.mime)
+  await storeCover(adminId, id, image)
 }
 
-const unlinkCover = (id: number): Promise<void> =>
-  unlink(coverFile(id)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-
-export async function clearCatalogCover(id: number): Promise<void> {
-  await withLock(id, async () => {
-    db.transaction(() => {
-      db.prepare("UPDATE catalog_override SET cover_mime = '', cover_url = '', updated_at = ? WHERE bgm_id = ?").run(Date.now(), id)
-      dropEmpty.run(id)
-    })()
-    await unlinkCover(id)
-  })
+export async function clearCatalogCover(id: number, adminId: number): Promise<void> {
+  await storeCover(adminId, id, null)
 }
 
 export async function readCatalogCover(id: number): Promise<{ bytes: Buffer; mime: string } | null> {
