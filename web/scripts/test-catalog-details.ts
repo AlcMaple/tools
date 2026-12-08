@@ -46,6 +46,7 @@ const request = async (id: string, cookie = '') => {
 }
 const requestCover = (path: string, cookie = '') => fixture.originalFetch(fixture.origin + path, { headers: cookie ? { cookie } : {} })
 if (process.argv.includes('--serve')) {
+  process.env.FEEDBACK_ADMIN_USER_IDS = String(fixture.bob)
   console.log(JSON.stringify({ browserUrl: fixture.browserOrigin, fixtureOnly: true, data }))
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { void fixture.close().then(() => process.exit(0)) })
 } else {
@@ -90,6 +91,8 @@ if (process.argv.includes('--serve')) {
     assert((await ids(restrictedList, member)).includes(8105))
     assert.equal((await browse('/api/catalog/8105/related', member)).status, 200)
     assert.equal((await browse('/api/catalog/8105/downloads', member)).status, 200)
+    assert.equal((await browse('/api/catalog?missingCovers=1', member)).status, 403)
+    assert.equal((await browse('/api/catalog?missingCovers=1')).status, 403)
     assert.equal((await request('8105', cookie)).status, 200)
     assert.equal((await request('8105')).status, 404, 'GUEST_AFTER_AUTH_MUST_NOT_INHERIT_PRIVATE_VISIBILITY')
     const catalog = await fixture.originalFetch(fixture.origin + '/api/catalog')
@@ -114,7 +117,15 @@ if (process.argv.includes('--serve')) {
       ])
       return browse(`/api/catalog/${id}/cover`, viewer, { method: 'POST', body, headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` } })
     }
+    const missingPath = '/api/catalog?missingCovers=1&limit=96'
+    assert((await ids(missingPath, cookie)).includes(8101))
+    fixture.db.prepare("INSERT INTO anime_cover VALUES(8102,'/pic/fixture.jpg','ok',?)").run(Date.now())
+    fixture.db.prepare("INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(8103,'https://example.test/…',?)").run(Date.now())
+    const byStatus = await ids(missingPath, cookie)
+    assert(!byStatus.includes(8102) && byStatus.includes(8103) && byStatus.includes(8106))
     for (const id of [8101, 8105, 8106]) await saveCatalogCover(id, cover, fixture.bob)
+    assert(!(await ids(missingPath, cookie)).includes(8101))
+    assert(!(await ids(missingPath, cookie)).includes(8106))
     const publicCover = JSON.parse((await request('8101')).text).item.cover as string
     assert.equal(JSON.parse((await request('8101', cookie)).text).item.cover, publicCover)
     for (const viewer of ['', cookie]) {
@@ -160,6 +171,7 @@ if (process.argv.includes('--serve')) {
     assert.equal((await browse(`/api/catalog/${nextId}/cover`, otherAdmin, { method: 'DELETE' })).status, 429)
     assert.equal((await requestCover(`/api/catalog/${nextId}/cover-file`, cookie)).status, 200)
     assert.equal((await browse('/api/catalog/8200/cover', otherAdmin, { method: 'DELETE' })).status, 200)
+    assert((await ids(missingPath, cookie)).includes(8200))
     fixture.db.prepare('UPDATE catalog_cover_updates SET day=day-1').run()
     assert.equal((await upload(nextId, otherAdmin)).status, 200)
     console.log('PASS independent daily cover quotas, concurrent 31st/32nd writes, failed uploads, repeats, restore and new day')

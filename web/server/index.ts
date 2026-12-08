@@ -173,7 +173,9 @@ app.get('/api/catalog', async (c) => {
   const session = await getSession(c)
   const admin = !!session && isAdminUid(session.uid)
   const restricted = canSeeRestrictedCatalog(session?.uid)
+  const missingCovers = c.req.query('missingCovers') === '1'
   c.header('Cache-Control', 'no-store')
+  if (missingCovers && !admin) return c.json({ error: '只有管理员能筛选无封面的番剧' }, 403)
   const tags = (key: string): string[] | null => {
     const raw = c.req.query(key)
     if (!raw) return []
@@ -212,6 +214,7 @@ app.get('/api/catalog', async (c) => {
     adult: !!session,
     admin,
     restricted,
+    missingCovers,
     viewerId: session?.uid,
     include,
     exclude,

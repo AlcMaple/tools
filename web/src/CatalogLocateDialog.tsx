@@ -5,8 +5,9 @@ import { AnimeSearchResultRow, sortAnimeSearchHits, useAnimeSearchDebounce } fro
 import { CatalogDialog } from './CatalogDialog'
 import { Ic, Spinner } from './SketchIcon'
 
-export function CatalogLocateDialog({ filters, query, trigger, onLocate, onClose, failureReason }: {
+export function CatalogLocateDialog({ filters, missingCovers, query, trigger, onLocate, onClose, failureReason }: {
   filters: CatalogFilters
+  missingCovers: boolean
   query: string
   trigger: HTMLButtonElement
   onLocate: (id: number, signal: AbortSignal) => Promise<void>
@@ -46,7 +47,7 @@ export function CatalogLocateDialog({ filters, query, trigger, onLocate, onClose
     if (!keyword || composingRef.current || request.current) return
     setResults(null)
     void run('search', async signal => {
-      const page = await fetchCatalog({ ...filters, q: query, locate: keyword, offset: 0, limit: 60 }, signal)
+      const page = await fetchCatalog({ ...filters, missingCovers, q: query, locate: keyword, offset: 0, limit: 60 }, signal)
       if (signal.aborted) return
       if (!page.planningReady && (filters.maxEps > 0 || filters.finished)) throw new Error('篇幅与播出状态筛选暂不可用')
       setResults(sortAnimeSearchHits(page.items))

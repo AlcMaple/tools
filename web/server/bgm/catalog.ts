@@ -89,6 +89,12 @@ const saveCover = db.prepare(`
   ON CONFLICT(bgm_id) DO UPDATE SET path = excluded.path, status = excluded.status, checked_at = excluded.checked_at
 `)
 const countDone = db.prepare('SELECT COUNT(*) AS n FROM anime_cover WHERE status = \'ok\'')
+const defaultCoverIds = db.prepare<[], { bgm_id: number }>("SELECT bgm_id FROM anime_cover WHERE status = 'ok' AND path <> ''")
+const sharedCoverIds = db.prepare<[], { bgm_id: number }>('SELECT bgm_id FROM shared_anime_covers')
+const overrideCovers = db.prepare<[], { bgm_id: number; cover_mime: string; cover_url: string }>(
+  "SELECT bgm_id, cover_mime, cover_url FROM catalog_override WHERE cover_mime <> '' OR cover_url <> ''",
+)
+const legacyCoverUrl = (url: string): string => isTruncatedUrl(url) ? '' : url
 
 export interface CatalogItem {
   bgmId: number
@@ -138,7 +144,7 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
   const ov = overrideRow.get(row.bgm_id) as OverrideRow | undefined
   // 受限条目的归档标签不展示，后台也不补它们的封面
   const tags = ov?.tags != null ? parseTags(ov.tags, MAX_TAGS) : row.adult ? [] : parseTags(row.tags, 6)
-  const legacyUrl = ov && !isTruncatedUrl(ov.cover_url) ? ov.cover_url : ''
+  const legacyUrl = ov ? legacyCoverUrl(ov.cover_url) : ''
   // 受限封面的旧地址可能还在浏览器缓存里。
   const cover = ov?.cover_mime ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
     : legacyUrl ? legacyUrl
@@ -313,7 +319,7 @@ function locateByName(h: ReturnType<typeof openOfflineIndex>, entries: number[],
   return [...new Set([...renamed, ...indexed.map(hit => hit.bgmId), ...shared.map(hit => hit.bgmId)])].slice(0, 60)
 }
 
-export function listCatalog(opts: { q: string; locate?: string; year: number; sort: CatalogSort; offset: number; limit: number; adult: boolean; admin: boolean; restricted: boolean; viewerId?: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }): { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady: boolean; position?: CatalogPosition | null } {
+export function listCatalog(opts: { q: string; locate?: string; year: number; sort: CatalogSort; offset: number; limit: number; adult: boolean; admin: boolean; restricted: boolean; missingCovers: boolean; viewerId?: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }): { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady: boolean; position?: CatalogPosition | null } {
   const h = hasAnimeTable() ? openOfflineIndex() : null
   const covered = (countDone.get() as { n: number }).n
   const snap = catalogSnapshot(h)
@@ -328,7 +334,14 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
   const hasPlanning = maxEps > 0 || finished
   const hasTags = include.length > 0 || exclude.length > 0
   const tagMatch = (e: SnapshotEntry): boolean => include.every((tag) => e.tags.includes(tag)) && !exclude.some((tag) => e.tags.includes(tag))
+  const coverIds = opts.missingCovers ? {
+    defaults: new Set(defaultCoverIds.all().map(row => row.bgm_id)),
+    overrides: new Set(overrideCovers.all().filter(row => row.cover_mime || legacyCoverUrl(row.cover_url)).map(row => row.bgm_id)),
+    shared: new Set(sharedCoverIds.all().map(row => row.bgm_id)),
+  } : null
   const visible = (e: SnapshotEntry): boolean => e.visible || (isSharedAnimeId(e.id) ? opts.adult : opts.restricted)
+  const coverMatch = (e: SnapshotEntry): boolean => !coverIds || (isSharedAnimeId(e.id)
+    ? !coverIds.shared.has(e.id) : !coverIds.overrides.has(e.id) && (!e.visible || !coverIds.defaults.has(e.id)))
   const asItem = (row: IndexRow | SharedAnimeRow): CatalogItem => 'author_id' in row ? toSharedItem(row, opts.viewerId, opts.admin) : toItem(row, opts.admin)
   const windowOf = (entries: number[]): { page: number[]; position?: CatalogPosition | null } => {
     if (!opts.around) return { page: entries.slice(opts.offset, opts.offset + opts.limit) }
@@ -349,11 +362,11 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
   }
   const q = opts.q.trim()
   const key = JSON.stringify([opts.adult, opts.restricted, opts.sort, q, opts.year, maxEps, finished ? today : '', [...include].sort(), [...exclude].sort()])
-  let matched = snap.matchedIds.get(key)
+  let matched = coverIds ? undefined : snap.matchedIds.get(key)
   if (!matched && q) {
     // 题材和篇幅先收窄，再按相关度截候选，最后按用户的排序重排。
-    const candidateIds = hasTags || hasPlanning
-      ? snap.byScore.filter(e => visible(e) && tagMatch(e) && planningMatch(e)).map(e => e.id) : undefined
+    const candidateIds = hasTags || hasPlanning || coverIds
+      ? snap.byScore.filter(e => visible(e) && tagMatch(e) && planningMatch(e) && coverMatch(e)).map(e => e.id) : undefined
     const indexIds = h ? searchAnime(q, 120, opts.year, candidateIds, opts.restricted).map(hit => hit.bgmId) : []
     const sharedIds = searchSharedAnime(q, 120, opts.adult, opts.year, candidateIds).map(hit => hit.bgmId)
     const order = opts.sort === 'date' ? snap.dateRank : snap.scoreRank
@@ -361,15 +374,15 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
   } else if (!matched) {
     const year = opts.year > 0 ? String(opts.year) : ''
     matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
-      .filter(e => visible(e) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e))
+      .filter(e => visible(e) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e) && coverMatch(e))
       .map(e => e.id)
   }
-  cacheMatches(snap.matchedIds, key, matched)
+  if (!coverIds) cacheMatches(snap.matchedIds, key, matched)
   const locate = opts.locate?.trim()
   if (locate) {
     const locateKey = JSON.stringify([key, locate])
-    matched = snap.matchedIds.get(locateKey) ?? locateByName(h, matched, locate, opts.adult, opts.year)
-    cacheMatches(snap.matchedIds, locateKey, matched)
+    matched = (coverIds ? undefined : snap.matchedIds.get(locateKey)) ?? locateByName(h, matched, locate, opts.adult, opts.year)
+    if (!coverIds) cacheMatches(snap.matchedIds, locateKey, matched)
   }
   const { page: ids, position } = windowOf(matched)
   const indexRows = h ? h.prepare(`SELECT ${cols} FROM anime WHERE bgm_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as IndexRow[] : []

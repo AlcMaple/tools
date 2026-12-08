@@ -32,8 +32,8 @@ const DEFAULT_FILTERS: CatalogFilters = { year: 0, sort: 'score', include: [], e
 // 手动选择与搜索仍在本次打开网站时沿用，从书签带回的条件不变成下次进页的默认值
 const lastFilters = new Map<number, CatalogFilters>()
 const lastQueries = new Map<number, string>()
-const filterKey = (owner: number, restricted: boolean, admin: boolean, q: string, filters: CatalogFilters): string =>
-  JSON.stringify([owner, restricted, admin, q, filters.year, filters.sort, filters.include, filters.exclude, filters.maxEps, filters.finished])
+const filterKey = (owner: number, restricted: boolean, admin: boolean, missingCovers: boolean, q: string, filters: CatalogFilters): string =>
+  JSON.stringify([owner, restricted, admin, missingCovers, q, filters.year, filters.sort, filters.include, filters.exclude, filters.maxEps, filters.finished])
 
 function readBookmark(key: string): CatalogBookmark | null {
   try {
@@ -151,6 +151,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const owner = user?.id ?? 0
   const restricted = user?.restrictedCatalog === true
   const adminRole = user?.admin === true
+  const [missingCovers, setMissingCovers] = useState(false)
   const bookmarkKey = authReady && !authError ? `mapletools-catalog-position-v1:${user?.id ?? 'guest'}` : null
   const [offer, setOffer] = useState<{ key: string; bookmark: CatalogBookmark | null } | null>(null)
   const bookmark = bookmarkKey && offer?.key === bookmarkKey ? offer.bookmark : null
@@ -169,7 +170,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   }
   const [planningReady, setPlanningReady] = useState(false)
   const [genres, setGenres] = useState<string[]>([])
-  const viewKey = filterKey(owner, restricted, adminRole, q, filters)
+  const viewKey = filterKey(owner, restricted, adminRole, missingCovers, q, filters)
   const [locator, setLocator] = useState<{ key: string; trigger: HTMLButtonElement } | null>(null)
   useEffect(() => { setLocator(current => current?.key === viewKey ? current : null) }, [viewKey])
   const [admin, setAdmin] = useState(false)
@@ -187,7 +188,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const [failures, setFailures] = useState<PageFailures>({ key: '' })
   const stale = range.key !== viewKey
   const currentFailures: Partial<PageFailures> = failures.key === viewKey ? failures : {}
-  const items = stale && currentFailures.first ? EMPTY_WINDOW.items : range.items
+  const items = stale && (missingCovers || currentFailures.first) ? EMPTY_WINDOW.items : range.items
   const controller = useRef<AbortController | null>(null)
   const resumedView = useRef<string | null>(null)
   const beforeRef = useRef<HTMLDivElement>(null)
@@ -235,7 +236,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
     if (adjacent) setFailures(previous => ({ ...(previous.key === key ? previous : {}), key, [kind]: undefined }))
     if (!adjacent) setResumeNote('')
     if (kind === 'first') {
-      const cached = authReady && !authError ? viewCache.get(key) : undefined
+      const cached = authReady && !authError && !missingCovers ? viewCache.get(key) : undefined
       const useCached = cached && (!returnToTop || cached.total === total && cached.admin === admin && cached.planningReady === planningReady)
       if (useCached) {
         setPlanningReady(cached.planningReady)
@@ -256,7 +257,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
     const ctl = new AbortController()
     controller.current = ctl
     setLoading(kind)
-    fetchCatalog({ ...(resume?.filters ?? filters), q: resume ? '' : q, offset, limit, around: resume?.ids }, ctl.signal)
+    fetchCatalog({ ...(resume?.filters ?? filters), q: resume ? '' : q, offset, limit, around: resume?.ids, missingCovers }, ctl.signal)
       .then((r) => {
         if (ctl.signal.aborted || controller.current !== ctl) return
         if (r.restrictedCatalog !== undefined && (r.restrictedCatalog !== restricted || r.admin !== adminRole)) {
@@ -277,7 +278,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
             return
           }
           const { id, offset: start } = r.position
-          const nextKey = filterKey(owner, restricted, adminRole, '', resume.filters)
+          const nextKey = filterKey(owner, restricted, adminRole, false, '', resume.filters)
           setFailures({ key: nextKey })
           if (nextKey !== key) resumedView.current = nextKey
           currentFilters.current = resume.filters
@@ -288,7 +289,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
           const items = CatalogItems.from(r.items)
           setRange(prev => ({ key: nextKey, start, end: start + items.length, items, jump: { id }, revision: prev.revision + 1 }))
         } else if (kind === 'first') {
-          if (authReady && !authError) {
+          if (authReady && !authError && !missingCovers) {
             viewCache.delete(key)
             viewCache.set(key, { items: r.items.slice(0, PAGE), total: r.total, admin: r.admin, genres: r.genres, planningReady: !!r.planningReady })
             if (viewCache.size > VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value as string)
@@ -407,12 +408,12 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const openLocator = (trigger: HTMLButtonElement): void => {
     const appliedQuery = query.trim()
     setQ(appliedQuery)
-    setLocator({ key: filterKey(owner, restricted, adminRole, appliedQuery, filters), trigger })
+    setLocator({ key: filterKey(owner, restricted, adminRole, missingCovers, appliedQuery, filters), trigger })
   }
 
   const locate = async (id: number, signal: AbortSignal): Promise<void> => {
     const loaded = !stale && !currentFailures.first && items.indexOf(id) >= 0
-    const page = loaded ? null : await fetchCatalog({ ...filters, q, offset: 0, limit: PAGE, around: [id] }, signal)
+    const page = loaded ? null : await fetchCatalog({ ...filters, q, offset: 0, limit: PAGE, around: [id], missingCovers }, signal)
     if (signal.aborted) return
     const jump: CatalogJump = { id, locate: true }
     if (page) {
@@ -447,7 +448,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
 
   return (
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
-      {locator?.key === viewKey && <CatalogLocateDialog filters={filters} query={q} trigger={locator.trigger}
+      {locator?.key === viewKey && <CatalogLocateDialog filters={filters} missingCovers={missingCovers} query={q} trigger={locator.trigger}
         onLocate={locate} onClose={() => setLocator(null)} failureReason={catalogFailureReason} />}
       {coverPreview && coverPreview.owner === owner && <CatalogCoverPreview item={coverPreview.item} trigger={coverPreview.trigger} onClose={() => setCoverPreview(null)} />}
       {details && details.owner === (user?.id ?? 0) && <CatalogDetailsDialog
@@ -487,7 +488,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
               <button type="button" className={sort === 'date' ? 'on' : ''} aria-pressed={sort === 'date'} onClick={() => updateFilters({ sort: 'date' })}>最新</button>
             </div>
           </div>
-          {bookmark && <div className="catalog-resume">
+          {bookmark && !missingCovers && <div className="catalog-resume">
             <button type="button" className="btn" disabled={loading === 'resume'} aria-busy={loading === 'resume'} onClick={resume}>继续上次浏览</button>
             <span className="catalog-resume-note" role="status">{resumeNote}</span>
           </div>}
@@ -499,12 +500,16 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
         )}
       </header>
 
-      {planningReady && <div className="catalog-planning" role="group" aria-label="篇幅与播出状态">
+      {(planningReady || admin) && <div className="catalog-planning" role="group" aria-label="番剧筛选">
+        {planningReady && <>
         <div className="catalog-length">
           <Select options={[{ id: '0', text: '不限集数' }, { id: '13', text: '13 集以内' }, { id: '26', text: '26 集以内' }, { id: '52', text: '52 集以内' }]} value={String(maxEps)} onChange={id => updateFilters({ maxEps: Number(id) })} placeholder="不限集数" />
         </div>
         <button type="button" className={`chip${finished ? ' on' : ''}`} aria-pressed={finished} onClick={() => updateFilters({ finished: !finished })}>已播完</button>
         {(maxEps > 0 || finished) && <button type="button" className="btn btn-ghost small" onClick={() => updateFilters({ maxEps: 0, finished: false })}>清空篇幅与状态</button>}
+        </>}
+        {admin && <button type="button" className={`chip${missingCovers ? ' on' : ''}`} aria-pressed={missingCovers}
+          onClick={() => setMissingCovers(value => !value)}>只看无封面</button>}
       </div>}
 
       <CatalogDiscovery key={range.revision} value={discovery} genres={genres} admin={admin} onApply={updateFilters} onGenresSaved={() => { viewCache.clear(); load({ kind: 'first' }) }} />
@@ -522,15 +527,16 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
           item={editing}
           onSaved={(next) => {
             // 只有手改过的标签是完整列表（索引标签回给前端时截了前 6 个），据此判断；改了标签可能不再符合题材条件：原地拿掉这一张，不重读目录，免得丢滚动位置
-            const stillMatches = !next.edited?.tags || discovery.include.every((t) => next.tags.includes(t)) && !discovery.exclude.some((t) => next.tags.includes(t))
+            const stillMatches = (!missingCovers || !next.cover)
+              && (!next.edited?.tags || discovery.include.every((t) => next.tags.includes(t)) && !discovery.exclude.some((t) => next.tags.includes(t)))
             setRange(prev => {
               const at = prev.items.indexOf(next.bgmId)
               if (at < 0) return prev
               return { ...prev, end: prev.end - (stillMatches ? 0 : 1), items: prev.items.replace(at, stillMatches ? next : null) }
             })
-            if (!stillMatches) setTotal((n) => Math.max(0, n - 1))
+            if (!stillMatches && items.indexOf(next.bgmId) >= 0) setTotal(n => Math.max(0, n - 1))
             viewCache.clear()
-            setEditing(next)
+            setEditing(missingCovers && next.cover ? null : next)
           }}
           onClose={() => setEditing(null)}
         />
@@ -555,10 +561,10 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
           <button type="button" className="btn" onClick={() => load({ kind: 'first' })}>重试加载目录</button>
         </div>
       ) : items.length === 0 ? (
-        <div className="page-state"><p className="faint small">{maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
+        <div className="page-state"><p className="faint small">{missingCovers ? '没有符合当前条件的无封面番剧' : maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
       ) : (
         <CatalogGrid key={`${range.key}:${range.revision}:${gridRevision}`} items={items} stale={stale} jump={range.jump}
-          atStart={range.start === 0} onBrowse={bookmarkKey && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
+          atStart={range.start === 0} onBrowse={bookmarkKey && !missingCovers && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
           render={(item, deferCover) => (
           <Poster
             key={item.bgmId}

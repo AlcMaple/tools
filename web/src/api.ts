@@ -168,7 +168,7 @@ export function saveCatalogGenres(genres: { tag: string; visible: boolean }[]): 
   return catalogGenres({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ genres }) })
 }
 
-export async function fetchCatalog(params: { q: string; locate?: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }, signal?: AbortSignal): Promise<CatalogResult> {
+export async function fetchCatalog(params: { q: string; locate?: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[]; missingCovers?: boolean }, signal?: AbortSignal): Promise<CatalogResult> {
   const query = new URLSearchParams({ q: params.q, year: String(params.year), sort: params.sort, offset: String(params.offset), limit: String(params.limit) })
   const locate = params.locate?.trim().slice(0, 80)
   if (locate) query.set('locate', locate)
@@ -177,6 +177,7 @@ export async function fetchCatalog(params: { q: string; locate?: string; year: n
   if (params.include?.length) query.set('include', JSON.stringify(params.include))
   if (params.exclude?.length) query.set('exclude', JSON.stringify(params.exclude))
   if (params.around) query.set('around', JSON.stringify(params.around))
+  if (params.missingCovers) query.set('missingCovers', '1')
   return readApi(`/api/catalog?${query}`, { signal, priority: 'high' }, async res => {
     if (!res.ok) {
       const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null
