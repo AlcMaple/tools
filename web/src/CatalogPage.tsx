@@ -1,7 +1,7 @@
 // 全部番剧 —— 离线索引里的整张动画表，皮肤沿用周历的拍立得海报墙（纵向排布）。
 // 封面由服务端后台慢慢补，没补到的就是纸片占位；打开预览时才按需读取原图。
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { createPortal, flushSync } from 'react-dom'
 import { isCatalogBookmark, type CatalogBookmark, type CatalogFilters } from '../shared/catalog-position'
 import type { CatalogItem, CalendarItem, Track } from './api'
 import { coverImageProps, coverUrl, fetchCatalog, sourceById, SOURCES } from './api'
@@ -50,7 +50,7 @@ const VIEW_CACHE_MAX = 12
 interface CatalogWindow { key: string; start: number; end: number; items: CatalogItems; jump?: CatalogJump; revision: number }
 const EMPTY_WINDOW: CatalogWindow = { key: '', start: 0, end: 0, items: CatalogItems.from([]), revision: 0 }
 type PageDirection = 'before' | 'after'
-type Load = { kind: 'first' | PageDirection } | { kind: 'resume'; bookmark: CatalogBookmark }
+type Load = { kind: 'first'; returnToTop?: true } | { kind: PageDirection } | { kind: 'resume'; bookmark: CatalogBookmark }
 type PageFailures = { key: string; first?: string; before?: string; after?: string }
 
 const thisYear = new Date().getFullYear()
@@ -138,7 +138,7 @@ function CatalogCoverPreview({ item, trigger, onClose }: { item: CatalogItem; tr
   )
 }
 
-export function CatalogPage(): JSX.Element {
+export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => void> }): JSX.Element {
   useEffect(() => {
     if (document.hidden || new URLSearchParams(location.search).get('catalogPerf') !== '1') return
     let cancelled = false, stop: (() => void) | undefined
@@ -178,6 +178,7 @@ export function CatalogPage(): JSX.Element {
   const [relatedId, setRelatedId] = useState<number | null>(null)
   const [watchChoice, setWatchChoice] = useState<Track | null>(null)
   const [range, setRange] = useState(EMPTY_WINDOW)
+  const [gridRevision, setGridRevision] = useState(0)
   useEffect(() => range.items.compact(), [range.items])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState<Load['kind'] | null>('first')
@@ -220,30 +221,39 @@ export function CatalogPage(): JSX.Element {
   const load = (request: Load): void => {
     const { kind } = request
     const resume = request.kind === 'resume' ? request.bookmark : null
+    const returnToTop = request.kind === 'first' && request.returnToTop
     const adjacent = kind === 'before' || kind === 'after'
     if (adjacent && (controller.current || range.key !== viewKey)) return
     const offset = kind === 'before' ? Math.max(0, range.start - PAGE) : kind === 'after' ? range.end : 0
     const limit = kind === 'before' ? range.start - offset : kind === 'after' ? Math.min(NEXT_PAGE, total - offset) : PAGE
     if (limit <= 0) return
     controller.current?.abort()
-    const ctl = new AbortController()
-    controller.current = ctl
-    setLoading(kind)
     const key = viewKey
     if (kind === 'first') setFailures({ key })
     if (adjacent) setFailures(previous => ({ ...(previous.key === key ? previous : {}), key, [kind]: undefined }))
     if (!adjacent) setResumeNote('')
     if (kind === 'first') {
       const cached = authReady && !authError ? viewCache.get(key) : undefined
-      if (cached) {
+      const useCached = cached && (!returnToTop || cached.total === total && cached.admin === admin && cached.planningReady === planningReady)
+      if (useCached) {
         setPlanningReady(cached.planningReady)
         setAdmin(cached.admin)
         setGenres(cached.genres)
         setTotal(cached.total)
         const items = CatalogItems.from(cached.items)
         setRange(prev => ({ ...EMPTY_WINDOW, key, end: items.length, items, revision: prev.revision }))
+        if (returnToTop) {
+          controller.current = null
+          setLoading(null)
+          return
+        }
+      } else if (returnToTop) {
+        setRange(prev => ({ ...EMPTY_WINDOW, revision: prev.revision }))
       }
     }
+    const ctl = new AbortController()
+    controller.current = ctl
+    setLoading(kind)
     fetchCatalog({ ...(resume?.filters ?? filters), q: resume ? '' : q, offset, limit, around: resume?.ids }, ctl.signal)
       .then((r) => {
         if (ctl.signal.aborted || controller.current !== ctl) return
@@ -304,6 +314,20 @@ export function CatalogPage(): JSX.Element {
       })
   }
 
+  useImperativeHandle(prepareBackToTop, () => () => {
+    if (!stale && range.start > 0) {
+      // 先撤下旧窗口和它的滚动锚点，回到页首就不会再被前插补位拉回卡片
+      flushSync(() => {
+        setGridRevision(revision => revision + 1)
+        load({ kind: 'first', returnToTop: true })
+      })
+    } else if (loading === 'resume') {
+      controller.current?.abort()
+      controller.current = null
+      setLoading(null)
+    }
+  })
+
   useEffect(() => {
     if (resumedView.current === viewKey) resumedView.current = null
     else load({ kind: 'first' })
@@ -344,7 +368,10 @@ export function CatalogPage(): JSX.Element {
     }, { rootMargin: `600px 0px ${Math.round(window.innerHeight * 2.5)}px 0px` })
     if (autoBefore && before) observer.observe(before)
     if (autoAfter && after) observer.observe(after)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      observer.takeRecords()
+    }
   }, [viewKey, autoBefore, autoAfter, loading, range.start, range.end, total])
 
   const remember = (ids: number[]): void => {
@@ -521,7 +548,7 @@ export function CatalogPage(): JSX.Element {
       ) : items.length === 0 ? (
         <div className="page-state"><p className="faint small">{maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
       ) : (
-        <CatalogGrid key={`${range.key}:${range.revision}`} items={items} stale={stale} jump={range.jump}
+        <CatalogGrid key={`${range.key}:${range.revision}:${gridRevision}`} items={items} stale={stale} jump={range.jump}
           atStart={range.start === 0} onBrowse={bookmarkKey && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
           render={(item, deferCover) => (
           <Poster

@@ -23,7 +23,7 @@ async function fixture() {
   const requests = []
   const resume = { active: false, owner: 1, removed: new Set(), delayOffset: -1 }
   const paging = { active: false, after: null, trackFailures: 0 }
-  const locating = { active: false, reject: false }
+  const locating = { active: false, reject: false, before: null }
   const visuals = { active: false, reports: [] }
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' }
   const server = createServer(async (req, res) => {
@@ -71,6 +71,7 @@ async function fixture() {
         if (around && locating.reject) return json({ error: '定位服务暂不可用' }, 503)
         if (keyword === '延迟响应') await delay(650)
         if (!around && resume.delayOffset === offset) await delay(600)
+        if (!around && locating.before?.offset === offset) await locating.before.ready
         return json({
           ...data, ...(keyword && !outdated ? { locate: keyword } : {}),
           position: around ? id === undefined ? null : { id, offset: start } : undefined,
@@ -375,6 +376,7 @@ async function browser(fixture, data) {
     })()`)
     if (!process.argv.includes('--resume-only') && !process.argv.includes('--paging-only')) {
       locating.active = true
+      let releaseBefore
       try {
         await openCatalog()
         await waitFor(async () => (await snap())?.mounted > 0, 'locate starts with the full catalog')
@@ -430,6 +432,27 @@ async function browser(fixture, data) {
         ])
         assert(await read('!!document.querySelector(".catalog-before") && !!document.querySelector(".catalog-page > .trk-more")'))
         assert.equal(await read('document.querySelector(".catalog-toolbar input").value'), '已有番名筛选')
+
+        const beforeOffset = recorded.findLast(r => r.around).start - 48
+        locating.before = { offset: beforeOffset, ready: new Promise(resolve => { releaseBefore = resolve }) }
+        const beforeCount = recorded.length
+        await go((await read('document.querySelector(".catalog-grid").getBoundingClientRect().top + scrollY')) + 380)
+        await waitFor(() => recorded.slice(beforeCount).some(r => r.offset === beforeOffset), 'previous page in flight after locate')
+        await read('document.querySelector(".back-to-top").click();true')
+        await waitFor(() => read('scrollY === 0'), 'back-to-top initially reaches the heading')
+        releaseBefore()
+        await waitFor(() => read('!document.querySelector(".catalog-before [role=status]")'), 'previous page is no longer pending')
+        await settled()
+        assert.equal((await snap()).y, 0, 'late previous page must not pull the viewport away from the heading')
+        assert.equal(await read('document.activeElement.matches("main.sheet")'), true)
+        assert.equal(await read('document.querySelector(".catalog-grid .poster-title").textContent'), '样本番剧 #30000')
+        assert.equal(await read('!!document.querySelector(".catalog-before")'), false)
+        assert.equal(await read('document.querySelector(".catalog-toolbar input").value'), '已有番名筛选')
+        assert.equal(await read('document.querySelector(".catalog-toolbar .seg .on").textContent'), '最新')
+        assert.deepEqual(recorded.slice(beforeCount).map(r => r.offset), [beforeOffset], 'return to the cached first page without another request')
+        await go((await snap()).height)
+        await waitFor(() => recorded.slice(beforeCount + 1).some(r => r.offset === 48), 'paging continues after the restored first page')
+        console.log('PASS 定位后回顶复用当前筛选的首批，迟到的前一批不会拉回旧位置，向下仍可续载')
         await closeTab()
         recorded.length = 0
         await openCatalog()
@@ -445,6 +468,8 @@ async function browser(fixture, data) {
         console.log('PASS locate: live candidates, stale and ignored responses, explicit actions, preserved list and continued browsing')
         await closeTab()
       } finally {
+        releaseBefore?.()
+        locating.before = null
         locating.active = false
         locating.reject = false
         recorded.length = 0
@@ -736,8 +761,17 @@ async function browser(fixture, data) {
     await go(prepended.height)
     await waitFor(() => recorded.some(r => !r.around && r.offset === again.start + 48), 'fetch next page on downward scroll')
     assert.equal(await position(), saved, 'automatic alignment and app scrolling must not replace the bookmark')
+    const resumeBackCount = recorded.length
+    await read('document.querySelector(".back-to-top").click();true')
+    await waitFor(() => read('scrollY === 0 && document.querySelector(".catalog-grid .poster-title")?.textContent === "样本番剧 #540"'), 'load the first page after returning from a resume without cached filters')
+    await settled()
+    assert.deepEqual(recorded.slice(resumeBackCount).map(r => [r.offset, r.around, r.sort, r.year, r.maxEps, r.finished, r.include, r.exclude]), [
+      [0, null, 'date', 2024, 13, true, ['奇幻'], ['运动']],
+    ])
+    assert.equal(await read('!!document.querySelector(".catalog-before")'), false)
+    assert.equal(await position(), saved, 'return to top keeps the saved position')
     await leave()
-    console.log('PASS 恢复后上滑取前一批、下滑取后一批，前插保持可见作品及位置')
+    console.log('PASS 恢复后双向续载、前插保持位置；无缓存回顶只请求原筛选首批，保留书签')
 
     resume.removed.add(id)
     await enter()

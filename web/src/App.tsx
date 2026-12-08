@@ -99,9 +99,11 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
   const [announcementArmed, setAnnouncementArmed] = useState(false)
   const [introComplete, setIntroComplete] = useState(false)
   const sheetRef = useRef<HTMLElement>(null)
+  const prepareCatalogBackToTop = useRef<(() => void) | null>(null)
   const backToTop = (): void => {
     // 全部番剧滚动途中会按实测行高补位，这会打断浏览器的平滑滚动
     const instant = route === 'catalog' || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (route === 'catalog') prepareCatalogBackToTop.current?.()
     sheetRef.current?.focus({ preventScroll: true })
     window.scrollTo({ top: 0, behavior: instant ? 'instant' : 'smooth' })
   }
@@ -362,7 +364,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
               : route === 'tracks'
                 ? <TracksPage key={user?.id ?? 'guest'} navigation={tracksNavigation} />
                 : route === 'catalog'
-                  ? <CatalogPage key={user?.id ?? 'guest'} />
+                  ? <CatalogPage key={user?.id ?? 'guest'} prepareBackToTop={prepareCatalogBackToTop} />
                 : route === 'history'
                   ? <CalendarHistoryPage />
                 : route === 'community'
