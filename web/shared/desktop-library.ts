@@ -21,12 +21,20 @@ export interface PrivateLibraryChange {
   value: LibraryRow | null
 }
 
-export interface DesktopAccount {
+export type DesktopDataEnvironment = 'production' | 'development'
+
+export interface DesktopAccountScope {
+  accountId: number
+  origin: string
+}
+
+export interface DesktopAccount extends DesktopAccountScope {
   loggedIn: boolean
   expired: boolean
   username: string
-  accountId: number
-  origin: string
+  environment: DesktopDataEnvironment
+  legacyOrigin: string
+  developmentOrigin?: string
 }
 
 export interface DesktopLibrarySnapshot {

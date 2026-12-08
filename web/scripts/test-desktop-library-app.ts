@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { fork, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
@@ -48,15 +49,23 @@ if (!server.listening) await new Promise<void>(resolve => server.once('listening
 const address = server.address()
 assert(address && typeof address === 'object')
 const origin = `http://127.0.0.1:${address.port}`
+if (process.argv.includes('--fixture-development-site')) {
+  process.send?.(origin)
+  await new Promise<void>(resolve => process.once('message', () => resolve()))
+  server.closeAllConnections()
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  db.close()
+  process.exit(0)
+}
 const password = randomBytes(16).toString('hex')
-const register = async (username: string) => {
-  const res = await fetch(origin + '/api/auth/register', {
+const register = async (username: string, site = origin) => {
+  const res = await fetch(site + '/api/auth/register', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, confirm: password }),
   })
   assert.equal(res.status, 200, await res.clone().text())
   return res.headers.get('set-cookie')!.split(';')[0]
 }
-const alice = await register('localalice')
+let alice = await register('localalice')
 await register('localbob')
 const request = (path: string, data?: object) => fetch(origin + path, {
   method: data ? 'PUT' : 'GET', headers: { Cookie: alice, 'Content-Type': 'application/json' },
@@ -64,6 +73,7 @@ const request = (path: string, data?: object) => fetch(origin + path, {
 })
 const episode = () => request('/api/tracks/sync').then(res => res.json()).then(body => Number(body.data.find((row: { bgmId: number }) => row.bgmId === -410)?.episode))
 const clientProcesses = new Set<ChildProcess>()
+let developmentServer: ChildProcess | undefined
 const electron = createRequire(import.meta.url)('electron') as string
 const end = async (child: ChildProcess) => {
   if (child.exitCode !== null || child.signalCode !== null) return
@@ -89,14 +99,15 @@ async function freePort(): Promise<number> {
   return address.port
 }
 
-async function boot(profile: string) {
+async function boot(profile: string, developmentOrigin = '') {
   const directory = join(dataDir, profile)
   await mkdir(directory, { recursive: true })
   await writeFile(join(directory, 'app_settings.json'), JSON.stringify({ autoUpdateCheckEnabled: false }))
   const port = await freePort()
   const child = spawn(electron, ['.', '--disable-gpu', `--remote-debugging-port=${port}`], {
     cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, MAPLETOOLS_TEST_USER_DATA: directory, MAPLETOOLS_WEB_URL: origin, MAPLETOOLS_TEST_WEBDAV_URL: origin + '/test-dav/' },
+    env: { ...process.env, MAPLETOOLS_TEST_USER_DATA: directory, MAPLETOOLS_WEB_URL: developmentOrigin,
+      MAPLETOOLS_TEST_PRODUCTION_WEB_URL: origin, MAPLETOOLS_TEST_WEBDAV_URL: origin + '/test-dav/' },
   })
   clientProcesses.add(child)
   let stderr = ''
@@ -159,6 +170,7 @@ try {
   await pc.evalJS(`localStorage.setItem('maple-anime-tracks-v1', JSON.stringify([{ bgmId: -410, title: '桌面旧追番', status: 'watching', episode: 1, cover: ${JSON.stringify(coverRef)}, notes: ['历史备注'] }])); localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 1, title: '锦囊旧记录'}])); localStorage.setItem('maple-miaoyu-data-v1', JSON.stringify([{id: 'older-post', text: '旧妙语', images: [], comments: []}])); true`)
   await pc.view('settings?section=sync')
   await pc.text('番外小站账号')
+  assert.equal(await pc.evalJS("window.webAccountApi.status().then(s => s.environment)"), 'production')
   assert.equal(await pc.evalJS("document.body.innerText.includes('坚果云') || Boolean(window.webdavApi)"), false)
   for (const page of ['my-anime', 'homework', 'miaoyu']) {
     await pc.view(page)
@@ -270,8 +282,111 @@ try {
   await deferred.stop()
   await other.stop()
   await pc.stop()
+  const freshLogin = await fetch(origin + '/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'localalice', password }),
+  })
+  assert.equal(freshLogin.status, 200)
+  alice = freshLogin.headers.get('set-cookie')!.split(';')[0]
+
+  developmentServer = fork(fileURLToPath(import.meta.url), ['--fixture-development-site'], {
+    execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  })
+  const devOrigin = await new Promise<string>((resolve, reject) => {
+    developmentServer!.once('message', address => resolve(String(address)))
+    developmentServer!.once('exit', code => reject(new Error('独立开发站提前退出 ' + code)))
+  })
+  const devCookie = await register('localalice', devOrigin)
+  const writeDev = await fetch(devOrigin + '/api/tracks/-410', {
+    method: 'PUT', headers: { Cookie: devCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'watching', title: '开发站追番', episode: 21 }),
+  })
+  assert.equal(writeDev.status, 200)
+
+  let alternate = await boot('pc-environments', devOrigin)
+  await alternate.evalJS("localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 702, title: '开发环境本机记录'}]))")
+  await alternate.view('homework')
+  await alternate.text('登录开发环境')
+  await alternate.click('先在本机使用')
+  await alternate.click('记录')
+  await alternate.text('开发环境本机记录')
+  await alternate.view('settings?section=sync')
+  await alternate.text('数据环境')
+  assert.equal(await alternate.evalJS("document.querySelector('[aria-labelledby=\"desktop-data-environment\"] [aria-pressed=\"true\"]').textContent.trim()"), '开发环境')
+  await alternate.click('正式站')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production')"), '切到正式站')
+  await alternate.view('homework')
+  await alternate.text('登录番外小站')
+  assert.equal(await alternate.evalJS("document.body.innerText.includes('开发环境本机记录')"), false)
+  await alternate.login('localalice')
+  await alternate.view('my-anime')
+  await alternate.text('桌面旧追番')
+  const productionAccount = await alternate.evalJS('window.webAccountApi.status()') as { accountId: number; origin: string }
+  await alternate.network(false)
+  await alternate.advance()
+  await alternate.text('离线')
+  assert.equal(await episode(), 2)
+
+  await alternate.view('settings?section=sync')
+  await alternate.text('数据环境')
+  await alternate.click('开发环境')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'development' && !s.loggedIn)"), '开发环境有独立会话')
+  await alternate.network(true)
+  await alternate.view('my-anime')
+  await alternate.text('登录开发环境')
+  await alternate.fillLogin('localalice', password)
+  await alternate.click('登录')
+  await alternate.text('合并旧记录')
+  await alternate.click('合并旧记录')
+  await alternate.click('备份并合并')
+  await alternate.text('开发站追番')
+  assert.equal(await alternate.evalJS("document.body.innerText.includes('桌面旧追番')"), false)
+  const developmentAccount = await alternate.evalJS('window.webAccountApi.status()') as { accountId: number; origin: string }
+  assert.equal(developmentAccount.accountId, productionAccount.accountId)
+  assert.notEqual(developmentAccount.origin, productionAccount.origin)
+  const staleRequest = await alternate.evalJS(`window.desktopLibraryApi.snapshot(${JSON.stringify(productionAccount)}).then(() => 'unexpected', error => error.message)`)
+  assert.match(String(staleRequest), /数据环境已切换/)
+  assert.equal(await episode(), 2)
+  assert.equal(davReads, 9)
+
+  await alternate.view('settings?section=sync')
+  await alternate.text('数据环境')
+  await alternate.click('正式站')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && s.loggedIn)"), '正式站会话恢复')
+  await alternate.view('my-anime')
+  await alternate.text('桌面旧追番')
+  await until(async () => (await episode()) === 3, '只向正式站恢复离线改动')
+  const devData = await (await fetch(devOrigin + '/api/tracks/sync', { headers: { Cookie: devCookie } })).json()
+  assert.equal(devData.data[0].episode, 21)
+  await alternate.stop()
+  alternate = await boot('pc-environments', devOrigin)
+  await alternate.view('my-anime')
+  await alternate.text('桌面旧追番')
+  assert.equal(await alternate.evalJS("window.webAccountApi.status().then(s => s.environment)"), 'production')
+  await alternate.stop()
+  console.log('PASS source builds switch environments, retain both sessions, isolate equal account IDs and resume only the original offline journal')
+
+  const oldProfile = join(dataDir, 'pc-legacy-environment')
+  await mkdir(oldProfile, { recursive: true })
+  await writeFile(join(oldProfile, 'web_account.json'), JSON.stringify({
+    origin: devOrigin, token: devCookie.slice(devCookie.indexOf('=') + 1), username: 'localalice', accountId: 1,
+  }))
+  const legacyContext = await boot('pc-legacy-environment')
+  await legacyContext.view('settings?section=sync')
+  await legacyContext.text('数据环境')
+  assert.equal(await legacyContext.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && !s.loggedIn)"), true)
+  await legacyContext.click('开发环境')
+  await until(() => legacyContext.evalJS("window.webAccountApi.status().then(s => s.environment === 'development' && s.loggedIn)"), '旧开发账号会话恢复')
+  await legacyContext.view('my-anime')
+  await legacyContext.text('开发站追番')
+  await legacyContext.stop()
+  console.log('PASS existing unscoped account settings preserve the development login and destination')
 } finally {
   await Promise.all([...clientProcesses].map(end))
+  if (developmentServer?.connected) {
+    const closed = new Promise<void>(resolve => developmentServer!.once('exit', () => resolve()))
+    developmentServer.send('close')
+    await closed
+  }
   server.closeAllConnections()
   await new Promise<void>(resolve => server.close(() => resolve()))
   db.close()

@@ -37,21 +37,24 @@ export function DesktopLibraryStatus({ promptLogin = false }: { promptLogin?: bo
       if (status.mode !== 'starting') promptedRoutes.clear()
       return
     }
-    const key = status.mode + ':' + pathname
+    const key = status.origin + ':' + status.mode + ':' + pathname
     if (promptedRoutes.has(key)) return
     promptedRoutes.add(key)
     setOpen('login')
-  }, [loginNeeded, pathname, promptLogin, status.mode])
+  }, [loginNeeded, pathname, promptLogin, status.mode, status.origin])
   const text = status.mode === 'synced' ? '已同步' : status.mode === 'offline' ? '离线 · 改动保存在本机'
     : status.mode === 'saving' ? '正在保存…' : '正在同步…'
   const close = () => setOpen(null)
   return (
     <div className="relative flex items-center gap-2 shrink-0" aria-live="polite">
+      {status.environment === 'development' && <span className="text-xs font-label text-tertiary">开发环境</span>}
       {loginNeeded ? <button className={control} onClick={() => setOpen('login')}>{status.mode === 'expired' ? '重新登录' : '登录后自动同步'}</button>
         : status.mode === 'migration' ? <button className={control + ' text-primary'} onClick={() => setOpen('migration')}>合并旧记录</button>
         : status.mode === 'error' ? <button className={control + ' text-error'} onClick={() => setOpen('error')}>查看同步问题</button>
         : <span className="text-xs font-label text-on-surface-variant">{text}</span>}
-      {open === 'login' && loginNeeded && <DesktopAccountLoginDialog username={status.username} expired={status.mode === 'expired'} onClose={close} />}
+      {open === 'login' && loginNeeded && <DesktopAccountLoginDialog
+        username={status.username} expired={status.mode === 'expired'} origin={status.origin}
+        development={status.environment === 'development'} onClose={close} />}
       {status.conflicts.length > 0 && (
         <button className={control + ' text-tertiary'} onClick={() => setOpen('conflicts')}>{status.conflicts.length} 项冲突</button>
       )}

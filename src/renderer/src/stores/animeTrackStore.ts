@@ -295,8 +295,8 @@ function normalize(t: Partial<AnimeTrack> & { bgmId: number }): AnimeTrack {
   }
 }
 
-function readAll(): Map<number, AnimeTrack> {
-  const raw = localStorage.getItem(STORAGE_KEY)
+function readAll(storageKey: string): Map<number, AnimeTrack> {
+  const raw = localStorage.getItem(storageKey)
   if (!raw) return new Map()
   try {
     const arr = JSON.parse(raw) as unknown
@@ -311,7 +311,7 @@ function readAll(): Map<number, AnimeTrack> {
     return m
   } catch (err) {
     // 数据损坏时**绝不静默清空**:备份坏数据 + 落盘报错,至少能人工恢复。
-    backupCorrupt(STORAGE_KEY, raw)
+    backupCorrupt(storageKey, raw)
     reportError('animeTrackStore', err)
     return new Map()
   }
@@ -320,11 +320,12 @@ function readAll(): Map<number, AnimeTrack> {
 class AnimeTrackStore {
   private cache: Map<number, AnimeTrack> | null = null
   private accountMode = false
+  private storageKey = STORAGE_KEY
   private generation = 0
   private listeners = new Set<() => void>()
 
   private ensure(): Map<number, AnimeTrack> {
-    if (this.cache === null) this.cache = readAll()
+    if (this.cache === null) this.cache = readAll(this.storageKey)
     return this.cache
   }
 
@@ -334,10 +335,11 @@ class AnimeTrackStore {
     // (追番上百条时这步要几百 ms,不能阻塞渲染)。
     this.listeners.forEach(cb => cb())
     if (this.accountMode) return
-    scheduleStorageWrite(STORAGE_KEY, () => {
-      if (this.cache === null || this.accountMode) return
+    const storageKey = this.storageKey
+    scheduleStorageWrite(storageKey, () => {
+      if (this.cache === null || this.accountMode || storageKey !== this.storageKey) return
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify([...this.cache.values()]))
+        localStorage.setItem(storageKey, JSON.stringify([...this.cache.values()]))
       } catch { /* ignore quota errors */ }
     })
   }
@@ -545,10 +547,11 @@ class AnimeTrackStore {
     this.persist()
   }
 
-  useAccount(tracks: AnimeTrack[] | null): void {
-    if (!this.accountMode && tracks && this.cache) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify([...this.cache.values()]))
+  useAccount(tracks: AnimeTrack[] | null, storageKey: string): void {
+    if (!this.accountMode && this.cache && (tracks || this.storageKey !== storageKey)) {
+      localStorage.setItem(this.storageKey, JSON.stringify([...this.cache.values()]))
     }
+    this.storageKey = storageKey
     this.generation++
     this.accountMode = tracks !== null
     this.cache = tracks ? new Map(tracks.map(track => [track.bgmId, track])) : null

@@ -4,17 +4,20 @@ import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import {
   asLibraryRow, DESKTOP_IMAGE_MAX_BYTES, DESKTOP_IMAGE_NAME,
-  type DesktopLibraryBatch, type DesktopLibraryJournal,
+  type DesktopAccountScope, type DesktopLibraryBatch, type DesktopLibraryJournal,
 } from '../../../web/shared/desktop-library'
-import { authedRequest, readWebAccount, rememberVerifiedAccount, WEB_BASE } from './webAccount'
+import { authedRequest, canReadLegacyWebDav, legacyDataOrigin, readWebAccount, rememberVerifiedAccount } from './webAccount'
 import { readLegacyWebDav } from './webdav'
 import { logError } from '../shared/logger'
 import { COVER_IMAGE_MAX_BYTES, sniffCoverMime } from '../../../web/shared/cover-image'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = () => join(app.getPath('userData'), 'desktop-library')
-const scope = (accountId: number) => createHash('sha256').update(JSON.stringify([WEB_BASE, accountId])).digest('hex')
-const statePath = (accountId: number) => join(root(), scope(accountId) + '.json')
+const scope = ({ origin, accountId }: DesktopAccountScope) => createHash('sha256').update(JSON.stringify([origin, accountId])).digest('hex')
+const statePath = (owner: DesktopAccountScope) => join(root(), scope(owner) + '.json')
+const legacyOwnerPath = (owner: DesktopAccountScope) => owner.origin === legacyDataOrigin()
+  ? join(root(), 'legacy-owner')
+  : join(root(), 'legacy-owner-' + createHash('sha256').update(owner.origin).digest('hex'))
 const readJson = (body: Buffer) => asLibraryRow(JSON.parse(body.toString('utf8')))
 
 async function bytesIfPresent(path: string): Promise<Buffer | undefined> {
@@ -25,10 +28,10 @@ async function bytesIfPresent(path: string): Promise<Buffer | undefined> {
   }
 }
 
-async function accountScope(accountId: number): Promise<void> {
+async function accountScope({ accountId, origin }: DesktopAccountScope): Promise<void> {
   const current = await readWebAccount()
-  if (!Number.isSafeInteger(accountId) || accountId <= 0 || accountId !== current.accountId || current.origin !== WEB_BASE) {
-    throw new Error('追番同步账号已变化')
+  if (!Number.isSafeInteger(accountId) || accountId <= 0 || accountId !== current.accountId || current.origin !== origin) {
+    throw new Error('同步账号或数据环境已变化')
   }
 }
 
@@ -49,22 +52,23 @@ async function save(path: string, data: Buffer | string, verify = false): Promis
   }
 }
 
-const writeTails = new Map<number, Promise<void>>()
+const writeTails = new Map<string, Promise<void>>()
 
-function saveJournal(accountId: number, journal: DesktopLibraryJournal): Promise<void> {
+function saveJournal(owner: DesktopAccountScope, journal: DesktopLibraryJournal): Promise<void> {
   const data = JSON.stringify(journal)
-  const task = (writeTails.get(accountId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+  const key = scope(owner)
+  const task = (writeTails.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     await mkdir(root(), { recursive: true })
-    await save(statePath(accountId), data)
+    await save(statePath(owner), data)
   })
-  writeTails.set(accountId, task)
+  writeTails.set(key, task)
   return task.finally(() => {
-    if (writeTails.get(accountId) === task) writeTails.delete(accountId)
+    if (writeTails.get(key) === task) writeTails.delete(key)
   })
 }
 
 function imageDir(): string { return join(app.getPath('userData'), 'miaoyu-images') }
-const coverArchive = (id: number) => join(root(), scope(id), 'legacy-covers')
+const coverArchive = (owner: DesktopAccountScope) => join(root(), scope(owner), 'legacy-covers')
 
 async function oldCover(reference: string): Promise<Buffer | undefined> {
   const url = new URL(reference)
@@ -110,27 +114,27 @@ function handle<T extends unknown[], Result>(name: string, run: (...args: T) => 
 }
 
 export function registerDesktopLibraryIpc(): void {
-  handle('load', async (accountId: number) => {
-    await accountScope(accountId)
-    await writeTails.get(accountId)
-    const state = await bytesIfPresent(statePath(accountId))
-    const owner = await bytesIfPresent(join(root(), 'legacy-owner'))
-    await accountScope(accountId)
-    return { journal: state ? readJson(state) : null, legacyOwned: owner ? owner.toString() === scope(accountId) : null }
+  handle('load', async (owner: DesktopAccountScope) => {
+    await accountScope(owner)
+    await writeTails.get(scope(owner))
+    const state = await bytesIfPresent(statePath(owner))
+    const importedBy = await bytesIfPresent(legacyOwnerPath(owner))
+    await accountScope(owner)
+    return { journal: state ? readJson(state) : null, legacyOwned: importedBy ? importedBy.toString() === scope(owner) : null }
   })
-  handle('save', async (accountId: number, journal: DesktopLibraryJournal) => {
-    await accountScope(accountId)
-    await saveJournal(accountId, journal)
+  handle('save', async (owner: DesktopAccountScope, journal: DesktopLibraryJournal) => {
+    await accountScope(owner)
+    await saveJournal(owner, journal)
   })
-  handle('legacy', async (accountId: number) => {
-    await accountScope(accountId)
-    const files = await readLegacyWebDav()
-    await accountScope(accountId)
+  handle('legacy', async (owner: DesktopAccountScope) => {
+    await accountScope(owner)
+    const files = canReadLegacyWebDav(owner.origin) ? await readLegacyWebDav() : {}
+    await accountScope(owner)
     return files
   })
-  handle('backup', async (accountId: number, sources: unknown, localImages: string[], includeWeb: boolean, covers: [string, string][]) => {
-    await accountScope(accountId)
-    const dir = join(root(), 'migration-backups', scope(accountId), new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID())
+  handle('backup', async (owner: DesktopAccountScope, sources: unknown, localImages: string[], includeWeb: boolean, covers: [string, string][]) => {
+    await accountScope(owner)
+    const dir = join(root(), 'migration-backups', scope(owner), new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID())
     await mkdir(dir, { recursive: true })
     await save(join(dir, 'sources.json'), JSON.stringify(sources), true)
     for (const name of new Set(localImages)) {
@@ -139,7 +143,7 @@ export function registerDesktopLibraryIpc(): void {
       if (bytes) await save(join(dir, name), checkedImage(name, bytes), true)
     }
     if (includeWeb) {
-      const result = await authedRequest('/api/backup/export?format=zip', { accountId, timeoutMs: 90_000, maxBytes: 230 * 1024 * 1024 })
+      const result = await authedRequest('/api/backup/export?format=zip', { ...owner, timeoutMs: 90_000, maxBytes: 230 * 1024 * 1024 })
       if (result.status !== 200 || result.body.subarray(0, 4).toString('hex') !== '504b0304') {
         await siteError(result.status, result.body, '网页版追番备份失败')
       }
@@ -157,43 +161,46 @@ export function registerDesktopLibraryIpc(): void {
       const name = createHash('sha1').update(bytes).digest('hex') + '.' + type.slice(6)
       if (!await bytesIfPresent(join(dir, name))) await save(join(dir, name), bytes, true)
       if (bytes.length > COVER_IMAGE_MAX_BYTES) continue
-      await mkdir(coverArchive(accountId), { recursive: true })
-      const path = join(coverArchive(accountId), name)
+      await mkdir(coverArchive(owner), { recursive: true })
+      const path = join(coverArchive(owner), name)
       if (!await bytesIfPresent(path)) await save(path, bytes, true)
       pending[id] ??= name
     }
-    await accountScope(accountId)
+    await accountScope(owner)
     await save(join(dir, 'complete'), '1', true)
     return pending
   })
-  handle('claim', async (accountId: number) => {
-    await accountScope(accountId)
+  handle('claim', async (owner: DesktopAccountScope) => {
+    await accountScope(owner)
     await mkdir(root(), { recursive: true })
-    try { await writeFile(join(root(), 'legacy-owner'), scope(accountId), { flag: 'wx', mode: 0o600, flush: true }) }
+    try { await writeFile(legacyOwnerPath(owner), scope(owner), { flag: 'wx', mode: 0o600, flush: true }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
   })
-  handle('snapshot', async (accountId: number, version?: { rev: number; viewRev: number }) => {
+  handle('snapshot', async (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => {
     const { token } = await readWebAccount()
+    const { accountId, origin } = owner
     const query = version ? `&rev=${Number(version.rev)}&viewRev=${Number(version.viewRev)}` : ''
-    const result = await authedRequest('/api/tracks/sync?desktop=1' + query, { accountId: accountId || undefined, maxBytes: 64 * 1024 * 1024 })
+    const result = await authedRequest('/api/tracks/sync?desktop=1' + query, { origin, accountId: accountId || undefined, maxBytes: 64 * 1024 * 1024 })
     if (result.status !== 200) await siteError(result.status, result.body, '读取追番同步失败')
     const body = readJson(result.body)
     if (!body || body.desktopSchema !== 1 || typeof body.accountId !== 'number' || typeof body.username !== 'string') {
       throw new Error('网页版服务尚未启用自动同步')
     }
-    if (accountId && body.accountId !== accountId) throw new Error('追番同步账号已变化')
-    await rememberVerifiedAccount(body.username, body.accountId, token)
+    if (accountId && body.accountId !== accountId) throw new Error('同步账号或数据环境已变化')
+    rememberVerifiedAccount(body.username, body.accountId, token, origin)
     if (body.unchanged === true) return null
     if (!Array.isArray(body.data) || body.count !== body.data.length || !Array.isArray(body.playbackBindings)
       || !asLibraryRow(body.privateData) || !asLibraryRow(body.tombstones) || !Array.isArray(body.images)
       || !Number.isSafeInteger(body.rev) || !Number.isSafeInteger(body.viewRev)) {
       throw new Error('网页版追番同步数据不完整')
     }
-    return { ...body, origin: WEB_BASE }
+    return { ...body, origin }
   })
-  handle('write', async (batch: DesktopLibraryBatch) => {
+  handle('write', async (owner: DesktopAccountScope, batch: DesktopLibraryBatch) => {
+    await accountScope(owner)
+    if (batch.accountId !== owner.accountId) throw new Error('同步账号已变化')
     const result = await authedRequest('/api/tracks/sync', {
-      method: 'PATCH', accountId: batch.accountId, body: JSON.stringify({ ...batch, desktopSchema: 1 }),
+      method: 'PATCH', ...owner, body: JSON.stringify({ ...batch, desktopSchema: 1 }),
       maxBytes: 128 * 1024,
     })
     const body = readJson(result.body)
@@ -204,8 +211,8 @@ export function registerDesktopLibraryIpc(): void {
     }
     return true
   })
-  handle('image', async (accountId: number, name: string, action: 'put' | 'get', legacy?: string) => {
-    await accountScope(accountId)
+  handle('image', async (owner: DesktopAccountScope, name: string, action: 'put' | 'get', legacy?: string) => {
+    await accountScope(owner)
     if (!DESKTOP_IMAGE_NAME.test(name)) throw new Error('妙语库图片文件名不正确')
     const path = join(imageDir(), name)
     const local = await bytesIfPresent(path)
@@ -219,28 +226,28 @@ export function registerDesktopLibraryIpc(): void {
         await save(path, bytes)
       }
       const res = await authedRequest('/api/tracks/desktop-image/' + name, {
-        accountId, method: 'PUT', body: bytes, contentType: 'application/octet-stream', timeoutMs: 60_000,
+        ...owner, method: 'PUT', body: bytes, contentType: 'application/octet-stream', timeoutMs: 60_000,
       })
       if (res.status !== 200) await siteError(res.status, res.body, '保存妙语库图片失败')
       return true
     }
-    const res = await authedRequest('/api/tracks/desktop-image/' + name, { accountId, maxBytes: DESKTOP_IMAGE_MAX_BYTES })
+    const res = await authedRequest('/api/tracks/desktop-image/' + name, { ...owner, maxBytes: DESKTOP_IMAGE_MAX_BYTES })
     if (res.status !== 200) await siteError(res.status, res.body, '读取妙语库图片失败')
     await mkdir(imageDir(), { recursive: true })
     await save(path, checkedImage(name, res.body))
     return true
   })
-  handle('cache-legacy-image', async (accountId: number, name: string, legacy: string) => {
-    await accountScope(accountId)
+  handle('cache-legacy-image', async (owner: DesktopAccountScope, name: string, legacy: string) => {
+    await accountScope(owner)
     const bytes = checkedImage(name, Buffer.from(legacy, 'base64'))
     await mkdir(imageDir(), { recursive: true })
     const path = join(imageDir(), name)
     if (!await bytesIfPresent(path)) await save(path, bytes)
   })
-  handle('upload-legacy-cover', async (accountId: number, id: string, name: string) => {
-    await accountScope(accountId)
+  handle('upload-legacy-cover', async (owner: DesktopAccountScope, id: string, name: string) => {
+    await accountScope(owner)
     if (!/^-?[1-9]\d*$/.test(id) || !DESKTOP_IMAGE_NAME.test(name)) throw new Error('旧封面编号无效')
-    const bytes = checkedImage(name, await readFile(join(coverArchive(accountId), name)))
+    const bytes = checkedImage(name, await readFile(join(coverArchive(owner), name)))
     const type = sniffCoverMime(bytes)
     if (!type || bytes.length > COVER_IMAGE_MAX_BYTES) throw new Error('旧封面文件无效')
     const boundary = randomUUID()
@@ -250,7 +257,7 @@ export function registerDesktopLibraryIpc(): void {
       Buffer.from(`\r\n--${boundary}--\r\n`),
     ])
     const result = await authedRequest(`/api/tracks/${id}/cover?desktopMissingOnly=1`, {
-      accountId, method: 'POST', body, contentType: `multipart/form-data; boundary=${boundary}`,
+      ...owner, method: 'POST', body, contentType: `multipart/form-data; boundary=${boundary}`,
     })
     if (result.status !== 200 && result.status !== 404) await siteError(result.status, result.body, '迁移旧封面失败')
   })

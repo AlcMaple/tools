@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopAccountScope, DesktopDataEnvironment } from '../../web/shared/desktop-library'
 
 contextBridge.exposeInMainWorld('versions', {
   node: () => process.versions.node,
@@ -383,25 +384,26 @@ contextBridge.exposeInMainWorld('desktopLibraryApi', {
     ipcRenderer.on('desktop-library:account-changed', handler)
     return () => ipcRenderer.removeListener('desktop-library:account-changed', handler)
   },
-  load: (id: number) => ipcRenderer.invoke('desktop-library:load', id),
-  save: (id: number, journal: unknown) => ipcRenderer.invoke('desktop-library:save', id, journal),
-  legacy: (id: number) => ipcRenderer.invoke('desktop-library:legacy', id),
-  claim: (id: number) => ipcRenderer.invoke('desktop-library:claim', id),
-  backup: (id: number, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) =>
-    ipcRenderer.invoke('desktop-library:backup', id, sources, images, includeWeb, covers),
-  snapshot: (id: number, version?: { rev: number; viewRev: number }) => ipcRenderer.invoke('desktop-library:snapshot', id, version),
-  write: (batch: unknown) => ipcRenderer.invoke('desktop-library:write', batch),
-  image: (id: number, name: string, action: 'put' | 'get', legacy?: string) =>
-    ipcRenderer.invoke('desktop-library:image', id, name, action, legacy),
-  cacheLegacyImage: (id: number, name: string, data: string) =>
-    ipcRenderer.invoke('desktop-library:cache-legacy-image', id, name, data),
-  uploadLegacyCover: (id: number, trackId: string, name: string) =>
-    ipcRenderer.invoke('desktop-library:upload-legacy-cover', id, trackId, name),
+  load: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:load', owner),
+  save: (owner: DesktopAccountScope, journal: unknown) => ipcRenderer.invoke('desktop-library:save', owner, journal),
+  legacy: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:legacy', owner),
+  claim: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:claim', owner),
+  backup: (owner: DesktopAccountScope, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) =>
+    ipcRenderer.invoke('desktop-library:backup', owner, sources, images, includeWeb, covers),
+  snapshot: (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => ipcRenderer.invoke('desktop-library:snapshot', owner, version),
+  write: (owner: DesktopAccountScope, batch: unknown) => ipcRenderer.invoke('desktop-library:write', owner, batch),
+  image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get', legacy?: string) =>
+    ipcRenderer.invoke('desktop-library:image', owner, name, action, legacy),
+  cacheLegacyImage: (owner: DesktopAccountScope, name: string, data: string) =>
+    ipcRenderer.invoke('desktop-library:cache-legacy-image', owner, name, data),
+  uploadLegacyCover: (owner: DesktopAccountScope, trackId: string, name: string) =>
+    ipcRenderer.invoke('desktop-library:upload-legacy-cover', owner, trackId, name),
 })
 
 contextBridge.exposeInMainWorld('webAccountApi', {
   status: () => ipcRenderer.invoke('web-account:status'),
-  login: (input: { username: string; password: string }) => ipcRenderer.invoke('web-account:login', input),
+  setEnvironment: (environment: DesktopDataEnvironment) => ipcRenderer.invoke('web-account:set-environment', environment),
+  login: (input: { username: string; password: string; origin?: string }) => ipcRenderer.invoke('web-account:login', input),
   logout: () => ipcRenderer.invoke('web-account:logout'),
   trackCover: (reference: string) => ipcRenderer.invoke('web-account:track-cover', reference),
 })

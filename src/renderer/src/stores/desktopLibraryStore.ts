@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react'
 import {
-  libraryEqual, mergeLibrary, type DesktopAccount, type DesktopLibraryJournal, type DesktopLibrarySnapshot,
+  libraryEqual, mergeLibrary, type DesktopAccount, type DesktopAccountScope, type DesktopDataEnvironment,
+  type DesktopLibraryJournal, type DesktopLibrarySnapshot,
   type Library, type LibraryConflict, type LibraryRow,
 } from '../../../../web/shared/desktop-library'
 import { animeTrackStore, normalizeTracks } from './animeTrackStore'
@@ -16,6 +17,8 @@ interface Status {
   mode: Mode
   scope: string
   username?: string
+  origin?: string
+  environment?: DesktopDataEnvironment
   detail?: string
   legacyReadFailed?: boolean
   legacyDeferred?: boolean
@@ -32,9 +35,7 @@ interface Migration {
   covers: [string, string][]
   digest?: string
 }
-interface Profile {
-  id: number
-  origin: string
+interface Profile extends DesktopAccountScope {
   username: string
   current: DesktopLibraryJournal
   owner: boolean | null
@@ -44,12 +45,14 @@ interface Profile {
   reviewLegacy?: boolean
   skipLegacy?: boolean
   legacyReadFailed?: boolean
+  pendingSave?: Promise<void>
 }
 
 const emptyJournal = (): DesktopLibraryJournal => ({ initialized: false, base: {}, working: {}, conflicts: [] })
 const count = (data: Library) => Object.entries(data).reduce((total, [kind, rows]) =>
   kind === 'bindings' || kind === 'imports' ? total : total + Object.keys(rows).length, 0)
 const conflictKey = (issue: LibraryConflict) => JSON.stringify([issue.collection, issue.id, issue.field, issue.local, issue.remote])
+const ownerOf = ({ origin, accountId }: DesktopAccountScope): DesktopAccountScope => ({ origin, accountId })
 
 function joinConflicts(existing: LibraryConflict[], discovered: LibraryConflict[]): LibraryConflict[] {
   return [...new Map([...existing, ...discovered].map(issue => [conflictKey(issue), issue])).values()]
@@ -66,7 +69,7 @@ class DesktopLibraryStore {
   private changeTimer?: number
   private foregroundTimer?: number
   private published?: Library
-  private readonly localPages: Partial<Record<PageCollection, Record<string, LibraryRow>>> = {}
+  private readonly localPages = new Map<string, Record<string, LibraryRow>>()
   private readonly listeners = new Set<() => void>()
   private readonly verifiedImages = new Set<string>()
   private applying = false
@@ -83,7 +86,8 @@ class DesktopLibraryStore {
     const p = this.profile
     this.status = {
       mode, detail, migration, conflicts: p?.current.conflicts ?? [],
-      username: this.account?.username, scope: p ? `${p.origin}:${p.id}` : mode === 'local' ? 'local' : 'starting',
+      username: this.account?.username, origin: this.account?.origin, environment: this.account?.environment,
+      scope: p ? `${p.origin}:${p.accountId}` : mode === 'local' ? `local:${this.account?.origin ?? ''}` : 'starting',
       legacyReadFailed: p?.legacyReadFailed, legacyDeferred: p?.current.legacyDeferred,
     }
     this.emit()
@@ -135,12 +139,12 @@ class DesktopLibraryStore {
     try {
       if (switching || !libraryEqual(next?.tracks, this.published?.tracks) || !libraryEqual(next?.bindings, this.published?.bindings)) {
         const tracks = profile ? trackList(profile.current.working, profile.origin) : null
-        if (switching) animeTrackStore.useAccount(tracks)
+        if (switching) animeTrackStore.useAccount(tracks, this.localKey(legacyKeys.tracks))
         else if (tracks) animeTrackStore.replaceAll(tracks)
       }
       if (switching || !libraryEqual(next?.recommendations, this.published?.recommendations)) {
         const recs = profile ? normalizeRecommendations(Object.values(next?.recommendations ?? {})) : null
-        if (switching) recommendationStore.useAccount(recs)
+        if (switching) recommendationStore.useAccount(recs, this.localKey(legacyKeys.recommendations))
         else if (recs) recommendationStore.replaceAll(recs)
       }
       this.published = next
@@ -165,7 +169,7 @@ class DesktopLibraryStore {
         this.show('local')
         return
       }
-      if (this.profile?.id === account.accountId && this.profile.origin === account.origin) {
+      if (this.profile?.accountId === account.accountId && this.profile.origin === account.origin) {
         if (account.expired) this.show('expired')
         else this.resume()
         return
@@ -175,17 +179,18 @@ class DesktopLibraryStore {
       this.profile = undefined
       this.show('starting')
       if (!id && account.loggedIn) {
-        opened = await window.desktopLibraryApi.snapshot(0)
+        opened = await window.desktopLibraryApi.snapshot(ownerOf(account))
         id = opened?.accountId ?? 0
       }
       if (!id || generation !== this.generation) {
         if (generation === this.generation) this.show('expired')
         return
       }
-      const saved = await window.desktopLibraryApi.load(id)
+      const owner = { accountId: id, origin: account.origin }
+      const saved = await window.desktopLibraryApi.load(owner)
       if (generation !== this.generation) return
       const profile: Profile = {
-        id, origin: account.origin, username: opened?.username ?? account.username, current: saved.journal ?? emptyJournal(),
+        ...owner, username: opened?.username ?? account.username, current: saved.journal ?? emptyJournal(),
         owner: saved.legacyOwned, remote: opened ?? undefined, confirmedMigration: false,
       }
       this.profile = profile
@@ -206,8 +211,8 @@ class DesktopLibraryStore {
     this.show(this.account?.expired ? 'expired' : disconnected ? 'offline' : 'error', detail)
   }
 
-  private async persist(profile: Profile): Promise<void> {
-    await window.desktopLibraryApi.save(profile.id, profile.current)
+  private persist(profile: Profile): Promise<void> {
+    return profile.pendingSave = window.desktopLibraryApi.save(ownerOf(profile), profile.current)
   }
 
   private change(changes: Library): void {
@@ -229,19 +234,26 @@ class DesktopLibraryStore {
     }).catch(error => { if (this.profile === profile) this.fail(error) })
   }
 
+  private localKey(key: string): string {
+    const account = this.account
+    return !account || account.origin === account.legacyOrigin ? key : `${key}:${account.origin}`
+  }
+
   private getLocal(collection: PageCollection): Record<string, LibraryRow> {
-    if (!this.localPages[collection]) {
-      const key = legacyKeys[collection]
-      const raw = localStorage.getItem(key)
-      try {
-        this.localPages[collection] = pageRows(collection, raw === null ? [] : JSON.parse(raw))
-      } catch (error) {
-        backupCorrupt(key, raw)
-        reportError('desktop-library:local', error)
-        this.localPages[collection] = noRows
-      }
+    const key = this.localKey(legacyKeys[collection])
+    const saved = this.localPages.get(key)
+    if (saved) return saved
+    const raw = localStorage.getItem(key)
+    let rows: Record<string, LibraryRow>
+    try {
+      rows = pageRows(collection, raw === null ? [] : JSON.parse(raw))
+    } catch (error) {
+      backupCorrupt(key, raw)
+      reportError('desktop-library:local', error)
+      rows = noRows
     }
-    return this.localPages[collection]!
+    this.localPages.set(key, rows)
+    return rows
   }
 
   pageSnapshot(collection: PageCollection): Record<string, LibraryRow> {
@@ -255,8 +267,9 @@ class DesktopLibraryStore {
       const rows = pageRows(collection, typeof action === 'function' ? action(existing) : action)
       if (this.profile) this.change({ [collection]: rows })
       else {
-        localStorage.setItem(legacyKeys[collection], JSON.stringify(Object.values(rows)))
-        this.localPages[collection] = rows
+        const key = this.localKey(legacyKeys[collection])
+        localStorage.setItem(key, JSON.stringify(Object.values(rows)))
+        this.localPages.set(key, rows)
         this.emit()
       }
     } catch (error) { this.fail(error) }
@@ -267,6 +280,11 @@ class DesktopLibraryStore {
     this.networkPaused = false
     if (!this.profile) { void this.switchAccount(); return }
     void this.sync()
+  }
+
+  setEnvironment = async (environment: DesktopDataEnvironment): Promise<DesktopAccount> => {
+    await this.profile?.pendingSave
+    return window.webAccountApi.setEnvironment(environment)
   }
 
   confirm = (): void => {
@@ -333,7 +351,7 @@ class DesktopLibraryStore {
       let old: ReturnType<typeof decodeLegacy>
       try {
         if (!profile.skipLegacy && (profile.owner !== false || profile.reviewLegacy)) {
-          legacy = await window.desktopLibraryApi.legacy(profile.id)
+          legacy = await window.desktopLibraryApi.legacy(ownerOf(profile))
           check()
         }
         if (Object.keys(legacy).length) {
@@ -353,7 +371,7 @@ class DesktopLibraryStore {
       const local: Record<string, string> = {}
       if (profile.owner !== false && !profile.current.initialized) {
         for (const key of Object.values(legacyKeys)) {
-          const value = localStorage.getItem(key)
+          const value = localStorage.getItem(this.localKey(key))
           if (value !== null) local[key] = value
         }
       }
@@ -378,17 +396,17 @@ class DesktopLibraryStore {
     let covers = profile.current.legacyCovers
     if (localCount || legacyCount) {
       this.show('syncing')
-      const archived = await window.desktopLibraryApi.backup(profile.id, { ...migration.source, web: snapshot, draft: profile.current.working },
+      const archived = await window.desktopLibraryApi.backup(ownerOf(profile), { ...migration.source, web: snapshot, draft: profile.current.working },
         [...imagesIn(migration.local), ...imagesIn(profile.current.working)], true, migration.covers)
       check()
       covers = { ...covers, ...archived }
-      await window.desktopLibraryApi.claim(profile.id)
+      await window.desktopLibraryApi.claim(ownerOf(profile))
       check()
       const cached = new Set(snapshot.images)
       for (const name of imagesIn(migration.legacy)) {
         const image = migration.legacyImages[name]
         if (typeof image !== 'string' || cached.has(name)) continue
-        await window.desktopLibraryApi.cacheLegacyImage(profile.id, name, image)
+        await window.desktopLibraryApi.cacheLegacyImage(ownerOf(profile), name, image)
         check()
       }
     }
@@ -422,9 +440,10 @@ class DesktopLibraryStore {
 
   private async reconcile(profile: Profile, check: () => void): Promise<void> {
     const api = window.desktopLibraryApi
+    const owner = ownerOf(profile)
     const outbox = profile.current.batch
     if (outbox) {
-      const saved = await api.write(outbox.request)
+      const saved = await api.write(owner, outbox.request)
       check()
       profile.current = { ...profile.current, base: saved ? outbox.expected : outbox.before, batch: undefined }
       await this.persist(profile)
@@ -432,7 +451,7 @@ class DesktopLibraryStore {
     }
     const changed = !libraryEqual(profile.current.base, profile.current.working)
     const ready = !outbox && !changed && profile.current.initialized && !profile.reviewLegacy && !Object.keys(profile.current.legacyCovers ?? {}).length
-    const next = await api.snapshot(profile.id, ready ? profile.remote : undefined)
+    const next = await api.snapshot(owner, ready ? profile.remote : undefined)
     check()
     if (!next) { if (this.status.mode !== 'synced') this.show('synced'); return }
     profile.remote = next
@@ -442,9 +461,9 @@ class DesktopLibraryStore {
     const known = new Set(next.images)
     for (const name of imagesIn(web)) {
       if (!known.has(name)) continue
-      const key = `${profile.origin}:${profile.id}:${name}`
+      const key = `${profile.origin}:${profile.accountId}:${name}`
       if (this.verifiedImages.has(key)) continue
-      await api.image(profile.id, name, 'get')
+      await api.image(owner, name, 'get')
       check()
       this.verifiedImages.add(key)
     }
@@ -458,15 +477,15 @@ class DesktopLibraryStore {
     for (const name of imagesIn(merged.view)) {
       if (known.has(name)) continue
       const legacy = profile.migration?.legacyImages[name]
-      await api.image(profile.id, name, 'put', typeof legacy === 'string' ? legacy : undefined)
+      await api.image(owner, name, 'put', typeof legacy === 'string' ? legacy : undefined)
       check()
-      this.verifiedImages.add(`${profile.origin}:${profile.id}:${name}`)
+      this.verifiedImages.add(`${profile.origin}:${profile.accountId}:${name}`)
     }
     if (!next.enabled || batch.data.length || batch.deletedIds.length || batch.playbackChanges.length || batch.privateChanges.length) {
       profile.current = { ...profile.current, batch: { request: batch, expected: merged.view, before: web } }
       await this.persist(profile)
       check()
-      const saved = await api.write(batch)
+      const saved = await api.write(owner, batch)
       check()
       profile.current = { ...profile.current, base: saved ? merged.view : web, batch: undefined }
       await this.persist(profile)
@@ -485,7 +504,7 @@ class DesktopLibraryStore {
     const covers = { ...profile.current.legacyCovers }
     for (const [id, name] of Object.entries(covers)) {
       if (profile.current.base.tracks?.[id]) {
-        await api.uploadLegacyCover(profile.id, id, name)
+        await api.uploadLegacyCover(owner, id, name)
         check()
       }
       delete covers[id]

@@ -9,6 +9,8 @@ import type { BgmAuthStatus } from "../types/bgm";
 import { setCachedAuth } from "../utils/bgmAuth";
 import { ipcErrMsg } from "./homework/shared";
 import { DesktopLibraryStatus } from "../components/DesktopLibraryStatus";
+import { desktopLibraryStore } from "../stores/desktopLibraryStore";
+import type { DesktopAccount, DesktopDataEnvironment } from "../../../../web/shared/desktop-library";
 
 // ── persistence keys ─────────────────────────────────────────
 const NODE_ID_KEY = "xifan_node_id";
@@ -734,8 +736,10 @@ function Settings(): JSX.Element {
     }
   };
 
-  const [webAccount, setWebAccount] = useState({ loggedIn: false, username: "" });
+  const [webAccount, setWebAccount] = useState<DesktopAccount | null>(null);
   const [webLogoutError, setWebLogoutError] = useState("");
+  const [environmentPending, setEnvironmentPending] = useState(false);
+  const [environmentError, setEnvironmentError] = useState("");
   useEffect(() => {
     let active = true;
     const refresh = () => {
@@ -753,6 +757,18 @@ function Settings(): JSX.Element {
       setWebAccount(await window.webAccountApi.logout());
     } catch (error) {
       setWebLogoutError(ipcErrMsg(error, "退出登录失败"));
+    }
+  };
+  const changeEnvironment = async (environment: DesktopDataEnvironment): Promise<void> => {
+    if (!webAccount || webAccount.environment === environment || environmentPending) return;
+    setEnvironmentPending(true);
+    setEnvironmentError("");
+    try {
+      setWebAccount(await desktopLibraryStore.setEnvironment(environment));
+    } catch (error) {
+      setEnvironmentError(ipcErrMsg(error, "切换数据环境失败"));
+    } finally {
+      setEnvironmentPending(false);
     }
   };
 
@@ -1380,7 +1396,28 @@ function Settings(): JSX.Element {
                   hint="登录后自动同步追番、锦囊妙计和妙语库"
                   footer={<DesktopLibraryStatus />}
                 >
-                  {webAccount.loggedIn && (
+                  {webAccount?.developmentOrigin && (
+                    <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant/10 px-4 py-4 sm:px-5">
+                      <div>
+                        <p id="desktop-data-environment" className="text-sm font-semibold">数据环境</p>
+                        <p className="mt-1 break-all font-label text-xs text-on-surface-variant">{webAccount.origin}</p>
+                      </div>
+                      <div role="group" aria-labelledby="desktop-data-environment" className="inline-grid grid-cols-2 gap-1 rounded-lg border border-outline-variant/25 p-1">
+                        {([{ value: "production", label: "正式站" }, { value: "development", label: "开发环境" }] as const).map(({ value, label }) => {
+                          const selected = value === webAccount.environment;
+                          return (
+                            <button key={value} type="button" aria-pressed={selected} disabled={environmentPending}
+                              onClick={() => void changeEnvironment(value)}
+                              className={`min-w-20 rounded-md border px-3 py-2 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70 disabled:opacity-50 ${selected ? "border-primary/30 bg-primary/10 text-primary" : "border-transparent text-on-surface-variant"}`}>
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {environmentError && <span role="alert" className="absolute right-4 top-full z-10 w-max max-w-[85%] rounded bg-surface-container-high px-2 py-1 text-xs text-error">{environmentError}</span>}
+                    </div>
+                  )}
+                  {webAccount?.loggedIn && (
                     <Row
                       icon="account_circle"
                       title={webAccount.username}

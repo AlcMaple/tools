@@ -14,7 +14,7 @@ import type { OrderJudgeView, OrderJudgeOrganizeInput, OrderJudgeOrganizeResult,
 import type { Project } from '../../../web/shared/order-judge-api'
 import type { QuoteState } from '../../../web/shared/order-judge-sheet'
 import type { Maintenance } from '../../../web/shared/order-judge-maintenance'
-import type { DesktopLibraryBatch, DesktopLibraryJournal, DesktopLibrarySnapshot } from '../../../web/shared/desktop-library'
+import type { DesktopAccount, DesktopAccountScope, DesktopDataEnvironment, DesktopLibraryBatch, DesktopLibraryJournal, DesktopLibrarySnapshot } from '../../../web/shared/desktop-library'
 import type { MediaFailure, XifanPlaybackCooldown } from '../../shared/playback-status'
 
 export interface LibraryPath {
@@ -401,21 +401,22 @@ declare global {
     }
     desktopLibraryApi: {
       onAccountChanged: (listener: () => void) => () => void
-      load: (id: number) => Promise<{ journal: DesktopLibraryJournal | null; legacyOwned: boolean | null }>
-      save: (id: number, journal: DesktopLibraryJournal) => Promise<void>
-      legacy: (id: number) => Promise<Partial<Record<'anime' | 'homework' | 'miaoyu', string>>>
-      claim: (id: number) => Promise<void>
-      backup: (id: number, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) => Promise<Record<string, string>>
-      snapshot: (id: number, version?: { rev: number; viewRev: number }) => Promise<DesktopLibrarySnapshot | null>
-      write: (batch: DesktopLibraryBatch) => Promise<boolean>
-      image: (id: number, name: string, action: 'put' | 'get', legacy?: string) => Promise<boolean>
-      cacheLegacyImage: (id: number, name: string, data: string) => Promise<void>
-      uploadLegacyCover: (id: number, trackId: string, name: string) => Promise<void>
+      load: (owner: DesktopAccountScope) => Promise<{ journal: DesktopLibraryJournal | null; legacyOwned: boolean | null }>
+      save: (owner: DesktopAccountScope, journal: DesktopLibraryJournal) => Promise<void>
+      legacy: (owner: DesktopAccountScope) => Promise<Partial<Record<'anime' | 'homework' | 'miaoyu', string>>>
+      claim: (owner: DesktopAccountScope) => Promise<void>
+      backup: (owner: DesktopAccountScope, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) => Promise<Record<string, string>>
+      snapshot: (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => Promise<DesktopLibrarySnapshot | null>
+      write: (owner: DesktopAccountScope, batch: DesktopLibraryBatch) => Promise<boolean>
+      image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get', legacy?: string) => Promise<boolean>
+      cacheLegacyImage: (owner: DesktopAccountScope, name: string, data: string) => Promise<void>
+      uploadLegacyCover: (owner: DesktopAccountScope, trackId: string, name: string) => Promise<void>
     }
     webAccountApi: {
-      status: () => Promise<{ loggedIn: boolean; username: string; origin: string; accountId: number; expired: boolean }>
-      login: (input: { username: string; password: string }) => Promise<{ loggedIn: true; username: string; origin: string; accountId: number; expired: false }>
-      logout: () => Promise<{ loggedIn: false; username: string; origin: string; accountId: number; expired: false }>
+      status: () => Promise<DesktopAccount>
+      setEnvironment: (environment: DesktopDataEnvironment) => Promise<DesktopAccount>
+      login: (input: { username: string; password: string; origin?: string }) => Promise<DesktopAccount>
+      logout: () => Promise<DesktopAccount>
       trackCover: (reference: string) => Promise<string | undefined>
     }
     libraryApi: {

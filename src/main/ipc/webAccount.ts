@@ -8,10 +8,36 @@ import { JsonStore } from '../shared/json-store'
 import { netRequest, type NetResult } from '../shared/net-request'
 import { netLines, WebRequestError } from '../shared/net-lines'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../../../web/shared/cover-image'
+import { asLibraryRow, type DesktopAccount, type DesktopDataEnvironment } from '../../../web/shared/desktop-library'
 
-export const WEB_BASE = (process.env.MAPLETOOLS_WEB_URL || 'https://anime.alcmaple.cn').replace(/\/+$/, '')
 const WEB_SESSION_COOKIE = '__Host-mt_session'
 const LEGACY_WEB_SESSION_COOKIE = 'mt_session'
+const PUBLIC_SITE = 'https://anime.alcmaple.cn'
+const DEVELOPMENT_SITE = 'http://localhost:5173'
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+function siteOrigin(raw: unknown, loopbackOnly = false): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  try {
+    const url = new URL(raw)
+    const loopback = loopbackHosts.has(url.hostname)
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return undefined
+    if (loopbackOnly && !loopback) return undefined
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url.origin
+  } catch { /* 无效地址不会成为账号服务 */ }
+  return undefined
+}
+
+const productionOrigin = (!app.isPackaged && process.env.MAPLETOOLS_TEST_USER_DATA
+  ? siteOrigin(process.env.MAPLETOOLS_TEST_PRODUCTION_WEB_URL, true) : undefined) ?? PUBLIC_SITE
+const configuredSite = !app.isPackaged ? process.env.MAPLETOOLS_WEB_URL?.trim() : undefined
+const launchOverride = siteOrigin(configuredSite)
+if (configuredSite && !launchOverride) throw new Error('MAPLETOOLS_WEB_URL 必须是 HTTPS 站点或本机开发地址')
+const defaultEnvironment = launchOverride && launchOverride !== productionOrigin ? 'development' : 'production'
+
+function originFor(profile: Pick<AccountProfiles, 'environment' | 'developmentOrigin'>): string {
+  return (profile.environment === 'development' ? profile.developmentOrigin : undefined) ?? productionOrigin
+}
 
 interface WebAccountState {
   token: string
@@ -22,34 +48,88 @@ interface WebAccountState {
   expired: boolean
 }
 
-const accountStore = new JsonStore<WebAccountState>('web_account.json', (raw) => {
+function normalizeAccount(raw: unknown, origin: string): WebAccountState {
   const value = raw && typeof raw === 'object' ? raw as Partial<WebAccountState> : {}
   return {
     token: typeof value.token === 'string' ? value.token : '',
     username: typeof value.username === 'string' ? value.username : '',
-    origin: typeof value.origin === 'string' ? value.origin : '',
+    origin,
     accountId: Number.isSafeInteger(Number(value.accountId)) && Number(value.accountId) > 0
       ? Number(value.accountId)
       : 0,
     expired: value.expired === true && !value.token,
   }
+}
+
+interface AccountProfiles {
+  environment: DesktopDataEnvironment
+  developmentOrigin?: string
+  legacyOrigin: string
+  accounts: Record<string, WebAccountState>
+}
+
+const accountStore = new JsonStore<AccountProfiles>('web_account.json', raw => {
+  const value = asLibraryRow(raw)
+  const previousOrigin = siteOrigin(value?.origin) ?? (value?.token && !value.origin ? productionOrigin : undefined)
+  const previousDevelopment = siteOrigin(value?.developmentOrigin) ?? (previousOrigin !== productionOrigin ? previousOrigin : undefined)
+  const developmentOrigin = app.isPackaged ? undefined
+    : launchOverride && launchOverride !== productionOrigin ? launchOverride : previousDevelopment ?? DEVELOPMENT_SITE
+  const saved = asLibraryRow(value?.accounts)
+  const accounts: Record<string, WebAccountState> = {}
+  for (const [key, account] of Object.entries(saved ?? {})) {
+    const origin = siteOrigin(key)
+    if (origin) accounts[origin] = normalizeAccount(account, origin)
+  }
+  if (!saved && previousOrigin) accounts[previousOrigin] = normalizeAccount(value, previousOrigin)
+  const environment = !developmentOrigin ? 'production'
+    : value?.environment === 'production' || value?.environment === 'development' ? value.environment : defaultEnvironment
+  const legacyOrigin = siteOrigin(value?.legacyOrigin) ?? previousOrigin ?? originFor({ environment, developmentOrigin })
+  return { environment, developmentOrigin, legacyOrigin, accounts }
 })
 
 const accountListeners = new Set<() => void>()
+let accountConnection = new AbortController()
 export function onWebAccountChange(listener: () => void): () => void {
   accountListeners.add(listener)
   return () => { accountListeners.delete(listener) }
 }
-export const readWebAccount = (): Promise<WebAccountState> => accountStore.read()
-function setAccount(next: WebAccountState): void {
-  const old = accountStore.current()
-  accountStore.set(next)
-  if (old.token !== next.token || old.origin !== next.origin) {
-    for (const listener of accountListeners) listener()
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.webContents.isDestroyed()) window.webContents.send('desktop-library:account-changed')
-    }
+function accountChanged(): void {
+  accountConnection.abort()
+  accountConnection = new AbortController()
+  for (const listener of accountListeners) listener()
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.webContents.isDestroyed()) window.webContents.send('desktop-library:account-changed')
   }
+}
+
+function getAccount(): WebAccountState {
+  const profile = accountStore.current()
+  const origin = originFor(profile)
+  return profile.accounts[origin] ?? normalizeAccount(undefined, origin)
+}
+
+export const readWebAccount = async (): Promise<WebAccountState> => getAccount()
+
+function getStatus(): DesktopAccount {
+  const profile = accountStore.current()
+  const { token, ...account } = getAccount()
+  return { ...account, loggedIn: !!token, environment: profile.environment, legacyOrigin: profile.legacyOrigin, developmentOrigin: profile.developmentOrigin }
+}
+
+function setAccount(next: WebAccountState): void {
+  const old = getAccount()
+  if (old.origin !== next.origin) throw new Error('数据环境已切换，请重新登录')
+  const profiles = accountStore.current()
+  accountStore.set({ ...profiles, accounts: { ...profiles.accounts, [next.origin]: next } })
+  if (old.token !== next.token || old.expired !== next.expired) accountChanged()
+}
+
+export function legacyDataOrigin(): string {
+  return accountStore.current().legacyOrigin
+}
+
+export function canReadLegacyWebDav(origin: string): boolean {
+  return origin === productionOrigin
 }
 
 function responseJson(res: NetResult): Record<string, unknown> {
@@ -63,12 +143,12 @@ function responseJson(res: NetResult): Record<string, unknown> {
   }
 }
 
-export async function rememberVerifiedAccount(username: string, accountId: number, token: string): Promise<void> {
-  const current = await accountStore.read()
-  if (!current.token || current.token !== token || (current.accountId > 0 && current.accountId !== accountId)) {
+export function rememberVerifiedAccount(username: string, accountId: number, token: string, origin: string): void {
+  const current = getAccount()
+  if (current.origin !== origin || !current.token || current.token !== token || (current.accountId > 0 && current.accountId !== accountId)) {
     throw new Error('同步账号已变化，请重新读取网页版')
   }
-  setAccount({ ...current, username, origin: WEB_BASE, accountId })
+  setAccount({ ...current, username, accountId })
 }
 
 function responseError(res: NetResult, fallback: string): Error {
@@ -109,27 +189,31 @@ export async function authedRequest(path: string, options: {
   signal?: AbortSignal
   maxBytes?: number
   accountId?: number
+  origin?: string
   timeoutMs?: number
   contentType?: string
 } = {}): Promise<NetResult> {
-  const account = await accountStore.read()
+  const account = getAccount()
+  if (options.origin !== undefined && options.origin !== account.origin) {
+    throw new WebRequestError('ORIGIN_CHANGED', '数据环境已切换', 409)
+  }
   if (!account.token) throw new WebRequestError('AUTH_REQUIRED', '请先在设置中登录网页版账号', 401)
   if (options.accountId !== undefined && account.accountId !== options.accountId) {
     throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已变化，请重新读取网页版', 403)
   }
-  if (account.origin && account.origin !== WEB_BASE) {
-    throw new WebRequestError('ORIGIN_CHANGED', `网页版同步目标已从 ${account.origin} 变为 ${WEB_BASE}，请重新登录确认`, 409)
-  }
+  const connection = accountConnection.signal
+  const signal = options.signal ? AbortSignal.any([options.signal, connection]) : connection
   let res: NetResult
-  try { res = await netRequest(`${WEB_BASE}${path}`, {
+  try { res = await netRequest(`${account.origin}${path}`, {
     method: options.method,
     body: options.body,
     headers: { ...requestHeaders(account.token), ...(options.contentType ? { 'Content-Type': options.contentType } : {}) },
     timeoutMs: options.timeoutMs ?? 15000,
     maxBytes: options.maxBytes,
-    signal: options.signal,
-  }) } catch (cause) { throw Object.assign(new WebRequestError(options.signal?.aborted ? 'ABORTED' : 'NETWORK', cause instanceof Error ? cause.message : String(cause)), { cause }) }
-  if ((await accountStore.read()).token !== account.token) throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已切换，旧请求已停止。')
+    signal,
+    redirect: 'manual',
+  }) } catch (cause) { throw Object.assign(new WebRequestError(signal.aborted ? 'ABORTED' : 'NETWORK', cause instanceof Error ? cause.message : String(cause)), { cause }) }
+  if (connection.aborted) throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已切换，旧请求已停止')
   if (res.status === 401) {
     setAccount({ ...account, token: '', expired: true })
     throw new WebRequestError('AUTH_REQUIRED', '网页版登录已失效，请重新登录', 401)
@@ -138,16 +222,17 @@ export async function authedRequest(path: string, options: {
 }
 
 export async function webAccountLines(path: string, body: string | undefined, signal: AbortSignal, onLine: (value: unknown) => void, idleMs?: number): Promise<void> {
-  const account = await accountStore.read()
-  if (!account.token || account.origin && account.origin !== WEB_BASE) throw new WebRequestError('AUTH_REQUIRED', '请先在设置中登录当前网站账号。', 401)
+  const account = getAccount()
+  if (!account.token) throw new WebRequestError('AUTH_REQUIRED', '请先在设置中登录当前网站账号', 401)
   if (!path.startsWith('/api/order-judge/')) throw new Error('INVALID_JUDGE_ENDPOINT')
+  const connection = accountConnection.signal
   try {
-    await netLines(WEB_BASE + path, { headers: requestHeaders(account.token), body, signal, idleMs }, value => {
-      if (accountStore.current().token !== account.token) throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已切换，旧响应已停止。')
+    await netLines(account.origin + path, { headers: requestHeaders(account.token), body, signal: AbortSignal.any([signal, connection]), idleMs }, value => {
+      if (connection.aborted) throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已切换，旧响应已停止')
       onLine(value)
     })
   } catch (error) {
-    if (error instanceof WebRequestError && error.status === 401 && (await accountStore.read()).token === account.token) {
+    if (error instanceof WebRequestError && error.status === 401 && !connection.aborted) {
       setAccount({ ...account, token: '', expired: true })
     }
     throw error
@@ -155,28 +240,34 @@ export async function webAccountLines(path: string, body: string | undefined, si
 }
 
 export function registerWebAccountIpc(): void {
-  ipcMain.handle('web-account:status', async () => {
-    const account = await accountStore.read()
-    return {
-      loggedIn: !!account.token,
-      username: account.username,
-      origin: WEB_BASE,
-      accountId: account.origin === WEB_BASE ? account.accountId : 0,
-      expired: account.expired,
+  ipcMain.handle('web-account:status', () => getStatus())
+  ipcMain.handle('web-account:set-environment', (_event, environment: DesktopDataEnvironment) => {
+    const profile = accountStore.current()
+    if (!profile.developmentOrigin || (environment !== 'production' && environment !== 'development')) throw new Error('数据环境无效')
+    if (profile.environment !== environment) {
+      accountStore.set({ ...profile, environment })
+      accountChanged()
     }
+    return getStatus()
   })
 
-  ipcMain.handle('web-account:login', async (_event, input: { username: string; password: string }) => {
+  ipcMain.handle('web-account:login', async (_event, input: { username: string; password: string; origin?: string }) => {
     const username = typeof input?.username === 'string' ? input.username.trim() : ''
     const password = typeof input?.password === 'string' ? input.password : ''
     if (!username || !password) throw new Error('请填写用户名和密码')
 
-    const res = await netRequest(`${WEB_BASE}/api/auth/login`, {
+    const { origin } = getAccount()
+    if (input.origin !== undefined && input.origin !== origin) throw new Error('数据环境已切换，请重新登录')
+    const connection = accountConnection.signal
+    const res = await netRequest(`${origin}/api/auth/login`, {
       method: 'POST',
       headers: requestHeaders(),
       body: JSON.stringify({ username, password }),
       timeoutMs: 15000,
+      signal: connection,
+      redirect: 'manual',
     })
+    if (connection.aborted) throw new Error('数据环境已切换，请重新登录')
     if (res.status !== 200) throw responseError(res, '登录失败')
 
     const token = sessionCookie(res)
@@ -184,22 +275,22 @@ export function registerWebAccountIpc(): void {
     if (!token) throw new Error('登录成功但没有收到会话令牌')
     const canonicalName = typeof body.username === 'string' ? body.username : username
     const accountId = typeof body.id === 'number' && Number.isSafeInteger(body.id) && body.id > 0 ? body.id : 0
-    setAccount({ token, username: canonicalName, origin: WEB_BASE, accountId, expired: false })
-    return { loggedIn: true, username: canonicalName, origin: WEB_BASE, accountId, expired: false }
+    setAccount({ token, username: canonicalName, origin, accountId, expired: false })
+    return getStatus()
   })
 
   ipcMain.handle('web-account:logout', async () => {
-    setAccount({ token: '', username: '', origin: '', accountId: 0, expired: false })
-    return { loggedIn: false, username: '', origin: WEB_BASE, accountId: 0, expired: false }
+    setAccount(normalizeAccount(undefined, getAccount().origin))
+    return getStatus()
   })
 
   ipcMain.handle('web-account:track-cover', async (_event, reference: string) => {
     const { origin, pathname, hash } = new URL(reference)
     const owner = Number(hash.match(/^#maple-account=([1-9]\d*)$/)?.[1])
-    if (origin !== new URL(WEB_BASE).origin || !/^\/api\/tracks\/-?[1-9]\d*\/cover-file$/.test(pathname) || !Number.isSafeInteger(owner)) {
+    if (origin !== getAccount().origin || !/^\/api\/tracks\/-?[1-9]\d*\/cover-file$/.test(pathname) || !Number.isSafeInteger(owner)) {
       throw new Error('网页版追番封面地址无效')
     }
-    const res = await authedRequest(pathname, { maxBytes: COVER_IMAGE_MAX_BYTES, accountId: owner })
+    const res = await authedRequest(pathname, { maxBytes: COVER_IMAGE_MAX_BYTES, accountId: owner, origin })
     if (res.status === 404) return undefined
     if (res.status !== 200) throw responseError(res, '读取网页版封面失败')
     const type = res.headers['content-type']

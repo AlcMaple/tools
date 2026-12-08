@@ -4,9 +4,11 @@ import { ipcErrMsg } from '../pages/homework/shared'
 const input = 'w-full rounded-lg border border-outline-variant/30 bg-surface-container px-3 py-2.5 text-sm text-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary'
 const button = 'min-h-11 rounded-lg px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70 disabled:opacity-50'
 
-export function DesktopAccountLoginDialog({ username: savedName, expired, onClose }: {
+export function DesktopAccountLoginDialog({ username: savedName, expired, origin, development, onClose }: {
   username?: string
   expired: boolean
+  origin?: string
+  development: boolean
   onClose: () => void
 }): JSX.Element {
   const [username, setUsername] = useState(savedName ?? '')
@@ -36,7 +38,7 @@ export function DesktopAccountLoginDialog({ username: savedName, expired, onClos
     setPending(true)
     setError('')
     try {
-      await window.webAccountApi.login({ username: username.trim(), password })
+      await window.webAccountApi.login({ username: username.trim(), password, origin })
       onClose()
     } catch (failure) {
       setError(ipcErrMsg(failure, '登录失败'))
@@ -55,9 +57,10 @@ export function DesktopAccountLoginDialog({ username: savedName, expired, onClos
     >
       <form onSubmit={event => void submit(event)} className="space-y-4 p-5 sm:p-6">
         <div className="space-y-1.5">
-          <h2 id={titleId} className="text-xl font-bold">{expired ? '重新登录番外小站' : '登录番外小站'}</h2>
+          <h2 id={titleId} className="text-xl font-bold">{expired ? '重新登录' : '登录'}{development ? '开发环境' : '番外小站'}</h2>
           <p id={descriptionId} className="text-sm leading-relaxed text-on-surface-variant">
-            {expired ? '重新登录后继续同步改动' : '使用网页版账号，自动同步追番、锦囊妙计和妙语库'}
+            {development ? `使用开发环境账号 · ${origin}`
+              : expired ? '重新登录后继续同步改动' : '使用网页版账号，自动同步追番、锦囊妙计和妙语库'}
           </p>
         </div>
         <label className="block space-y-1.5 text-sm">
