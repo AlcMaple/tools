@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="796" viewBox="0 0 960 796"
+     font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif"
+     role="img" aria-labelledby="title desc">
+  <title id="title">鉴赏神回从逐集排队改为批量保存</title>
+  <desc id="desc">前几次修复解决了连点丢标记、切页后旧标记复活和部分超时误报。这次把同一部番连续的修改按顺序合批，服务端为每批留下回执。以第 1 集已发出、随后连点第 2 和第 3 集为例，后两集共用一笔保存。丢回执就按原批核对，刷新同一标签页能接着保存，未解决的状态显示在弹窗标题旁。</desc>
+  <defs>
+    <path id="next" d="M0 0h18m-5-4 5 4-5 4" fill="none" stroke="#756f73" stroke-width="1.25"
+          stroke-linecap="round" stroke-linejoin="round"/>
+    <rect id="lit" width="32" height="24" rx="6" fill="#fff8e8" stroke="#d9bd85"/>
+  </defs>
+  <rect x="1" y="1" width="958" height="794" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+  <text x="28" y="40" font-size="19" font-weight="700" fill="#282529">鉴赏神回从逐集排队改为批量保存</text>
+  <text x="28" y="65" font-size="12.5" fill="#756f73">连点依然立即亮起，接连的修改合批发送。保存结果按这一批的回执核对，旧提示随已经解决的操作收起</text>
+
+  <text x="28" y="103" font-size="14" font-weight="700" fill="#282529">前几次分别修了什么</text>
+  <g id="history-clicks">
+    <rect x="28" y="119" width="292" height="92" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+    <text x="44" y="141" font-size="11" fill="#756f73">11 月 22 日</text>
+    <text x="44" y="163" font-size="12.5" font-weight="700" fill="#4a4450">连点时漏掉某一集</text>
+    <text x="44" y="184" font-size="11" fill="#4a4450">只提交被点到的集号和亮灭状态，</text>
+    <text x="44" y="200" font-size="11" fill="#4a4450">同页连点、两端分别标记都能保留</text>
+  </g>
+  <g id="history-return">
+    <rect x="334" y="119" width="292" height="92" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+    <text x="350" y="141" font-size="11" fill="#756f73">11 月 29 日</text>
+    <text x="350" y="163" font-size="12.5" font-weight="700" fill="#4a4450">切回追番，刚取消的集数又亮了</text>
+    <text x="350" y="184" font-size="11" fill="#4a4450">先把还在保存的取消叠加到上次结果，</text>
+    <text x="350" y="200" font-size="11" fill="#4a4450">切回来时就能看到自己刚点过的状态</text>
+  </g>
+  <g id="history-timeout">
+    <rect x="640" y="119" width="292" height="92" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+    <text x="656" y="141" font-size="11" fill="#7a6234">11 月 29 日</text>
+    <text x="656" y="163" font-size="12.5" font-weight="700" fill="#7a6234">写入超时，实际可能已保存</text>
+    <text x="656" y="184" font-size="11" fill="#7a6234">逐集回读核对，查到结果后确认保存</text>
+    <text x="656" y="200" font-size="11" fill="#7a6234">回读没赶上时，仍会弹出待确认提示</text>
+  </g>
+
+  <text x="28" y="246" font-size="14" font-weight="700" fill="#282529">同样连点三集，这次有什么变化</text>
+  <text x="28" y="269" font-size="12.5" fill="#756f73">回归场景 · 第 1 集的请求已经发出，紧接着点亮第 2 和第 3 集</text>
+  <g id="before">
+    <rect x="28" y="285" width="444" height="278" rx="10" fill="#fffdfd" stroke="#d99aa5"/>
+    <path d="M29 327v-32a9 9 0 0 1 9-9h424a9 9 0 0 1 9 9v32z" fill="#fdeef0"/>
+    <text x="46" y="311" font-size="12.5" font-weight="700" fill="#96434f">此前 · 逐集等回执</text>
+    <text x="46" y="350" font-size="12.5" font-weight="700" fill="#4a4450">画面上</text>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#7a6234">
+      <use href="#lit" x="112" y="333"/><text x="128" y="349">1</text>
+      <use href="#lit" x="151" y="333"/><text x="167" y="349">2</text>
+      <use href="#lit" x="190" y="333"/><text x="206" y="349">3</text>
+    </g>
+    <text x="235" y="349" font-size="11" fill="#756f73">「正在保存…」</text>
+    <rect x="46" y="369" width="408" height="50" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+    <text x="60" y="388" font-size="11" fill="#96434f">可能弹出「暂未确认是否保存，请稍后刷新核对」</text>
+    <text x="60" y="406" font-size="11" fill="#96434f">这时集号可能已经亮了，提示滞后于当前状态</text>
+    <path d="M46 434h408" stroke="#e2dcdf"/>
+    <text x="46" y="456" font-size="12.5" font-weight="700" fill="#4a4450">保存过程</text>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#4a4450">
+      <rect x="46" y="468" width="116" height="28" rx="7" fill="#f4f2f5" stroke="#c3bcc6"/><text x="104" y="486">第 1 集</text>
+      <rect x="192" y="468" width="116" height="28" rx="7" fill="#f4f2f5" stroke="#c3bcc6"/><text x="250" y="486">第 2 集</text>
+      <rect x="338" y="468" width="116" height="28" rx="7" fill="#f4f2f5" stroke="#c3bcc6"/><text x="396" y="486">第 3 集</text>
+    </g>
+    <use href="#next" x="168" y="482"/><use href="#next" x="314" y="482"/>
+    <text x="46" y="521" font-size="11" fill="#4a4450">后两集各等上一集写完，超时的操作还要再回读核对</text>
+    <text x="46" y="542" font-size="11" fill="#756f73">回读也没及时返回时，已保存的点亮也可能被提示待确认</text>
+  </g>
+  <g id="after">
+    <rect x="488" y="285" width="444" height="278" rx="10" fill="#fcfefc" stroke="#7fad91"/>
+    <path d="M489 327v-32a9 9 0 0 1 9-9h424a9 9 0 0 1 9 9v32z" fill="#edf7f1"/>
+    <text x="506" y="311" font-size="12.5" font-weight="700" fill="#316247">这次 · 接连的点击合成一批</text>
+    <text x="914" y="311" text-anchor="end" font-size="11" fill="#316247">12 月 8 日</text>
+    <text x="506" y="350" font-size="12.5" font-weight="700" fill="#4a4450">画面上</text>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#7a6234">
+      <use href="#lit" x="572" y="333"/><text x="588" y="349">1</text>
+      <use href="#lit" x="611" y="333"/><text x="627" y="349">2</text>
+      <use href="#lit" x="650" y="333"/><text x="666" y="349">3</text>
+    </g>
+    <text x="695" y="349" font-size="11" fill="#756f73">「正在保存…」</text>
+    <rect x="506" y="369" width="408" height="50" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+    <text x="520" y="388" font-size="11" fill="#316247">三集照样立即亮起，批次确认后，标题旁的提示收起</text>
+    <text x="520" y="406" font-size="11" fill="#316247">例如点亮被拒绝、随后取消已保存，最终显示取消状态</text>
+    <path d="M506 434h408" stroke="#e2dcdf"/>
+    <text x="506" y="456" font-size="12.5" font-weight="700" fill="#4a4450">保存过程</text>
+    <g text-anchor="middle" font-size="11" font-weight="700">
+      <rect x="506" y="468" width="150" height="28" rx="7" fill="#f4f2f5" stroke="#c3bcc6"/><text x="581" y="486" fill="#4a4450">第 1 集已发出</text>
+      <rect x="704" y="468" width="210" height="28" rx="7" fill="#eef4f8" stroke="#91adc1"/><text x="809" y="486" fill="#36566d">第 2、3 集合并保存</text>
+    </g>
+    <use href="#next" x="670" y="482"/>
+    <text x="506" y="521" font-size="11" fill="#36566d">后两集合成一笔，仍按点击顺序保存，实测总共写入两次</text>
+    <text x="506" y="542" font-size="11" fill="#756f73">标记和批次回执一起写入，两端各自修改的集数仍能保留</text>
+  </g>
+
+  <text x="28" y="601" font-size="14" font-weight="700" fill="#282529">遇到回执丢失、刷新或保存被拒绝</text>
+  <g id="case-receipt" fill="#36566d">
+    <rect x="28" y="618" width="292" height="105" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+    <text x="44" y="644" font-size="12.5" font-weight="700">已经保存，回执没收到</text>
+    <text x="44" y="668" font-size="11">按这一批的编号核对保存结果，</text>
+    <text x="44" y="686" font-size="11">已保存的批次再次到达，只回读当前结果，</text>
+    <text x="44" y="704" font-size="11">保留后来在网页上做的修改</text>
+  </g>
+  <g id="case-reload" fill="#36566d">
+    <rect x="334" y="618" width="292" height="105" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+    <text x="350" y="644" font-size="12.5" font-weight="700">还有一批没发出</text>
+    <text x="350" y="668" font-size="11">刷新同一标签页，接着保存待发的修改</text>
+    <text x="350" y="686" font-size="11">发出前断网，连回网络后继续保存</text>
+    <text x="350" y="704" font-size="11">关掉标签页会结束这次会话</text>
+  </g>
+  <g id="case-status" fill="#7a6234">
+    <rect x="640" y="618" width="292" height="105" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+    <text x="656" y="644" font-size="12.5" font-weight="700">还有改动需要确认</text>
+    <text x="656" y="668" font-size="11">弹窗标题旁显示「待确认」或「未保存」，</text>
+    <text x="656" y="686" font-size="11">点状态就能看原因，停在当前集数即可</text>
+    <text x="656" y="704" font-size="11">限流或服务端错误保留原来的原因</text>
+  </g>
+
+  <rect x="28" y="743" width="904" height="30" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+  <text x="44" y="762" font-size="11" fill="#316247">平时只需继续点集号。服务端确认保存后，弹窗里的保存提示会自行收起</text>
+</svg>

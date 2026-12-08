@@ -28,7 +28,6 @@ import type {
 } from './api'
 import { SOURCES, backfillTrack, deleteTrack, importTracksFromBgm, publishTrackAnime, putTrack, sourceById, uploadTrackCover } from './api'
 import { isRecentAir } from '../shared/anime-age'
-import { episodeLabel, specialAt } from '../shared/episode-layout'
 import type { GoodEpisodeEdit } from '../shared/good-episodes'
 import { isSharedAnimeId } from '../shared/shared-anime'
 import { auth, useAuth } from './auth'
@@ -47,6 +46,7 @@ import {
   runTracksMutation,
   runTrackMutation,
   saveTracksCache,
+  type GoodEpisodeSyncIssue,
 } from './tracksSync'
 import { STATUS_META, allTagsOf, mainStoryTrack, tagLimitToast } from './tracks/common'
 import { TrackCard } from './tracks/TrackCard'
@@ -134,6 +134,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const [confirming, setConfirming] = useState<number | null>(null)
   const [markingGood, setMarkingGood] = useState<number | null>(null)
   const [savingGoodEpisodes, setSavingGoodEpisodes] = useState<ReadonlySet<number>>(new Set())
+  const [goodEpisodeIssues, setGoodEpisodeIssues] = useState<ReadonlyMap<number, GoodEpisodeSyncIssue>>(new Map())
   const [writingReview, setWritingReview] = useState<number | null>(null)
   const [poster, setPoster] = useState<PosterInput | null>(null)
   const [posterBusy, setPosterBusy] = useState(false)
@@ -170,6 +171,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   useEffect(() => {
     if (!ready) return
     setSavingGoodEpisodes(new Set())
+    setGoodEpisodeIssues(new Map())
     if (!user) {
       setTracks([])
       setTracksError(null)
@@ -181,12 +183,19 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     setLoadProgress(null)
     const stopTracks = loadTracks(user.username, setTracks, setTracksError, setLoadProgress, saved => {
       setTracks(prev => prev ? mergeTrack(prev, saved) : prev)
-    }, (id, { goodEpisodes, goodEpisodeNotes }, saving) => {
+    }, (id, { goodEpisodes, goodEpisodeNotes }, saving, issue) => {
       setTracks(prev => prev && prev.map(track => track.bgmId === id ? { ...track, goodEpisodes, goodEpisodeNotes } : track))
       setSavingGoodEpisodes(prev => {
         if (prev.has(id) === saving) return prev
         const next = new Set(prev)
         if (saving) next.add(id)
+        else next.delete(id)
+        return next
+      })
+      setGoodEpisodeIssues(prev => {
+        if (prev.get(id) === issue) return prev
+        const next = new Map(prev)
+        if (issue) next.set(id, issue)
         else next.delete(id)
         return next
       })
@@ -295,26 +304,11 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const username = user?.username
   const editGoodEpisode = useCallback((track: Track, edit: GoodEpisodeEdit): boolean => {
     if (ownerId == null || !username || auth.user?.id !== ownerId) return false
-    const title = track.titleCn || track.title
-    const report = (reason: string): void => {
-      let subject: string
-      if (edit.kind === 'clear') subject = '清空神回标记'
-      else if (edit.kind === 'mark-range') subject = '点亮区间'
-      else {
-        const label = specialAt(track.episodeLayout, edit.episode)
-          ? episodeLabel(track.episodeLayout, edit.episode) : `第 ${edit.episode} 集`
-        const action = edit.kind === 'set-note' ? '保存备注' : edit.marked ? '点亮' : '取消点亮'
-        subject = `${label}${action}`
-      }
-      toast(`『${title}』${subject}：${reason}`, { err: true })
-    }
     if (navigator.onLine === false) {
-      report('没保存，网络已断开，请联网后重试')
+      setGoodEpisodeIssues(prev => new Map(prev).set(track.bgmId, { reason: '网络已断开', uncertain: false }))
       return false
     }
-    void runGoodEpisodeMutation(username, ownerId, track, edit).catch((error: Error) => {
-      if (auth.user?.id === ownerId) report(error.message)
-    })
+    runGoodEpisodeMutation(username, ownerId, track, edit)
     return true
   }, [ownerId, username])
 
@@ -775,6 +769,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
 
       {markingGoodTrack && (
         <GoodEpisodesModal key={markingGoodTrack.bgmId} t={markingGoodTrack} saving={savingGoodEpisodes.has(markingGoodTrack.bgmId)}
+          syncIssue={goodEpisodeIssues.get(markingGoodTrack.bgmId)}
           onEdit={editGoodEpisode} onClose={() => setMarkingGood(null)} />
       )}
 

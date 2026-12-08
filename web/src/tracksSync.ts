@@ -19,7 +19,7 @@ import {
 import { auth, type AuthUser } from './auth'
 import { cacheGet, cachePeek, cacheSet } from './dataCache'
 import { toast } from './Toast'
-import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import { applyGoodEpisodeEdit, applyGoodEpisodeEdits, GOOD_EPISODE_BATCH_SIZE, GOOD_EPISODE_RECEIPT_TTL_MS, parseGoodEpisodeBatch, type GoodEpisodeBatch, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
 
 const tracksKey = (username: string): string => `tracks:${username}`
 const tracksServerKey = (username: string): string => `tracksServer:${username}`
@@ -28,7 +28,7 @@ const TRACKS_STORAGE_PREFIX = 'mt_cache:'
 const REVISION_INTERVAL_MS = 3_000
 const LIFECYCLE_COALESCE_MS = 500
 const ADD_CHECK_WINDOW_MS = 120_000
-const GOOD_EPISODE_SAVE_TIMEOUT_MS = 6_000
+const GOOD_EPISODE_BATCH_MS = 75
 const addCheckKey = (ownerId: number): string => `mapletools-add-check:${ownerId}`
 
 function tracksSignature(tracks: Track[]): string {
@@ -40,12 +40,25 @@ interface TracksListener {
   onError?: (message: string | null) => void
   onProgress?: (progress: TracksLoadProgress | null) => void
   onTrackAdded?: (track: Track) => void
-  onGoodEpisodesChange?: (bgmId: number, marks: GoodEpisodeState, saving: boolean) => void
+  onGoodEpisodesChange?: (bgmId: number, marks: GoodEpisodeState, saving: boolean, issue?: GoodEpisodeSyncIssue) => void
 }
 
+export interface GoodEpisodeSyncIssue { reason: string; uncertain: boolean }
+
+type GoodEpisodeAttempt = readonly [GoodEpisodeEdit, GoodEpisodeSyncIssue | null]
+interface QueuedGoodEpisodes extends GoodEpisodeBatch { bgmId: number; queuedAt: number }
 interface PendingGoodEpisodeEdits {
   confirmed: GoodEpisodeState
+  optimistic: GoodEpisodeState
   edits: Set<GoodEpisodeEdit>
+  attempts: Map<GoodEpisodeEdit, GoodEpisodeSyncIssue | null>
+  collecting?: QueuedGoodEpisodes
+}
+
+interface GoodEpisodeJournal {
+  ownerId: number
+  entries: Map<string, QueuedGoodEpisodes>
+  scheduled: Set<string>
 }
 
 type TrackAccount = Pick<AuthUser, 'id' | 'username'>
@@ -64,6 +77,8 @@ interface TracksAccountState {
   /** 已排队或正在执行的写入总数。 */
   pendingWrites: number
   pendingGoodEpisodeEdits: Map<number, PendingGoodEpisodeEdits>
+  goodEpisodeIssues: Map<number, GoodEpisodeAttempt[]>
+  goodEpisodeJournal: GoodEpisodeJournal | null
   trackWriteTails: Map<number, Promise<void>>
   bulkWriteTail: Promise<void> | null
   searchWrites: Map<number, Promise<void>>
@@ -108,6 +123,8 @@ function stateFor(username: string): TracksAccountState {
     listeners: new Set(),
     pendingWrites: 0,
     pendingGoodEpisodeEdits: new Map(),
+    goodEpisodeIssues: new Map(),
+    goodEpisodeJournal: null,
     trackWriteTails: new Map(),
     bulkWriteTail: null,
     searchWrites: new Map(),
@@ -218,6 +235,13 @@ function applyServerSnapshot(state: TracksAccountState, snapshot: TracksSnapshot
   }
   saveTracksCache(state.username, snapshot.data)
   notifyData(state, snapshot.data)
+  for (const [bgmId, attempts] of state.goodEpisodeIssues) {
+    const track = snapshot.data.find(track => track.bgmId === bgmId)
+    if (track && unresolvedGoodEpisodes(track, attempts)) continue
+    state.goodEpisodeIssues.delete(bgmId)
+    if (track) publishGoodEpisodes(state, bgmId, track, false)
+  }
+  restoreQueuedGoodEpisodes(state, snapshot.data, true)
   finishAddCheck(state, snapshot)
   if (hadUnmergedAdds) notifyAdds(state)
   notifyError(state, null)
@@ -375,6 +399,11 @@ function startMonitor(state: TracksAccountState): void {
     if (document.visibilityState === 'visible') scheduleLifecycleRefresh(state)
   }
   const onPageShow = (): void => scheduleLifecycleRefresh(state)
+  const onOnline = (): void => {
+    const tracks = state.committedData ?? state.lastServerData ?? cachePeek<Track[]>(tracksKey(state.username))
+    if (tracks) restoreQueuedGoodEpisodes(state, tracks, false)
+    scheduleLifecycleRefresh(state)
+  }
   const storageKey = `${TRACKS_STORAGE_PREFIX}${tracksKey(state.username)}`
   const onStorage = (event: StorageEvent): void => {
     if (event.key !== storageKey) return
@@ -390,13 +419,13 @@ function startMonitor(state: TracksAccountState): void {
 
   window.addEventListener('focus', onFocus)
   window.addEventListener('pageshow', onPageShow)
-  window.addEventListener('online', onFocus)
+  window.addEventListener('online', onOnline)
   window.addEventListener('storage', onStorage)
   document.addEventListener('visibilitychange', onVisible)
   state.monitorCleanup = () => {
     window.removeEventListener('focus', onFocus)
     window.removeEventListener('pageshow', onPageShow)
-    window.removeEventListener('online', onFocus)
+    window.removeEventListener('online', onOnline)
     window.removeEventListener('storage', onStorage)
     document.removeEventListener('visibilitychange', onVisible)
     window.clearInterval(interval)
@@ -466,7 +495,9 @@ function queueTracksMutation<T>(
 }
 
 export function runTracksMutation<T>(username: string, mutate: () => Promise<T>): Promise<T> {
-  return queueTracksMutation(stateFor(username), null, mutate)
+  const state = stateFor(username)
+  for (const pending of state.pendingGoodEpisodeEdits.values()) pending.collecting = undefined
+  return queueTracksMutation(state, null, mutate)
 }
 
 export function mergeTrack(tracks: Track[], saved: Track): Track[] {
@@ -481,6 +512,8 @@ export function runTrackMutation(
   mutate: () => Promise<Track | void>,
 ): Promise<Track | void> {
   const state = stateFor(username)
+  const pending = state.pendingGoodEpisodeEdits.get(bgmId)
+  if (pending) pending.collecting = undefined
   return queueTracksMutation(state, bgmId, async () => {
     const saved = await mutate()
     if (state.addedWithoutSnapshot.delete(bgmId)) notifyAdds(state)
@@ -490,43 +523,163 @@ export function runTrackMutation(
   })
 }
 
-function visibleGoodEpisodes(pending: PendingGoodEpisodeEdits): GoodEpisodeState {
-  let marks = pending.confirmed
-  for (const edit of pending.edits) marks = applyGoodEpisodeEdit(marks, edit)
-  return marks
+function publishGoodEpisodes(state: TracksAccountState, id: number, marks: GoodEpisodeState, saving: boolean, issue?: GoodEpisodeSyncIssue): void {
+  for (const listener of state.listeners) listener.onGoodEpisodesChange?.(id, marks, saving, issue)
 }
 
-export async function runGoodEpisodeMutation(
+function unresolvedGoodEpisodes(marks: GoodEpisodeState, attempts: GoodEpisodeAttempt[]): GoodEpisodeSyncIssue | undefined {
+  const later: GoodEpisodeEdit[] = []
+  // 从最后一次操作往回看，只显示仍会改变最终状态的失败原因。
+  for (let index = attempts.length - 1; index >= 0; index--) {
+    const [edit, issue] = attempts[index]
+    const changed = issue ? applyGoodEpisodeEdit(marks, edit) : marks
+    if (changed !== marks) {
+      const intended = applyGoodEpisodeEdits(changed, later)
+      const without = applyGoodEpisodeEdits(marks, later)
+      if (JSON.stringify([intended.goodEpisodes, intended.goodEpisodeNotes]) !== JSON.stringify([without.goodEpisodes, without.goodEpisodeNotes])) return issue ?? undefined
+    }
+    later.unshift(edit)
+  }
+}
+
+const goodEpisodeJournalKey = (ownerId: number): string => `mapletools-good-episodes:${ownerId}`
+
+function goodEpisodeJournalFor(state: TracksAccountState, ownerId: number): GoodEpisodeJournal {
+  if (state.goodEpisodeJournal?.ownerId === ownerId) return state.goodEpisodeJournal
+  const journal: GoodEpisodeJournal = { ownerId, entries: new Map(), scheduled: new Set() }
+  try {
+    const raw: unknown = JSON.parse(sessionStorage.getItem(goodEpisodeJournalKey(ownerId)) ?? '[]')
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue
+        const { bgmId, queuedAt, id, edits } = item as Record<string, unknown>
+        if (typeof bgmId !== 'number' || !Number.isSafeInteger(bgmId) || bgmId === 0 || typeof queuedAt !== 'number'
+          || !Number.isSafeInteger(queuedAt) || queuedAt <= Date.now() - GOOD_EPISODE_RECEIPT_TTL_MS || queuedAt > Date.now()) continue
+        const batch = parseGoodEpisodeBatch(id, edits)
+        if (batch) journal.entries.set(batch.id, { ...batch, bgmId, queuedAt })
+      }
+    }
+  } catch { /* 浏览器禁用会话存储时，仍可在打开的页面内保存 */ }
+  state.goodEpisodeJournal = journal
+  return journal
+}
+
+function persistGoodEpisodeJournal(journal: GoodEpisodeJournal): void {
+  const key = goodEpisodeJournalKey(journal.ownerId)
+  try {
+    if (journal.entries.size) sessionStorage.setItem(key, JSON.stringify([...journal.entries.values()]))
+    else sessionStorage.removeItem(key)
+  } catch { /* 浏览器禁用会话存储时，仍可在打开的页面内保存 */ }
+}
+
+function addPendingGoodEpisodes(state: TracksAccountState, track: Track, edits: GoodEpisodeEdit[]): PendingGoodEpisodeEdits {
+  const bgmId = track.bgmId
+  const pending: PendingGoodEpisodeEdits = state.pendingGoodEpisodeEdits.get(bgmId) ?? {
+    confirmed: track, optimistic: track, edits: new Set(), attempts: new Map(state.goodEpisodeIssues.get(bgmId)),
+  }
+  state.goodEpisodeIssues.delete(bgmId)
+  for (const edit of edits) {
+    pending.edits.add(edit)
+    pending.attempts.set(edit, null)
+  }
+  state.pendingGoodEpisodeEdits.set(bgmId, pending)
+  pending.optimistic = applyGoodEpisodeEdits(pending.optimistic, edits)
+  publishGoodEpisodes(state, bgmId, pending.optimistic, true)
+  return pending
+}
+
+function restoreQueuedGoodEpisodes(state: TracksAccountState, tracks: Track[], authoritative: boolean): void {
+  const journal = state.goodEpisodeJournal
+  if (!journal?.entries.size || auth.user?.id !== journal.ownerId || navigator.onLine === false) return
+  for (const batch of journal.entries.values()) {
+    if (journal.scheduled.has(batch.id)) continue
+    const track = tracks.find(track => track.bgmId === batch.bgmId)
+    if (track) {
+      const confirmed = state.lastServerData?.find(track => track.bgmId === batch.bgmId) ?? track
+      const pending = addPendingGoodEpisodes(state, confirmed, batch.edits)
+      queueGoodEpisodeBatch(state, journal, pending, batch, performance.now())
+    } else if (authoritative) {
+      journal.entries.delete(batch.id)
+      persistGoodEpisodeJournal(journal)
+    }
+  }
+}
+
+export function runGoodEpisodeMutation(
   username: string, ownerId: number, track: Track, edit: GoodEpisodeEdit,
-): Promise<void> {
+): void {
   const state = stateFor(username)
   const bgmId = track.bgmId
-  const pending = state.pendingGoodEpisodeEdits.get(bgmId) ?? { confirmed: track, edits: new Set<GoodEpisodeEdit>() }
-  const publish = (): void => {
-    const marks = visibleGoodEpisodes(pending)
-    for (const listener of state.listeners) listener.onGoodEpisodesChange?.(bgmId, marks, pending.edits.size > 0)
+  const journal = goodEpisodeJournalFor(state, ownerId)
+  restoreQueuedGoodEpisodes(state, [track], false)
+  const pending = addPendingGoodEpisodes(state, track, [edit])
+  if (pending.collecting && pending.collecting.edits.length < GOOD_EPISODE_BATCH_SIZE) {
+    pending.collecting.edits.push(edit)
+    persistGoodEpisodeJournal(journal)
+    return
   }
-  pending.edits.add(edit)
-  state.pendingGoodEpisodeEdits.set(bgmId, pending)
-  publish()
+  const batch = { id: crypto.randomUUID(), bgmId, edits: [edit], queuedAt: Date.now() }
+  pending.collecting = batch
+  journal.entries.set(batch.id, batch)
+  persistGoodEpisodeJournal(journal)
+  queueGoodEpisodeBatch(state, journal, pending, batch, performance.now() + GOOD_EPISODE_BATCH_MS)
+}
 
-  try {
-    const { issue } = await queueTracksMutation(state, bgmId, async () => {
-      const result = await editTrackGoodEpisodes(bgmId, ownerId, edit, GOOD_EPISODE_SAVE_TIMEOUT_MS)
-      pending.confirmed = result.marks
-      if (state.addedWithoutSnapshot.delete(bgmId)) notifyAdds(state)
-      return result
-    }, (tracks, { marks, track: saved }) => {
-      if (saved) return mergeTrack(tracks, saved)
-      const { goodEpisodes, goodEpisodeNotes } = marks
-      return tracks.map(t => t.bgmId === bgmId ? { ...t, goodEpisodes, goodEpisodeNotes } : t)
-    })
-    if (issue) throw new Error(issue)
-  } finally {
-    pending.edits.delete(edit)
-    if (!pending.edits.size) state.pendingGoodEpisodeEdits.delete(bgmId)
-    publish()
-  }
+function queueGoodEpisodeBatch(
+  state: TracksAccountState, journal: GoodEpisodeJournal, pending: PendingGoodEpisodeEdits, batch: QueuedGoodEpisodes, sendAt: number,
+): void {
+  const { ownerId } = journal
+  const { bgmId } = batch
+  journal.scheduled.add(batch.id)
+  let deferred = false
+  void queueTracksMutation(state, bgmId, async () => {
+    const wait = sendAt - performance.now()
+    if (wait > 0) await new Promise(resolve => window.setTimeout(resolve, wait))
+    if (pending.collecting === batch) pending.collecting = undefined
+    if (auth.user?.id !== ownerId) {
+      deferred = true
+      return { reason: '账号已变化，请重新打开这页', uncertain: false } as const
+    }
+    if (navigator.onLine === false) {
+      deferred = true
+      return { reason: '网络恢复后继续保存', uncertain: true } as const
+    }
+    return editTrackGoodEpisodes(bgmId, ownerId, batch)
+  }, (tracks, result) => {
+    const marks = 'receipt' in result ? result.receipt.marks : 'marks' in result ? result.marks : undefined
+    if (!marks) return tracks
+    return tracks.map(t => t.bgmId === bgmId ? { ...t, ...marks } : t)
+  }).then(result => {
+    if ('receipt' in result) {
+      pending.confirmed = result.receipt.marks
+      const added = state.addedWithoutSnapshot.get(bgmId)
+      if (added) state.addedWithoutSnapshot.set(bgmId, { ...added, ...pending.confirmed })
+      for (const { index, reason } of result.receipt.rejected) {
+        const failed = batch.edits[index]
+        if (failed) pending.attempts.set(failed, { reason, uncertain: false })
+      }
+    } else {
+      if ('marks' in result && result.marks) pending.confirmed = result.marks
+      for (const failed of batch.edits) pending.attempts.set(failed, result)
+    }
+  }).catch(error => {
+    reportError(error)
+    for (const failed of batch.edits) pending.attempts.set(failed, { reason: '未收到保存回执', uncertain: true })
+  }).finally(() => {
+    journal.scheduled.delete(batch.id)
+    if (!deferred) journal.entries.delete(batch.id)
+    persistGoodEpisodeJournal(journal)
+    for (const saved of batch.edits) pending.edits.delete(saved)
+    const saving = pending.edits.size > 0
+    const marks = pending.optimistic = applyGoodEpisodeEdits(pending.confirmed, pending.edits)
+    const attempts = saving ? [] : [...pending.attempts]
+    const issue = unresolvedGoodEpisodes(marks, attempts)
+    if (!saving) {
+      state.pendingGoodEpisodeEdits.delete(bgmId)
+      if (issue) state.goodEpisodeIssues.set(bgmId, attempts)
+    }
+    publishGoodEpisodes(state, bgmId, marks, saving, issue)
+  })
 }
 
 export function watchSearchTrackAdds(account: TrackAccount, onChange: AddListener): () => void {
@@ -588,6 +741,8 @@ export function runSearchTrackAdd(account: TrackAccount, hit: AnimeHit): void {
   }
 
   const previous = [state.trackWriteTails.get(id), state.bulkWriteTail].filter(Boolean)
+  const pending = state.pendingGoodEpisodeEdits.get(id)
+  if (pending) pending.collecting = undefined
   beginWrite(state)
   const result = (previous.length ? Promise.all(previous).then(send) : send()).finally(() => {
     state.searchWrites.delete(id)
@@ -611,7 +766,10 @@ export function loadTracks(
   const key = tracksKey(username)
   const state = stateFor(username)
   const account = auth.user
-  if (account?.username === username) addRecoveryFor(state, account.id)
+  if (account?.username === username) {
+    addRecoveryFor(state, account.id)
+    goodEpisodeJournalFor(state, account.id)
+  }
   const listener = { onData, onError, onProgress, onTrackAdded, onGoodEpisodesChange }
   state.listeners.add(listener)
   // 重启前未完成的乐观写入可能留在普通缓存里；有权威快照时优先展示它。
@@ -621,14 +779,19 @@ export function loadTracks(
     // 切回追番可能只拿到上一批回执，仍要把同番待保存的标记叠在最后确认的状态上。
     const pending = state.pendingGoodEpisodeEdits.get(track.bgmId)
     if (!pending) return track
-    const { goodEpisodes, goodEpisodeNotes } = visibleGoodEpisodes(pending)
+    const { goodEpisodes, goodEpisodeNotes } = pending.optimistic
     return { ...track, goodEpisodes, goodEpisodeNotes }
   }) : initial)
   if (!state.committedData && !state.lastServerData) {
     for (const track of state.addedWithoutSnapshot.values()) onTrackAdded?.(track)
   }
+  if (cached) restoreQueuedGoodEpisodes(state, cached, false)
   if (onGoodEpisodesChange) {
-    for (const [bgmId, pending] of state.pendingGoodEpisodeEdits) onGoodEpisodesChange(bgmId, visibleGoodEpisodes(pending), true)
+    for (const [bgmId, pending] of state.pendingGoodEpisodeEdits) onGoodEpisodesChange(bgmId, pending.optimistic, true)
+    for (const track of initial ?? []) {
+      const attempts = state.goodEpisodeIssues.get(track.bgmId)
+      if (attempts) onGoodEpisodesChange(track.bgmId, track, false, unresolvedGoodEpisodes(track, attempts))
+    }
   }
   onProgress?.(state.progress)
   startMonitor(state)

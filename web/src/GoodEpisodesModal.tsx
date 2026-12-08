@@ -15,6 +15,7 @@ import { fetchTrackChapters, type Track } from './api'
 import { EpisodeChapterContent, EpisodeGrid, EpisodeMarkAction } from './tracks/EpisodeGrid'
 import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit } from '../shared/good-episodes'
 import { Ic } from './SketchIcon'
+import { toast } from './Toast'
 import { episodeChapter, episodeLabel, specialAt, type EpisodeDetails } from '../shared/episode-layout'
 
 type ViewMode = 'all' | 'marked'
@@ -95,11 +96,13 @@ function ClearEpisodeMarksDialog({ count, onCancel, onConfirm }: {
 export function GoodEpisodesModal({
   t,
   saving,
+  syncIssue,
   onEdit,
   onClose,
 }: {
   t: Track
   saving: boolean
+  syncIssue?: { reason: string; uncertain: boolean }
   onEdit: (track: Track, edit: GoodEpisodeEdit) => boolean
   onClose: () => void
 }): JSX.Element {
@@ -246,6 +249,7 @@ export function GoodEpisodesModal({
   }, [flushNote])
 
   const title = t.titleCn || t.title
+  const syncLabel = syncIssue?.uncertain ? '待确认' : '未保存'
 
   return (
     <div
@@ -263,7 +267,12 @@ export function GoodEpisodesModal({
         <h3 className="dlg-title ge-title">
           <Ic name="star" cls="ic ic-sm ge-star" />
           鉴赏神回
-          <span className="ge-save-state" role="status">{saving ? '正在保存…' : ''}</span>
+          <span className="ge-save-state" role="status">{saving ? '正在保存…' : syncIssue ? (
+            <button type="button" className="ge-save-issue" aria-label={`${syncLabel}，${syncIssue.reason}`}
+              onClick={() => toast(syncIssue.reason, { err: !syncIssue.uncertain })}>
+              {syncLabel}
+            </button>
+          ) : ''}</span>
         </h3>
         <p className="dlg-sub">
           『{title}』

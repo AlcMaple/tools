@@ -84,6 +84,16 @@ db.exec(`
     UNIQUE(user_id, bgm_id),
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS good_episode_receipts (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    bgm_id      INTEGER NOT NULL,
+    batch_id    TEXT NOT NULL,
+    digest      TEXT NOT NULL,
+    rejected    TEXT NOT NULL,
+    saved_at    INTEGER NOT NULL,
+    PRIMARY KEY (user_id, bgm_id, batch_id)
+  );
+  CREATE INDEX IF NOT EXISTS good_episode_receipts_saved ON good_episode_receipts(saved_at);
 `)
 
 // BGM 在线搜索候选的共享补充表。只有用户**确实新增追番**时才写，单纯搜索不落库；

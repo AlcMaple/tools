@@ -1,8 +1,8 @@
-import { fetchApi, readApi } from './request'
+import { fetchApi, readApi, RequestTransportError } from './request'
 import type { DownloadPanelData, DownloadResults, DownloadSource, ManualDownloads } from '../shared/catalog-downloads'
 import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
 import type { CatalogPosition } from '../shared/catalog-position'
-import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import type { GoodEpisodeBatch, GoodEpisodeReceipt, GoodEpisodeState } from '../shared/good-episodes'
 import type { EpisodeDetails, EpisodeLayout } from '../shared/episode-layout'
 // 前端与后端 server/bgm/calendar.ts 的返回结构对应。网页版前端不共享后端代码（后端有
 // undici 等 Node 依赖，不能进浏览器包），这里独立声明一份同形状类型。
@@ -500,7 +500,19 @@ export class SearchTrackAddHttpError extends Error {
   }
 }
 
-let activeAddKeepaliveBytes = 0
+let activeTrackKeepaliveBytes = 0
+
+async function keepTrackWriteAlive<T>(body: string, send: (keepalive: boolean) => Promise<T>): Promise<T> {
+  const bytes = new TextEncoder().encode(body).length
+  // keepalive 共用浏览器的 64 KiB 在途限额，留出余量给其他请求。
+  const keepalive = activeTrackKeepaliveBytes + bytes <= 48 * 1024
+  if (keepalive) activeTrackKeepaliveBytes += bytes
+  try {
+    return await send(keepalive)
+  } finally {
+    if (keepalive) activeTrackKeepaliveBytes -= bytes
+  }
+}
 
 export async function addSearchTrack(
   expectedOwner: number,
@@ -511,12 +523,7 @@ export async function addSearchTrack(
     expectedOwner, bgmId: hit.bgmId, title: hit.name, titleCn: hit.nameCn,
     airDate: hit.date, score: hit.score, searchAdditionToken: hit.searchAdditionToken, ...calendar,
   })
-  const bytes = new TextEncoder().encode(body).length
-  // keepalive 共用浏览器的 64 KiB 在途限额；给其他请求留余量，超出时仍正常发请求。
-  const keepalive = activeAddKeepaliveBytes + bytes <= 48 * 1024
-  if (keepalive) activeAddKeepaliveBytes += bytes
-  try {
-    return await readApi('/api/tracks/add', {
+  return keepTrackWriteAlive(body, keepalive => readApi('/api/tracks/add', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive,
     }, async response => {
       if (!response.ok) {
@@ -530,51 +537,59 @@ export async function addSearchTrack(
       const track = await response.json() as Track
       if (track?.bgmId !== hit.bgmId || !track.status) throw new Error('加番回执不完整')
       return track
-    })
-  } finally {
-    if (keepalive) activeAddKeepaliveBytes -= bytes
-  }
+    }))
 }
 
 export async function fetchTrackChapters(bgmId: number, signal: AbortSignal): Promise<EpisodeDetails> {
   return json<EpisodeDetails>(await fetchApi(`/api/tracks/${bgmId}/chapters`, { signal }, 10_000))
 }
 
-export async function editTrackGoodEpisodes(
-  bgmId: number, ownerId: number, edit: GoodEpisodeEdit, timeoutMs: number,
-): Promise<{ marks: GoodEpisodeState; track?: Track; issue?: string }> {
-  if (navigator.onLine === false) throw new Error('没保存，网络已断开，请联网后重试')
-  const url = `/api/tracks/${bgmId}/good-episodes`
-  let rejected = false
-  let failure: unknown
-  try {
-    const response = await fetchApi(url, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ownerId, edit }),
-    }, timeoutMs)
-    rejected = response.status >= 400 && response.status < 500 && response.status !== 408
-    const track = await json<Track>(response)
-    if (track?.bgmId !== bgmId || !Array.isArray(track.goodEpisodes) || !track.goodEpisodeNotes) throw new Error('保存回执不完整')
-    return { marks: track, track }
-  } catch (error) {
-    failure = error
-  }
-  const detail = failure instanceof Error ? failure.message : String(failure)
-  if (rejected) throw new Error(`没保存，${detail}`, { cause: failure })
+type GoodEpisodeSaveResult = { receipt: GoodEpisodeReceipt } | { reason: string; marks?: GoodEpisodeState; uncertain: boolean }
 
-  // 响应丢失时事务可能已提交，回读实际标记才能判断，重复写会覆盖用户之后的操作。
-  let marks: GoodEpisodeState
+export async function editTrackGoodEpisodes(
+  bgmId: number, ownerId: number, batch: GoodEpisodeBatch, timeoutMs = 30_000,
+): Promise<GoodEpisodeSaveResult> {
+  const offline = (): boolean => navigator.onLine === false
+  if (offline()) return { reason: '网络已断开', uncertain: false }
+  const url = `/api/tracks/${bgmId}/good-episodes`
+  const body = JSON.stringify({ ownerId, batchId: batch.id, edits: batch.edits })
+  let status = 0
+  const send = (): Promise<GoodEpisodeReceipt> => keepTrackWriteAlive(body, keepalive => readApi(url, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body, keepalive,
+  }, async response => {
+    status = response.status
+    const receipt = await json<GoodEpisodeReceipt>(response)
+    if (!Array.isArray(receipt?.marks?.goodEpisodes) || !receipt.marks.goodEpisodeNotes || !Array.isArray(receipt.rejected)) {
+      throw new Error('保存回执不完整')
+    }
+    return receipt
+  }, timeoutMs))
+  const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
+  const rejected = (): boolean => status >= 400 && status < 500 && status !== 408
+
   try {
-    marks = await json<GoodEpisodeState>(await fetchApi(`${url}?ownerId=${ownerId}`, { cache: 'no-store' }, 2_000))
-    if (!Array.isArray(marks?.goodEpisodes) || !marks.goodEpisodeNotes) throw new Error('标记读取不完整')
+    return { receipt: await send() }
   } catch (error) {
-    throw new Error('暂未确认是否保存，请稍后刷新核对', { cause: new AggregateError([failure, error]) })
+    if (rejected()) return { reason: message(error), uncertain: false }
+    let marks: GoodEpisodeState | undefined
+    if (!offline()) {
+      try {
+        const check = await readApi(`${url}?ownerId=${ownerId}&batchId=${batch.id}`, { cache: 'no-store' },
+          json<{ marks: GoodEpisodeState; rejected: GoodEpisodeReceipt['rejected'] | null }>, timeoutMs)
+        if (Array.isArray(check?.marks?.goodEpisodes) && check.marks.goodEpisodeNotes) {
+          if (Array.isArray(check.rejected)) return { receipt: { marks: check.marks, rejected: check.rejected } }
+          marks = check.marks
+        }
+      } catch { /* readApi 已记录失败，后续校验仍等待权威快照 */ }
+      // 只有传输层没收到 HTTP 状态时重送一次，同一编号的回执让它无法覆盖更新的修改。
+      if (marks && status === 0 && error instanceof RequestTransportError && !offline()) {
+        try { return { receipt: await send() } } catch (retryError) {
+          return { marks, reason: message(retryError), uncertain: !rejected() }
+        }
+      }
+    }
+    return { marks, reason: message(error), uncertain: true }
   }
-  const matches = edit.kind === 'set-note'
-    ? marks.goodEpisodes.includes(edit.episode) && (marks.goodEpisodeNotes[edit.episode] ?? '') === edit.text.trim()
-    : applyGoodEpisodeEdit(marks, edit) === marks
-  return { marks, issue: matches ? undefined : `暂未确认保存，${detail}` }
 }
 
 export async function backfillTrack(customBgmId: number, bgmId: number, expectedOwner?: number): Promise<Track> {

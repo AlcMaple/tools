@@ -68,6 +68,31 @@ try {
   assert.equal((await edit(103, fixture.alice, { kind: 'mark-range', start: 999, end: 1002 }, cookie)).status, 200)
   assert.equal(rev(), before)
   console.log('PASS 新接口保留账号校验，不复活已删条目，重复目标状态不增加版本号')
+
+  const batchId = '5d384d9a-9ec2-4c1f-8499-a70fa6315347'
+  const patch = (id: string, edits: unknown[], ownerId = fixture.alice) => fixture.originalFetch(`${fixture.origin}/api/tracks/102/good-episodes`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ ownerId, batchId: id, edits }),
+  })
+  const changes = [
+    { kind: 'set-mark', episode: 9, marked: true },
+    { kind: 'mark-range', start: 11, end: 1200 },
+    { kind: 'set-note', episode: 9, text: '连点备注' },
+  ]
+  assert.equal((await patch(batchId, changes, fixture.bob)).status, 409)
+  const receipt = await (await patch(batchId, changes)).json()
+  const rejected = [{ index: 1, reason: '所选区间超出了可标记集数' }]
+  assert.deepEqual(receipt, { marks: { goodEpisodes: [3, 6, 9], goodEpisodeNotes: { 9: '连点备注' } }, rejected })
+  assert.equal(rev(), before + 1, 'batch changes bump the revision only once')
+  assert.equal((await edit(102, fixture.alice, { kind: 'set-mark', episode: 9, marked: false }, cookie)).status, 200)
+  const remaining = { goodEpisodes: [3, 6], goodEpisodeNotes: {} }
+  assert.deepEqual(await (await patch(batchId, changes)).json(), { marks: remaining, rejected })
+  assert.equal(rev(), before + 2, 'replaying a committed batch must not overwrite a newer edit')
+  assert.equal((await patch(batchId, changes.slice(0, 1))).status, 409)
+  const readReceipt = (ownerId: number) => fixture.originalFetch(`${verify}${ownerId}&batchId=${batchId}`, { headers: { Cookie: cookie } })
+  assert.deepEqual(await (await readReceipt(fixture.alice)).json(), { marks: remaining, rejected })
+  assert.equal((await readReceipt(fixture.bob)).status, 409)
+  console.log('PASS 批次按顺序保存，单项无效不影响其他修改，迟到重发只回读当前结果')
 } finally {
   await fixture.close()
   rmSync(profile, { recursive: true, force: true })

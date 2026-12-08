@@ -36,13 +36,15 @@ try {
   await check('神回写入超时后只读取一次，查到已落库就确认成功', async () => {
     const requests: string[] = []
     const marks = { goodEpisodes: [253], goodEpisodeNotes: {} }
+    const batch = { id: 'd9ee709f-4d44-4837-864b-fd11486a118f', edits: [{ kind: 'set-mark', episode: 253, marked: true }] } as const
+    const receipt = { marks, rejected: [] }
     globalThis.fetch = async (url, init) => {
       requests.push(`${init?.method ?? 'GET'} ${url}`)
-      if (init?.method !== 'PATCH') return Response.json(marks)
+      if (init?.method !== 'PATCH') return Response.json(receipt)
       return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)))
     }
-    assert.deepEqual(await editTrackGoodEpisodes(1, 2, { kind: 'set-mark', episode: 253, marked: true }, 15), { marks, issue: undefined })
-    assert.deepEqual(requests, ['PATCH /api/tracks/1/good-episodes', 'GET /api/tracks/1/good-episodes?ownerId=2'])
+    assert.deepEqual(await editTrackGoodEpisodes(1, 2, { ...batch, edits: [...batch.edits] }, 15), { receipt })
+    assert.deepEqual(requests, ['PATCH /api/tracks/1/good-episodes', `GET /api/tracks/1/good-episodes?ownerId=2&batchId=${batch.id}`])
   })
   await check('取消旧请求保留 AbortError，不冒充网络错误', async () => {
     const controller = new AbortController()

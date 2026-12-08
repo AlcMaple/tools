@@ -2994,6 +2994,14 @@ body[data-auth='out'] .track-btn { display: none; }
   color: var(--ink-sub);
   font: 12px var(--font-body);
 }
+.ge-save-issue {
+  min-height: 32px;
+  padding-inline: 6px;
+  margin-inline-start: -6px;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .ge-dlg .dlg-sub { flex: none; overflow-wrap: anywhere; }
 .ge-hint { display: block; margin-top: 4px; color: var(--ink-faint); }
 

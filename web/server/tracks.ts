@@ -6,11 +6,12 @@ import { Hono } from 'hono'
 import { stream } from 'hono/streaming'
 import type { Context } from 'hono'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { isRecentAir } from '../shared/anime-age'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../shared/cover-image'
 import { isCatalogAnimeId, isPrivateAnimeId, isSharedAnimeId, sharedAnimeIdFor, type SharedAnimeFields } from '../shared/shared-anime'
-import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_NOTE_MAX_LENGTH, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_RECEIPT_TTL_MS, isGoodEpisodeBatchId, parseGoodEpisodeBatch, parseGoodEpisodeEdit, type GoodEpisodeReceipt, type GoodEpisodeState } from '../shared/good-episodes'
 import { chapterIndex, episodeDetailsOf, epsOf } from './bgm/anime-index'
 import type { EpisodeLayout } from '../shared/episode-layout'
 import { getCalendarMetadata, type CalendarMetadata } from './bgm/calendar'
@@ -131,23 +132,6 @@ function normalizeGoodEpisodeNotes(input: unknown, eps: number[]): Record<number
 function readGoodEpisodes(extra: Record<string, unknown>): GoodEpisodeState {
   const goodEpisodes = normalizeGoodEpisodes(extra.goodEpisodes)
   return { goodEpisodes, goodEpisodeNotes: normalizeGoodEpisodeNotes(extra.goodEpisodeNotes, goodEpisodes) }
-}
-
-function parseGoodEpisodeEdit(raw: unknown): GoodEpisodeEdit | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const { kind, episode, marked, text, start, end } = raw as Record<string, unknown>
-  if (kind === 'clear') return { kind }
-  if (kind === 'mark-range') {
-    if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
-      || start < 1 || end < start || end - start >= MAX_EXTRA_BYTES / 2) return null
-    return { kind, start, end }
-  }
-  if (typeof episode !== 'number' || !Number.isSafeInteger(episode) || episode < 1) return null
-  if (kind === 'set-mark' && typeof marked === 'boolean') return { kind, episode, marked }
-  if (kind === 'set-note' && typeof text === 'string' && text.length <= GOOD_EPISODE_NOTE_MAX_LENGTH) {
-    return { kind, episode, text }
-  }
-  return null
 }
 
 const parseList = (s: string): string[] => {
@@ -1468,6 +1452,12 @@ tracks.get('/:bgmId/chapters', async c => {
   return c.json(episodeDetailsOf(id))
 })
 
+const goodEpisodeReceiptStmt = db.prepare('SELECT digest, rejected FROM good_episode_receipts WHERE user_id=? AND bgm_id=? AND batch_id=?')
+const saveGoodEpisodeReceiptStmt = db.prepare('INSERT INTO good_episode_receipts (user_id, bgm_id, batch_id, digest, rejected, saved_at) VALUES (?,?,?,?,?,?)')
+const pruneGoodEpisodeReceiptsStmt = db.prepare('DELETE FROM good_episode_receipts WHERE saved_at < ?')
+const readGoodEpisodeReceipt = (uid: number, bgmId: number, batchId: string) =>
+  goodEpisodeReceiptStmt.get(uid, bgmId, batchId) as { digest: string; rejected: string } | undefined
+
 tracks.get('/:bgmId/good-episodes', async (c) => {
   const uid = await requireUid(c)
   if (!uid) return c.json({ error: '未登录' }, 401)
@@ -1477,8 +1467,12 @@ tracks.get('/:bgmId/good-episodes', async (c) => {
   if (!Number.isInteger(bgmId) || bgmId === 0) return c.json({ error: 'bgmId 不合法' }, 400)
   c.header('Cache-Control', 'no-store')
   const row = oneStmt.get(uid, bgmId) as TrackRow | undefined
-  if (!row) return c.json({ goodEpisodes: [], goodEpisodeNotes: {} })
-  return c.json(readGoodEpisodes(parseExtra(row.extra)))
+  const marks = row ? readGoodEpisodes(parseExtra(row.extra)) : { goodEpisodes: [], goodEpisodeNotes: {} }
+  const batchId = c.req.query('batchId')
+  if (batchId === undefined) return c.json(marks)
+  if (!isGoodEpisodeBatchId(batchId)) return c.json({ error: '保存编号不正确' }, 400)
+  const receipt = readGoodEpisodeReceipt(uid, bgmId, batchId)
+  return c.json({ marks, rejected: receipt ? JSON.parse(receipt.rejected) as GoodEpisodeReceipt['rejected'] : null })
 })
 
 tracks.patch('/:bgmId/good-episodes', async (c) => {
@@ -1489,34 +1483,63 @@ tracks.patch('/:bgmId/good-episodes', async (c) => {
 
   const body: unknown = await c.req.json().catch(() => null)
   if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '鉴赏神回请求格式不正确' }, 400)
-  const { ownerId, edit: raw } = body as Record<string, unknown>
-  const edit = parseGoodEpisodeEdit(raw)
-  if (!Number.isSafeInteger(ownerId) || !edit) return c.json({ error: '鉴赏神回请求格式不正确' }, 400)
+  const { ownerId, edit, batchId, edits: rawEdits } = body as Record<string, unknown>
+  const batched = batchId !== undefined || rawEdits !== undefined
+  if (!Number.isSafeInteger(ownerId)) return c.json({ error: '鉴赏神回请求格式不正确' }, 400)
   if (ownerId !== uid) return c.json({ error: '账号已变化，请重新打开这页' }, 409)
+  const batch = batched ? parseGoodEpisodeBatch(batchId, rawEdits) : null
+  const single = batched ? null : parseGoodEpisodeEdit(edit)
+  const edits = batch?.edits ?? (single ? [single] : null)
+  if (!edits) return c.json({ error: '鉴赏神回请求格式不正确' }, 400)
+  const id = batch?.id
+  const digest = id ? createHash('sha256').update(JSON.stringify(edits)).digest('hex') : ''
+  c.header('Cache-Control', 'no-store')
 
   const result = db.transaction(() => {
     const row = oneStmt.get(uid, bgmId) as TrackRow | undefined
-    if (!row) return { kind: 'missing' } as const
-    // 拿到写锁后再读当前标记；另一页刚保存的其他集和备注不应被本页旧快照覆盖。
-    const extra = parseExtra(row.extra)
+    const extra = row ? parseExtra(row.extra) : {}
     const previous = readGoodEpisodes(extra)
-    if (edit.kind === 'mark-range' && edit.end > goodEpisodeLimit(row.total_episodes, row.episode, previous.goodEpisodes)) {
-      return { kind: 'range-out-of-bounds' } as const
+    const receipt = id ? readGoodEpisodeReceipt(uid, bgmId, id) : undefined
+    if (receipt) {
+      if (receipt.digest !== digest) return { kind: 'conflict' } as const
+      return { kind: 'saved', marks: previous, rejected: JSON.parse(receipt.rejected) as GoodEpisodeReceipt['rejected'], row } as const
     }
-    const next = applyGoodEpisodeEdit(previous, edit)
-    if (next === previous) return { kind: 'saved', row } as const
-    const encoded = JSON.stringify({ ...extra, ...next })
-    if (encoded.length > MAX_EXTRA_BYTES) return { kind: 'too-large' } as const
+    if (!row) return { kind: 'missing' } as const
+    // 同一个写事务里按点击顺序合入差量，并留下批次回执。重送已提交的批次只读取当前标记。
+    let marks = previous
+    let encoded = row.extra
+    const rejected: GoodEpisodeReceipt['rejected'] = []
+    for (const [index, edit] of edits.entries()) {
+      if (edit.kind === 'mark-range' && edit.end > goodEpisodeLimit(row.total_episodes, row.episode, marks.goodEpisodes)) {
+        rejected.push({ index, reason: '所选区间超出了可标记集数' })
+        continue
+      }
+      const next = applyGoodEpisodeEdit(marks, edit)
+      if (next === marks) continue
+      const candidate = JSON.stringify({ ...extra, ...next })
+      if (candidate.length > MAX_EXTRA_BYTES) {
+        rejected.push({ index, reason: '鉴赏神回数据过大' })
+        continue
+      }
+      marks = next
+      encoded = candidate
+    }
     const updatedAt = Date.now()
+    if (id) {
+      pruneGoodEpisodeReceiptsStmt.run(updatedAt - GOOD_EPISODE_RECEIPT_TTL_MS)
+      saveGoodEpisodeReceiptStmt.run(uid, bgmId, id, digest, JSON.stringify(rejected), updatedAt)
+    }
+    if (encoded === row.extra) return { kind: 'saved', marks, rejected, row } as const
     updateExtraStmt.run(encoded, updatedAt, uid, bgmId)
     bumpRev(uid)
-    return { kind: 'saved', row: { ...row, extra: encoded, updated_at: updatedAt } } as const
+    return { kind: 'saved', marks, rejected, row: { ...row, extra: encoded, updated_at: updatedAt } } as const
   }).immediate()
 
   if (result.kind === 'missing') return c.json({ error: '这部番已不在手帐里' }, 404)
-  if (result.kind === 'range-out-of-bounds') return c.json({ error: '所选区间超出了可标记集数' }, 400)
-  if (result.kind === 'too-large') return c.json({ error: '鉴赏神回数据过大' }, 400)
-  return c.json(toJson(result.row))
+  if (result.kind === 'conflict') return c.json({ error: '保存编号已用于其他改动' }, 409)
+  if (id) return c.json({ marks: result.marks, rejected: result.rejected } satisfies GoodEpisodeReceipt)
+  if (result.rejected.length) return c.json({ error: result.rejected[0].reason }, 400)
+  return result.row ? c.json(toJson(result.row)) : c.json({ error: '这部番已不在手帐里' }, 404)
 })
 
 /** 本地上传封面的读取端。要登录、且只能读自己那份 —— uid 从会话拿，不信路径。 */
