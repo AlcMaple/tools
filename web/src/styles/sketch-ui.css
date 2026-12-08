@@ -2982,6 +2982,7 @@ body[data-auth='out'] .track-btn { display: none; }
 
 /* ── 鉴赏神回弹窗（GoodEpisodesModal）───────────────────────────────────────── */
 .ge-dlg { width: min(510px, 100%); display: flex; flex-direction: column; overflow: hidden; }
+.ge-header, .ge-heading { display: flex; flex: none; flex-direction: column; min-width: 0; }
 .ge-title { position: relative; display: flex; flex: none; align-self: flex-start; align-items: center; gap: 6px; padding-right: 0; }
 .ge-star { color: var(--gold); }
 .ge-save-state {
@@ -3034,6 +3035,7 @@ body[data-auth='out'] .track-btn { display: none; }
 .ge-view-btn.on { background: var(--gold-hl); color: var(--gold); }
 .ge-view-count { font-size: 11px; opacity: .7; }
 
+.ge-content { position: relative; display: flex; flex-direction: column; min-height: 0; }
 .ge-body { display: flex; flex-direction: column; min-height: 0; max-height: 42vh; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; margin: 0 -2px; padding: 2px; }
 @media (min-height: 640px) and (min-width: 961px) { .ge-body { min-height: 12rem; } }
 
@@ -3196,7 +3198,7 @@ body[data-auth='out'] .track-btn { display: none; }
   position: absolute;
   z-index: 1;
   inset-inline: 0;
-  bottom: 100%;
+  bottom: -12px;
   max-height: min(50svh, 260px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -3215,10 +3217,10 @@ body[data-auth='out'] .track-btn { display: none; }
 .ge-panel-actions { display: flex; justify-content: flex-end; padding: 6px 10px 10px; }
 .ge-tip .ge-panel-actions { justify-content: flex-start; }
 .ge-tip .ge-chapter-mark { width: 96px; margin-inline-start: clamp(0px, calc(var(--tip-x) - 58px), calc(100% - 96px)); }
-.ge-clear-dialog { position: fixed; inset: 0; margin: auto; width: min(360px, calc(100% - 32px)); height: max-content; color: var(--ink); }
-.ge-clear-dialog::backdrop { background: var(--veil); }
-.ge-clear-dialog .dlg-title { padding-right: 0; }
-.ge-clear-dialog .dlg-actions { margin-top: 12px; }
+.ge-removal-dialog { position: fixed; inset: 0; margin: auto; width: min(360px, calc(100% - 32px)); height: max-content; color: var(--ink); }
+.ge-removal-dialog::backdrop { background: var(--veil); }
+.ge-removal-dialog .dlg-title { padding-right: 0; }
+.ge-removal-dialog .dlg-actions { margin-top: 12px; }
 .ge-tool-form { padding: 0 10px 10px; }
 .ge-tool-fields { display: flex; gap: 8px; }
 .ge-tool-fields label { flex: 1; min-width: 0; color: var(--ink-sub); }
@@ -3237,8 +3239,43 @@ body[data-auth='out'] .track-btn { display: none; }
 .ge-tool-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; }
 .ge-tool-error { margin-right: auto; color: var(--ink-sub); font-size: 12px; }
 @media (max-width: 640px), (hover: none), (pointer: coarse) {
-  .ge-action, .ge-footer-actions .btn, .ge-tool-fields input { min-height: 44px; }
+  .ge-action, .ge-footer-actions .btn, .ge-tool-fields input, .ge-removal-dialog .btn { min-height: 44px; }
   .ge-panel-close { width: 44px; min-height: 44px; top: 0; right: 0; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  /* 遮罩已盖住底栏，短横屏再扣一次底栏高度会把集数区挤没。 */
+  .ge-backdrop { padding: 8px; touch-action: pan-y; }
+  .ge-dlg {
+    width: min(680px, 100%);
+    max-height: calc(100vh - 16px);
+    max-height: calc(100svh - 16px);
+    padding: 8px 16px;
+  }
+  .ge-dlg > .dlg-close { top: 6px; right: 8px; width: 44px; height: 44px; }
+  .ge-title { margin-bottom: 2px; line-height: 1.2; }
+  .ge-heading .dlg-sub { margin-bottom: 6px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ge-hint { display: none; }
+  .ge-view-toggle { margin-bottom: 6px; }
+  .ge-content, .ge-body { flex: 1; }
+  .ge-body { max-height: none; }
+  .ge-panel { bottom: 0; max-height: 100%; }
+  .ge-footer { margin-top: 4px; padding-top: 6px; }
+  .ge-removal-dialog { max-height: calc(100svh - 16px); }
+}
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  .ge-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 6px;
+    padding-inline-end: 48px;
+  }
+  .ge-heading .dlg-sub, .ge-view-toggle { margin-bottom: 0; }
+}
+@media (orientation: landscape) and (max-height: 220px) {
+  .ge-dlg { overflow-y: auto; }
+  .ge-content { flex: none; min-height: 92px; }
 }
 .line-card.on .lc-dot { background: var(--teal-mid); }
 

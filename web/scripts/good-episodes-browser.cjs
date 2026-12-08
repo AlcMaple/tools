@@ -62,13 +62,13 @@ async function main() {
   const installProbe = (id, holdFirst = false) => read((id, holdFirst) => {
     const originalFetch = window.fetch.bind(window)
     const probe = window.__highlightFixture = {
-      fetch: originalFetch, writes: 0, edits: 0, freshReads: 0, holdRead: holdFirst, holdWrite: holdFirst, failNext: false,
+      fetch: originalFetch, writes: 0, edits: [], freshReads: 0, holdRead: holdFirst, holdWrite: holdFirst, failNext: false,
     }
     window.fetch = async (url, init) => {
       if ((url === `/api/tracks/${id}` && init?.method === 'PUT')
         || (url === `/api/tracks/${id}/good-episodes` && init?.method === 'PATCH')) {
         probe.writes++
-        if (init.method === 'PATCH') probe.edits += JSON.parse(init.body).edits.length
+        if (init.method === 'PATCH') probe.edits.push(...JSON.parse(init.body).edits)
         if (probe.holdWrite) {
           probe.holdWrite = false
           await new Promise((resolve, reject) => {
@@ -149,43 +149,56 @@ async function main() {
 
   await open()
   before = await counts()
-  const beforeEdits = await read(() => window.__highlightFixture.edits)
+  const markEdits = () => read(() => window.__highlightFixture.edits.filter(edit => edit.kind === 'set-mark').length)
+  const beforeEdits = await markEdits()
   await read(() => document.querySelectorAll('.ge-view-btn')[1].click())
   await draftNote(2, '这条草稿不该回来', true)
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  assert.match(await read(() => document.querySelector('.ge-removal-dialog').textContent), /第 2 集.*重新点亮也无法恢复/)
+  assert.equal(await read(() => document.activeElement?.textContent.trim()), '取消')
+  await read(() => document.querySelector('.ge-removal-dialog .btn-ghost').click())
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
+  assert.equal(await markEdits(), beforeEdits, '取消确认不会提交取消点亮')
+  assert.equal(await read(() => [...document.querySelectorAll('.ge-row')].find(row => Number(row.querySelector('button').textContent) === 2).querySelector('input').value), '这条草稿不该回来')
+  assert.equal(await read(() => Number(document.activeElement?.textContent)), 2)
+  await read(() => [...document.querySelectorAll('.ge-row-ep')].find(button => Number(button.textContent) === 2).click())
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  await read(() => document.querySelector('.ge-removal-dialog .btn-danger').click())
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
   await read(() => document.querySelectorAll('.ge-view-btn')[0].click())
   await clickEpisodes(3, 3, 2)
   await settledAfter(before)
   await delay(500)
-  assert.equal(await read(() => window.__highlightFixture.edits), beforeEdits + 4, '取消标记要同时取消该集的备注计时器')
+  assert.equal(await markEdits(), beforeEdits + 4, '有备注的取消只在确认后写入，无备注的仍直接切换')
   assert.deepEqual(await saved(), { goodEpisodes: [1, 2, 3, 4], goodEpisodeNotes: { 4: '来自另一页' } })
-  console.log('PASS 快速切换同一集，已清备注不会随重新点亮复活')
+  console.log('PASS 草稿同样需要确认；取消保留高亮和备注，确认后删除，重新点亮不恢复备注')
 
   before = await counts()
   const requestClear = () => read(() => document.querySelector('.ge-clear-all').click())
   await requestClear()
-  await wait(() => document.querySelector('.ge-clear-dialog')?.open)
-  assert.match(await read(() => document.querySelector('.ge-clear-dialog').textContent), /4 集及其备注/)
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  assert.match(await read(() => document.querySelector('.ge-removal-dialog').textContent), /4 集及其备注/)
   assert.equal(await read(() => document.activeElement?.textContent.trim()), '取消')
   assert.deepEqual(await marked(), [1, 2, 3, 4])
-  await read(() => document.querySelector('.ge-clear-dialog .btn-ghost').click())
-  await wait(() => !document.querySelector('.ge-clear-dialog'))
+  await read(() => document.querySelector('.ge-removal-dialog .btn-ghost').click())
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
   assert.equal(await read(() => document.activeElement?.classList.contains('ge-clear-all')), true)
 
   await requestClear()
-  await wait(() => document.querySelector('.ge-clear-dialog')?.open)
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
   const keyboard = win.webContents.debugger
   keyboard.attach('1.3')
   await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
   for (const type of ['rawKeyDown', 'keyUp']) await keyboard.sendCommand('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
   keyboard.detach()
-  await wait(() => !document.querySelector('.ge-clear-dialog') && !!document.querySelector('.ge-dlg'))
+  await wait(() => !document.querySelector('.ge-removal-dialog') && !!document.querySelector('.ge-dlg'))
   assert.equal((await counts())[0], before[0])
   assert.deepEqual(await saved(), { goodEpisodes: [1, 2, 3, 4], goodEpisodeNotes: { 4: '来自另一页' } })
 
   await requestClear()
-  await wait(() => document.querySelector('.ge-clear-dialog')?.open)
-  await read(() => document.querySelector('.ge-clear-dialog .btn-danger').click())
-  await wait(() => !document.querySelector('.ge-clear-dialog'))
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  await read(() => document.querySelector('.ge-removal-dialog .btn-danger').click())
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
   await clickEpisodes(3)
   await settledAfter(before)
   assert.deepEqual(await saved(), { goodEpisodes: [3], goodEpisodeNotes: {} })
@@ -413,6 +426,11 @@ async function main() {
     remove.click()
     remove.click()
   })
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  assert.deepEqual((await saved(103)).goodEpisodes, [232, 239])
+  assert.equal((await counts())[0], before[0])
+  await read(() => document.querySelector('.ge-removal-dialog .btn-danger').click())
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
   assert.deepEqual(await read(() => [...document.querySelectorAll('.ge-row-ep')].map(row => Number(row.textContent))), [239])
   await settle(before, 1)
   await win.reload()
@@ -446,17 +464,86 @@ async function main() {
     values.forEach((value, i) => { form.querySelectorAll('input')[i].value = value })
     form.requestSubmit()
   }, values)
+  const swipeList = async () => {
+    const from = await point('.ge-body')
+    await touch('touchStart', from)
+    for (const delta of [25, 50, 75]) {
+      await delay(60)
+      await touch('touchMove', { x: from.x, y: from.y - delta })
+    }
+    await delay(100)
+    await touch('touchEnd')
+  }
+  for (const [width, height, minListHeight] of [[667, 230, 84], [844, 289, 135]]) {
+    await win.setContentSize(width, height)
+    await wait((w, h) => innerWidth === w && innerHeight === h, width, height)
+    await wait(() => document.querySelector('.ge-dlg').getAnimations().every(animation => animation.playState !== 'running'))
+    const layout = await read(() => {
+      const dlg = document.querySelector('.ge-dlg')
+      const { top, bottom } = dlg.getBoundingClientRect()
+      const list = document.querySelector('.ge-body')
+      const controls = [...document.querySelectorAll('.ge-footer-actions button, .ge-dlg > .dlg-close')]
+      return { top, bottom, listHeight: list.clientHeight, hint: getComputedStyle(document.querySelector('.ge-hint')).display,
+        controls: controls.map(button => {
+          const r = button.getBoundingClientRect()
+          return { height: r.height, top: r.top, bottom: r.bottom }
+        }) }
+    })
+    assert(layout.listHeight >= minListHeight && layout.hint === 'none' && layout.top >= 0 && layout.bottom <= height &&
+      layout.controls.every(control => control.height >= 44 && control.top >= layout.top && control.bottom <= layout.bottom),
+    `短横屏 ${width}×${height} 保留滚动区和完整触控按钮 ${JSON.stringify(layout)}`)
+  }
+  const footerY = () => read(() => document.querySelector('.ge-footer').getBoundingClientRect().top)
+  const footerBeforeSwipe = await footerY()
+  await swipeList()
+  await wait(() => document.querySelector('.ge-body').scrollTop > 20)
+  assert.equal(await footerY(), footerBeforeSwipe, '手势只滚动集数区')
+  assert.equal((await counts())[0], 0)
+  await tap('.ge-footer [aria-expanded="false"]')
+  await wait(() => document.querySelector('.ge-panel-heading')?.textContent === '跳到集号')
+  await fillTool('239')
+  const notedEp = '[data-position="239"]'
+  const protectedScroll = await scrollTop()
+  await tap(notedEp)
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  assert.match(await read(() => document.querySelector('.ge-removal-dialog .dlg-title').textContent), /第 239 集/)
+  await tap('.ge-removal-dialog .btn-ghost')
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
+  assert.equal(await scrollTop(), protectedScroll)
+  assert.equal(await read(() => document.activeElement?.dataset.position), '239')
+  await tap(notedEp + ' + .ge-ep-info')
+  await wait(() => document.querySelector('.ge-panel .ge-tip-note')?.textContent.includes('原有备注'))
+  assert(await read(() => {
+    const panel = document.querySelector('.ge-panel').getBoundingClientRect()
+    const list = document.querySelector('.ge-content').getBoundingClientRect()
+    return panel.top >= list.top - 1 && panel.bottom <= list.bottom + 1
+  }), '章节卡保持在横屏中央区域内')
+  await tap('.ge-panel .ge-chapter-mark')
+  await wait(() => document.querySelector('.ge-removal-dialog')?.open)
+  await tap('.ge-removal-dialog .btn-ghost')
+  await wait(() => !document.querySelector('.ge-removal-dialog'))
+  assert.equal(await read(() => document.activeElement?.classList.contains('ge-chapter-mark')), true)
+  assert.equal(await scrollTop(), protectedScroll)
+  assert.equal((await counts())[0], 0, '集号与章节卡的取消确认均不发写请求')
+  assert.deepEqual((await saved(103)).goodEpisodeNotes, { 239: '原有备注' })
+  await tap('.ge-panel-close')
+  await tap('.ge-view-btn[aria-pressed="false"]')
+  await wait(() => !!document.querySelector('.ge-row-note'))
+  assert(await read(() => {
+    const row = document.querySelector('.ge-row').getBoundingClientRect()
+    const list = document.querySelector('.ge-body').getBoundingClientRect()
+    return row.top >= list.top && row.bottom <= list.bottom
+  }), '横屏只看鉴赏神回可显示完整备注行')
+  await tap('.ge-view-btn[aria-pressed="false"]')
+  console.log('PASS 两种短横屏手势可滚动、底栏可用，集号和章节卡取消确认保留备注及位置')
+
+  await win.setContentSize(402, 684)
+  await wait(() => innerWidth === 402 && innerHeight === 684)
+  await read(() => { document.querySelector('.ge-body').scrollTop = 0 })
   const ep = '[data-position="1000"]'
   const info = `${ep} + .ge-ep-info`
   await delay(400)
-  const dragStart = await point('.ge-body')
-  await touch('touchStart', dragStart)
-  for (const delta of [25, 50, 75]) {
-    await delay(60)
-    await touch('touchMove', { x: dragStart.x, y: dragStart.y - delta })
-  }
-  await delay(100)
-  await touch('touchEnd')
+  await swipeList()
   await wait(() => document.querySelector('.ge-body').scrollTop > 0)
   assert.equal((await counts())[0], 0, '滑动集数不触发标记')
   await tap('.ge-footer [aria-expanded="false"]')

@@ -1514,6 +1514,10 @@ tracks.patch('/:bgmId/good-episodes', async (c) => {
         rejected.push({ index, reason: '所选区间超出了可标记集数' })
         continue
       }
+      if (edit.kind === 'set-mark' && edit.protectNote && marks.goodEpisodeNotes[edit.episode]) {
+        rejected.push({ index, reason: '这集已有备注，确认后才能取消点亮' })
+        continue
+      }
       const next = applyGoodEpisodeEdit(marks, edit)
       if (next === marks) continue
       const candidate = JSON.stringify({ ...extra, ...next })

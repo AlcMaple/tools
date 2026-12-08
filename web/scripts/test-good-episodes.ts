@@ -84,6 +84,14 @@ try {
   const rejected = [{ index: 1, reason: '所选区间超出了可标记集数' }]
   assert.deepEqual(receipt, { marks: { goodEpisodes: [3, 6, 9], goodEpisodeNotes: { 9: '连点备注' } }, rejected })
   assert.equal(rev(), before + 1, 'batch changes bump the revision only once')
+  const unconfirmed = await patch('5d384d9a-9ec2-4c1f-8499-a70fa6315348', [
+    { kind: 'set-mark', episode: 9, marked: false, protectNote: true },
+  ])
+  assert.deepEqual(await unconfirmed.json(), {
+    marks: receipt.marks,
+    rejected: [{ index: 0, reason: '这集已有备注，确认后才能取消点亮' }],
+  })
+  assert.equal(rev(), before + 1, '浏览器没看到另一端刚保存的备注时，同一事务仍会保护备注')
   assert.equal((await edit(102, fixture.alice, { kind: 'set-mark', episode: 9, marked: false }, cookie)).status, 200)
   const remaining = { goodEpisodes: [3, 6], goodEpisodeNotes: {} }
   assert.deepEqual(await (await patch(batchId, changes)).json(), { marks: remaining, rejected })

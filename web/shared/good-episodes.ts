@@ -8,7 +8,7 @@ export interface GoodEpisodeState {
 }
 
 export type GoodEpisodeEdit =
-  | { kind: 'set-mark'; episode: number; marked: boolean }
+  | { kind: 'set-mark'; episode: number; marked: boolean; protectNote?: true }
   | { kind: 'mark-range'; start: number; end: number }
   | { kind: 'set-note'; episode: number; text: string }
   | { kind: 'clear' }
@@ -27,7 +27,7 @@ export const isGoodEpisodeBatchId = (id: unknown): id is string => typeof id ===
 
 export function parseGoodEpisodeEdit(raw: unknown): GoodEpisodeEdit | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const { kind, episode, marked, text, start, end } = raw as Record<string, unknown>
+  const { kind, episode, marked, protectNote, text, start, end } = raw as Record<string, unknown>
   if (kind === 'clear') return { kind }
   if (kind === 'mark-range') {
     if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
@@ -35,7 +35,10 @@ export function parseGoodEpisodeEdit(raw: unknown): GoodEpisodeEdit | null {
     return { kind, start, end }
   }
   if (typeof episode !== 'number' || !Number.isSafeInteger(episode) || episode < 1) return null
-  if (kind === 'set-mark' && typeof marked === 'boolean') return { kind, episode, marked }
+  if (kind === 'set-mark' && typeof marked === 'boolean') {
+    if (protectNote === undefined) return { kind, episode, marked }
+    if (protectNote === true && !marked) return { kind, episode, marked, protectNote }
+  }
   if (kind === 'set-note' && typeof text === 'string' && text.length <= GOOD_EPISODE_NOTE_MAX_LENGTH) {
     return { kind, episode, text }
   }

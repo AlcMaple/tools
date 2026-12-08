@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEventHandler, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { episodeChapter } from '../../shared/episode-layout'
 import { Ic } from '../SketchIcon'
@@ -24,7 +24,7 @@ export function EpisodeChapterContent({ chapter, status, note }: { chapter: Chap
   </>
 }
 
-export function EpisodeMarkAction({ marked, onClick }: { marked: boolean; onClick: () => void }): JSX.Element {
+export function EpisodeMarkAction({ marked, onClick }: { marked: boolean; onClick: MouseEventHandler<HTMLButtonElement> }): JSX.Element {
   return <div className="ge-panel-actions">
     <button type="button" className="ge-action ge-action-primary ge-chapter-mark" onClick={onClick}>
       <Ic name="star" cls="ic ic-sm" /> {marked ? '取消点亮' : '点亮这集'}
@@ -68,7 +68,7 @@ function EpisodeTip({ id, preview, chapter, status, note, marked, onMark, onEnte
 
 export function EpisodeGrid({ chapters, status, marked, notes, onToggle, onInspect, inspected, panelId, dismissTip }: {
   chapters: Chapter[]; status?: string
-  marked: ReadonlySet<number>; notes: Record<number, string>; onToggle: (position: number) => void
+  marked: ReadonlySet<number>; notes: Record<number, string>; onToggle: (position: number, trigger: HTMLButtonElement) => void
   onInspect: (position: number, trigger: HTMLButtonElement) => void; inspected?: number; panelId: string
   dismissTip: MutableRefObject<(() => void) | null>
 }): JSX.Element {
@@ -159,10 +159,10 @@ export function EpisodeGrid({ chapters, status, marked, notes, onToggle, onInspe
         }}
         onContextMenu={e => { if (press.current?.position === n) e.preventDefault() }}
         onKeyDown={() => { press.current = null }}
-        onClick={() => {
+        onClick={e => {
           const ignored = press.current?.position === n && press.current.ignored
           press.current = null
-          if (!ignored) onToggle(n)
+          if (!ignored) onToggle(n, e.currentTarget)
         }}
         >
           {String(sort).padStart(2, '0')}{marked.has(n) && notes[n] && <span className="ge-ep-dot" />}
@@ -176,6 +176,6 @@ export function EpisodeGrid({ chapters, status, marked, notes, onToggle, onInspe
     })}
     {preview && active && <EpisodeTip id={tipId} preview={preview} chapter={active}
       status={status} note={notes[preview.position]} marked={marked.has(preview.position)}
-      onMark={() => { onToggle(preview.position); dismiss() }} onEnter={cancelHide} onLeave={leave} />}
+      onMark={() => { onToggle(preview.position, preview.anchor); dismiss() }} onEnter={cancelHide} onLeave={leave} />}
   </div>
 }
