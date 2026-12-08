@@ -15,7 +15,7 @@ import { Ic, Spinner } from './SketchIcon'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { useTrackToggle } from './useTrackToggle'
 import { CatalogDiscovery, type DiscoveryFilters } from './CatalogDiscovery'
-import { useAuth } from './auth'
+import { auth, useAuth } from './auth'
 import { RelatedAnimeDialog } from './RelatedAnimeDialog'
 import { CatalogGrid, type CatalogJump } from './CatalogGrid'
 import { CatalogItems } from './catalogItems'
@@ -32,8 +32,8 @@ const DEFAULT_FILTERS: CatalogFilters = { year: 0, sort: 'score', include: [], e
 // 手动选择与搜索仍在本次打开网站时沿用，从书签带回的条件不变成下次进页的默认值
 const lastFilters = new Map<number, CatalogFilters>()
 const lastQueries = new Map<number, string>()
-const filterKey = (owner: number, q: string, filters: CatalogFilters): string =>
-  JSON.stringify([owner, q, filters.year, filters.sort, filters.include, filters.exclude, filters.maxEps, filters.finished])
+const filterKey = (owner: number, restricted: boolean, admin: boolean, q: string, filters: CatalogFilters): string =>
+  JSON.stringify([owner, restricted, admin, q, filters.year, filters.sort, filters.include, filters.exclude, filters.maxEps, filters.finished])
 
 function readBookmark(key: string): CatalogBookmark | null {
   try {
@@ -149,6 +149,8 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   }, [])
   const { user, ready: authReady, error: authError } = useAuth()
   const owner = user?.id ?? 0
+  const restricted = user?.restrictedCatalog === true
+  const adminRole = user?.admin === true
   const bookmarkKey = authReady && !authError ? `mapletools-catalog-position-v1:${user?.id ?? 'guest'}` : null
   const [offer, setOffer] = useState<{ key: string; bookmark: CatalogBookmark | null } | null>(null)
   const bookmark = bookmarkKey && offer?.key === bookmarkKey ? offer.bookmark : null
@@ -167,7 +169,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   }
   const [planningReady, setPlanningReady] = useState(false)
   const [genres, setGenres] = useState<string[]>([])
-  const viewKey = filterKey(owner, q, filters)
+  const viewKey = filterKey(owner, restricted, adminRole, q, filters)
   const [locator, setLocator] = useState<{ key: string; trigger: HTMLButtonElement } | null>(null)
   useEffect(() => { setLocator(current => current?.key === viewKey ? current : null) }, [viewKey])
   const [admin, setAdmin] = useState(false)
@@ -257,6 +259,13 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
     fetchCatalog({ ...(resume?.filters ?? filters), q: resume ? '' : q, offset, limit, around: resume?.ids }, ctl.signal)
       .then((r) => {
         if (ctl.signal.aborted || controller.current !== ctl) return
+        if (r.restrictedCatalog !== undefined && (r.restrictedCatalog !== restricted || r.admin !== adminRole)) {
+          setRange(EMPTY_WINDOW)
+          setAdmin(false)
+          viewCache.clear()
+          if (authReady) void auth.init(false)
+          return
+        }
         if (kind === 'resume') {
           const resume = request.bookmark
           if (r.position === undefined || (!r.planningReady && (resume.filters.maxEps > 0 || resume.filters.finished))) {
@@ -268,7 +277,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
             return
           }
           const { id, offset: start } = r.position
-          const nextKey = filterKey(owner, '', resume.filters)
+          const nextKey = filterKey(owner, restricted, adminRole, '', resume.filters)
           setFailures({ key: nextKey })
           if (nextKey !== key) resumedView.current = nextKey
           currentFilters.current = resume.filters
@@ -398,7 +407,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const openLocator = (trigger: HTMLButtonElement): void => {
     const appliedQuery = query.trim()
     setQ(appliedQuery)
-    setLocator({ key: filterKey(owner, appliedQuery, filters), trigger })
+    setLocator({ key: filterKey(owner, restricted, adminRole, appliedQuery, filters), trigger })
   }
 
   const locate = async (id: number, signal: AbortSignal): Promise<void> => {

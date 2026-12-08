@@ -221,6 +221,7 @@ ensureColumn('users', 'security_answer_hash', 'security_answer_hash TEXT')
 ensureColumn('users', 'email', 'email TEXT')
 ensureColumn('users', 'email_verified_at', 'email_verified_at TEXT')
 ensureColumn('users', 'admin_granted', 'admin_granted INTEGER NOT NULL DEFAULT 0 CHECK (admin_granted IN (0, 1))')
+ensureColumn('users', 'restricted_catalog_granted', 'restricted_catalog_granted INTEGER NOT NULL DEFAULT 0 CHECK (restricted_catalog_granted IN (0, 1))')
 ensureColumn('users', 'bgm_uid', "bgm_uid TEXT NOT NULL DEFAULT ''")
 // 默认关闭是隐私边界；公开大厅只筛选用户明确打开的账号。
 ensureColumn('users', 'tracks_public', 'tracks_public INTEGER NOT NULL DEFAULT 0 CHECK (tracks_public IN (0, 1))')

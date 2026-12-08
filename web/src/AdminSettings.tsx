@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AdminAccount } from '../shared/admin'
+import type { AdminAccount, AdminChange } from '../shared/admin'
 import { auth } from './auth'
 import { toast } from './Toast'
 
@@ -9,7 +9,8 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   const [loadError, setLoadError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
-  const [changes, setChanges] = useState(new Map<number, boolean>())
+  const [role, setRole] = useState<'admin' | 'restrictedCatalog'>('admin')
+  const [changes, setChanges] = useState(new Map<number, AdminChange>())
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -29,8 +30,9 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   function changeRole(user: AdminAccount, checked: boolean): void {
     setChanges(current => {
       const next = new Map(current)
-      if (user.admin === checked) next.delete(user.id)
-      else next.set(user.id, checked)
+      const change = { ...next.get(user.id), id: user.id, [role]: user[role] === checked ? undefined : checked }
+      if (change.admin === undefined && change.restrictedCatalog === undefined) next.delete(user.id)
+      else next.set(user.id, change)
       return next
     })
   }
@@ -38,12 +40,12 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   async function save(): Promise<void> {
     setSaving(true)
     try {
-      const result = await auth.saveAdminAccounts(owner, Array.from(changes, ([id, admin]) => ({ id, admin })))
+      const result = await auth.saveAdminAccounts(owner, [...changes.values()])
       setUsers(result.users)
       setChanges(new Map())
-      toast('管理员权限已保存')
+      toast('权限已保存')
     } catch (error) {
-      toast(error instanceof Error ? error.message : '管理员权限保存失败', { err: true })
+      toast(error instanceof Error ? error.message : '权限保存失败', { err: true })
     } finally {
       setSaving(false)
     }
@@ -57,18 +59,30 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
 
   const search = query.trim().toLowerCase()
   const matches = users.filter(user => user.username.toLowerCase().includes(search) || String(user.id) === search)
+  const editingAdmins = role === 'admin'
   return <div className="admin-settings">
-    <p className="small muted">勾选的用户可管理全站内容、重置账号和设置其他管理员</p>
+    <div className="row">
+      <div className="seg" role="group" aria-label="权限类型">
+        <button type="button" className={editingAdmins ? 'on' : ''} aria-pressed={editingAdmins} onClick={() => setRole('admin')}>管理员</button>
+        <button type="button" className={editingAdmins ? '' : 'on'} aria-pressed={!editingAdmins} onClick={() => setRole('restrictedCatalog')}>受限番剧</button>
+      </div>
+    </div>
+    <p className="small muted">{editingAdmins ? '勾选的用户可管理全站内容、重置账号和设置其他管理员' : '勾选的用户可查看受限番剧，管理员已拥有查看权限'}</p>
     <div className="field-row">
       <input type="search" aria-label="搜索用户名或用户 ID" placeholder="搜索用户名或用户 ID" value={query} onChange={e => setQuery(e.target.value)} />
     </div>
-    <div className="admin-settings-list" role="group" aria-label="管理员名单">
-      {matches.map(user => <label className="admin-settings-user" key={user.id}>
-        <input type="checkbox" checked={changes.get(user.id) ?? user.admin} disabled={saving || user.configured || user.id === owner}
-          onChange={e => changeRole(user, e.target.checked)} />
-        <span>{user.username} <small className="faint">#{user.id}</small></span>
-        <small className="muted">{[user.id === owner && '我', user.configured && '固定管理员'].filter(Boolean).join(' · ')}</small>
-      </label>)}
+    <div className="admin-settings-list" role="group" aria-label={editingAdmins ? '管理员名单' : '受限番剧授权名单'}>
+      {matches.map(user => {
+        const pending = changes.get(user.id)
+        const admin = pending?.admin ?? user.admin
+        const checked = editingAdmins ? admin : admin || (pending?.restrictedCatalog ?? user.restrictedCatalog)
+        return <label className="admin-settings-user" key={user.id}>
+          <input type="checkbox" checked={checked} disabled={saving || (editingAdmins ? user.configured || user.id === owner : admin)}
+            onChange={e => changeRole(user, e.target.checked)} />
+          <span>{user.username} <small className="faint">#{user.id}</small></span>
+          <small className="muted">{[user.id === owner && '我', user.configured ? '固定管理员' : !editingAdmins && admin && '管理员'].filter(Boolean).join(' · ')}</small>
+        </label>
+      })}
       {!matches.length && <p className="small muted">没有匹配的用户</p>}
     </div>
     <button type="button" className="btn btn-sm btn-primary" disabled={saving || !changes.size} onClick={() => void save()}>

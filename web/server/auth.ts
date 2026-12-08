@@ -8,7 +8,7 @@ import { createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual
 import { promisify } from 'node:util'
 import { domainToASCII } from 'node:url'
 import { db } from './db'
-import { configuredAdminIds, isAdminUid, listAdminAccounts, updateAdminAccounts } from './admin'
+import { canSeeRestrictedCatalog, configuredAdminIds, isAdminUid, listAdminAccounts, updateAdminAccounts } from './admin'
 import type { AdminChange } from '../shared/admin'
 import { emailDeliveryConfigured, sendEmailCode, sendResetLinkMail } from './email-delivery'
 import { applyInvite, awardDailyLogin } from './rewards'
@@ -797,6 +797,7 @@ auth.get('/me', async (c) => {
     id: s.uid,
     username: row.username,
     admin: isAdminUid(s.uid),
+    restrictedCatalog: canSeeRestrictedCatalog(s.uid),
     createdAt: row.created_at,
     // 只回显已核验的邮箱地址本身（设置页展示用）；密保仍只报「设没设」，
     // **绝不回显问题和答案** —— 问题本身也是秘密，泄露了等于告诉别人该去查什么。
@@ -1086,11 +1087,14 @@ auth.post('/admins', async (c) => {
   const changes: AdminChange[] = []
   const ids = new Set<number>()
   for (const change of body.changes) {
-    if (!change || !Number.isSafeInteger(change.id) || change.id <= 0 || typeof change.admin !== 'boolean' || ids.has(change.id)) {
+    if (!change || !Number.isSafeInteger(change.id) || change.id <= 0 || ids.has(change.id)
+      || (change.admin !== undefined && typeof change.admin !== 'boolean')
+      || (change.restrictedCatalog !== undefined && typeof change.restrictedCatalog !== 'boolean')
+      || (change.admin === undefined && change.restrictedCatalog === undefined)) {
       return c.json({ error: '管理员设置格式错误' }, 400)
     }
     ids.add(change.id)
-    changes.push({ id: change.id, admin: change.admin })
+    changes.push({ id: change.id, admin: change.admin, restrictedCatalog: change.restrictedCatalog })
   }
   const result = updateAdminAccounts.immediate(session.uid, changes)
   if ('error' in result) return c.json({ error: result.error }, result.status)

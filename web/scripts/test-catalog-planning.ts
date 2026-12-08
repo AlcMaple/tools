@@ -90,7 +90,7 @@ if (process.argv.includes('--serve')) {
     const addScoped = scoped.prepare('INSERT INTO anime (bgm_id,name,name_cn,aliases,date,score,tags,nsfw,eps,votes,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
     scoped.transaction(() => {
       for (let i = 0; i < 150; i++) addScoped.run(10000+i, '目录定位'+i, '目录定位'+i, '[]', `2024-01-${String(i % 28 + 1).padStart(2, '0')}`, 5+i/50, '["治愈"]', 0, 12, 100, '2024-04-01')
-      addScoped.run(20001, '只对登录用户可见', '', '[]', '2024-01-01', 9, '["治愈"]', 1, 12, 100, '2024-04-01')
+      addScoped.run(20001, '只对授权用户可见', '', '[]', '2024-01-01', 9, '["治愈"]', 1, 12, 100, '2024-04-01')
       addScoped.run(20002, '被题材排除', '', '[]', '2024-01-01', 9, '["治愈","搞笑"]', 0, 12, 100, '2024-04-01')
       addScoped.run(20003, '集数超出', '', '[]', '2024-01-01', 9, '["治愈"]', 0, 26, 100, '2024-04-01')
       addScoped.run(20004, '年份不符', '', '[]', '2023-01-01', 9, '["治愈"]', 0, 12, 100, '2023-04-01')
@@ -115,6 +115,8 @@ if (process.argv.includes('--serve')) {
     }
     const login = await fixture.originalFetch(fixture.origin + '/__agent-test/login/alice', { redirect: 'manual' })
     const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]
+    assert.equal((await request({ ...scope, around: '[20001,10000]' }, cookie)).data.position?.id, 10000)
+    fixture.db.prepare('UPDATE users SET restricted_catalog_granted = 1 WHERE id = ?').run(fixture.alice)
     assert.equal((await request({ ...scope, around: '[20001,10000]' }, cookie)).data.position?.id, 20001)
     const missing = await request({ ...scope, around: '[20001,20002,999999]' })
     assert.equal(missing.data.position, null)

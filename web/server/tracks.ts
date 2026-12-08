@@ -12,7 +12,8 @@ import { isRecentAir } from '../shared/anime-age'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../shared/cover-image'
 import { isCatalogAnimeId, isPrivateAnimeId, isSharedAnimeId, sharedAnimeIdFor, type SharedAnimeFields } from '../shared/shared-anime'
 import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_RECEIPT_TTL_MS, isGoodEpisodeBatchId, parseGoodEpisodeBatch, parseGoodEpisodeEdit, type GoodEpisodeReceipt, type GoodEpisodeState } from '../shared/good-episodes'
-import { chapterIndex, episodeDetailsOf, epsOf } from './bgm/anime-index'
+import { chapterIndex, episodeDetailsOf, epsOf, isRestrictedIndexedAnime } from './bgm/anime-index'
+import { canSeeRestrictedCatalog } from './admin'
 import type { EpisodeLayout } from '../shared/episode-layout'
 import { getCalendarMetadata, type CalendarMetadata } from './bgm/calendar'
 import {
@@ -50,6 +51,7 @@ const MAX_TRACKS = 5000 // 单次同步 / 导入的条数上限（正常用户�
 const MAX_EXTRA_BYTES = 16 * 1024 // 单条 extra 的空间上限
 
 interface TrackRow {
+  user_id: number
   id: number
   bgm_id: number
   status: string
@@ -172,6 +174,7 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
     // NULL → null(= 连载中)。**别在这里悄悄折成 0** —— 那会把「不知道总共几集」变成「总共 0 集」。
     totalEpisodes: r.total_episodes,
     ...(subjectType === 'anime' && layout && r.total_episodes === layout.main + layout.specials.length
+      && (!isRestrictedIndexedAnime(r.bgm_id, chapters?.index ?? null) || canSeeRestrictedCatalog(r.user_id))
       ? { episodeLayout: layout, ...(extra.episodeTotalMode === 'manual' ? { episodeTotalManual: true } : {}) } : {}),
     title: shared ? (shared.name || shared.name_cn) : r.title,
     titleCn: shared?.name_cn ?? r.title_cn,
@@ -1449,6 +1452,7 @@ tracks.get('/:bgmId/chapters', async c => {
   const row = oneStmt.get(uid, id) as TrackRow | undefined
   if (!row || subjectTypeOf(parseExtra(row.extra)) !== 'anime') return c.json({ error: '这部番不在你的追番中' }, 404)
   c.header('Cache-Control', 'private, no-store')
+  if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog(uid)) return c.json({ error: '没有找到这部作品' }, 404)
   return c.json(episodeDetailsOf(id))
 })
 

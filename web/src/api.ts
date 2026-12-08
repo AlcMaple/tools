@@ -74,7 +74,7 @@ export interface CatalogItem {
   edited?: { nameCn: boolean; tags: boolean; cover: boolean }
 }
 
-export interface CatalogResult { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady?: boolean; position?: CatalogPosition | null; locate?: string }
+export interface CatalogResult { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; restrictedCatalog?: boolean; genres: string[]; planningReady?: boolean; position?: CatalogPosition | null; locate?: string }
 
 export interface RelatedAnimeResult { ready: boolean; source: CatalogItem; items: (CatalogItem & { relation: string })[]; truncated: boolean }
 

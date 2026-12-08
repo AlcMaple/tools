@@ -6,7 +6,7 @@
 import type Database from 'better-sqlite3'
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isRecentAir } from '../../shared/anime-age'
-import { epsOf, openOfflineIndex } from '../bgm/anime-index'
+import { epsOf, isRestrictedIndexedAnime, openOfflineIndex } from '../bgm/anime-index'
 import { AgentRunError } from '../../shared/agent-run'
 import { AGENT_TOOLS, TRACK_STATUSES, type JsonValue } from '../../shared/agent-contracts'
 import { permitsActionTransition } from './policy'
@@ -78,7 +78,7 @@ type OfflineMeta = { title: string; titleCn: string; airDate: string }
 export class AgentActionStore {
   private readonly history: AgentHistoryStore
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
-    private readonly knowledgeVersion: (uid: number) => string) {
+    private readonly knowledgeVersion: (uid: number) => string, private readonly canSeeRestricted = (_uid: number): boolean => false) {
     this.history = new AgentHistoryStore(db)
   }
   private account(uid: number) {
@@ -93,6 +93,7 @@ export class AgentActionStore {
   // 当前会话由用户主动带入的页面资料。绝不联网。查不到返回 null。
   private resolveOffline(bgmId: number, uid: number, sessionId: string): OfflineMeta | null {
     const index = openOfflineIndex()
+    if (isRestrictedIndexedAnime(bgmId, index) && !this.canSeeRestricted(uid)) return null
     if (index) {
       try {
         const cols = (index.prepare('PRAGMA table_info(anime)').all() as { name: string }[]).map(c => c.name)

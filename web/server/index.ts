@@ -6,7 +6,7 @@ import { isCatalogAnimeId, isSharedAnimeId } from '../shared/shared-anime'
 import { findSharedAnime, readSharedAnimeCover, readSharedAnimeSubmission, searchSharedAnime, sharedAnimeBodyLimit, sharedAnimeCount, sharedAnimeCoverUrl, sharedAnimeData, SharedAnimeError, updateSharedAnime } from './shared-anime'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { isAdminUid } from './admin'
+import { canSeeRestrictedCatalog, isAdminUid } from './admin'
 import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
 // 否则将来任何一个自动 integration 被重新打开都会因为加载顺序而静默失效。
@@ -17,7 +17,7 @@ import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seas
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
 import { configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
-import { searchAnime, indexStatus } from './bgm/anime-index'
+import { searchAnime, indexStatus, isRestrictedIndexedAnime } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
 import { searchOnline } from './bgm/search-online'
 import auth, { clientIp, getSession, rateLimited } from './auth'
@@ -171,6 +171,9 @@ app.post('/api/catalog/performance', bodyLimit({ maxSize: 3072, onError: c => c.
 
 app.get('/api/catalog', async (c) => {
   const session = await getSession(c)
+  const admin = !!session && isAdminUid(session.uid)
+  const restricted = canSeeRestrictedCatalog(session?.uid)
+  c.header('Cache-Control', 'no-store')
   const tags = (key: string): string[] | null => {
     const raw = c.req.query(key)
     if (!raw) return []
@@ -198,7 +201,6 @@ app.get('/api/catalog', async (c) => {
     if (!isCatalogPositionIds(ids)) return c.json({ error: '浏览位置不正确' }, 400)
     around = ids
   }
-  c.header('Cache-Control', 'no-store')
   const locate = (c.req.query('locate') ?? '').trim().slice(0, 80)
   const result = listCatalog({
     q: (c.req.query('q') ?? '').slice(0, 80),
@@ -208,7 +210,8 @@ app.get('/api/catalog', async (c) => {
     offset: num('offset', 0),
     limit: Math.min(Math.max(num('limit', 48), 1), 96),
     adult: !!session,
-    admin: !!session && isAdminUid(session.uid),
+    admin,
+    restricted,
     viewerId: session?.uid,
     include,
     exclude,
@@ -216,7 +219,7 @@ app.get('/api/catalog', async (c) => {
     finished: finished === '1',
     around,
   })
-  return c.json(locate ? { ...result, locate } : result)
+  return c.json({ ...result, restrictedCatalog: restricted, ...(locate ? { locate } : {}) })
 })
 
 app.get('/api/catalog/:id/related', async c => {
@@ -224,7 +227,7 @@ app.get('/api/catalog/:id/related', async c => {
   if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: '条目编号不正确' }, 400)
   const session = await getSession(c)
   c.header('Cache-Control', 'no-store')
-  const result = relatedCatalog(id, !!session)
+  const result = relatedCatalog(id, canSeeRestrictedCatalog(session?.uid))
   return result ? c.json(result) : c.json({ error: '没有找到这部番' }, 404)
 })
 
@@ -233,7 +236,7 @@ app.get('/api/catalog/:id/details', async (c) => {
   const id = Number(c.req.param('id'))
   if (!isCatalogAnimeId(id)) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
   const session = await getSession(c)
-  const result = getCatalogDetails(id, !!session, session?.uid, !!session && isAdminUid(session.uid))
+  const result = getCatalogDetails(id, canSeeRestrictedCatalog(session?.uid), session?.uid, !!session && isAdminUid(session.uid))
   if (!result.ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!result.detail) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
   const { catalogEpisodes } = await reconcileWatchEpisodes(id, result.indexedEpisodes)
@@ -267,8 +270,10 @@ app.put('/api/catalog/:id/shared', sharedAnimeBodyLimit, async c => {
 
 app.get('/api/catalog/external-watch', async (c) => {
   c.header('Cache-Control', 'no-store')
-  if (!(await getSession(c))) return c.json({ error: '未登录' }, 401)
-  return c.json({ ids: configuredExternalWatchIds() })
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const ids = configuredExternalWatchIds()
+  return c.json({ ids: canSeeRestrictedCatalog(session.uid) ? ids : ids.filter(id => !isRestrictedIndexedAnime(id)) })
 })
 
 app.get('/api/catalog/:id/external-watch/:episode', async (c) => {
@@ -278,6 +283,7 @@ app.get('/api/catalog/:id/external-watch/:episode', async (c) => {
   if (!session) return c.json({ error: '未登录' }, 401)
   const id = Number(c.req.param('id'))
   if (!Number.isSafeInteger(id) || id < 1) return c.json({ error: '作品编号不正确' }, 400)
+  if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog(session.uid)) return c.json({ error: '没有找到这部作品' }, 404)
   const rawEpisode = c.req.param('episode')
   const episode = rawEpisode === 'current' ? currentWatchEpisode(session.uid, id) : Number(rawEpisode)
   if (!Number.isSafeInteger(episode) || episode < 1) return c.json({ error: '集数不正确' }, 400)
@@ -423,7 +429,7 @@ app.delete('/api/catalog/:id/cover', async (c) => {
   return c.json({ item: getCatalogItem(id) })
 })
 
-// R18 条目的手动封面同样只给登录用户
+// 手动封面沿用条目的可见权限
 app.get('/api/catalog/:id/cover-file', async (c) => {
   const id = Number(c.req.param('id'))
   if (!isCatalogAnimeId(id)) return c.json({ error: 'bgmId 不合法' }, 400)
@@ -439,7 +445,7 @@ app.get('/api/catalog/:id/cover-file', async (c) => {
   const publicCover = isPublicIndexedAnime(id)
   if (!publicCover) {
     c.header('Cache-Control', 'private, no-store')
-    if (!(await getSession(c))) return c.json({ error: '没有封面' }, 404)
+    if (!canSeeRestrictedCatalog((await getSession(c))?.uid)) return c.json({ error: '没有封面' }, 404)
   }
   const cover = await readCatalogCover(id)
   if (!cover) return c.json({ error: '没有封面' }, 404)
@@ -458,7 +464,9 @@ app.get('/api/search', async (c) => {
   const onlineRequested = c.req.query('mode') === 'online' || c.req.query('online') === '1'
   const st = indexStatus()
   c.header('Cache-Control', 'no-store')
-  const adult = !!(await getSession(c))
+  const session = await getSession(c)
+  const adult = !!session
+  const restricted = canSeeRestrictedCatalog(session?.uid)
   const shared = q.trim() ? searchSharedAnime(q, 30, adult).map(hit => ({ ...hit, cover: sharedAnimeCoverUrl(hit.bgmId) })) : []
   const ready = st.ready || sharedAnimeCount(adult) > 0
 
@@ -467,8 +475,9 @@ app.get('/api/search', async (c) => {
     const base = { ready, total: st.count, builtAt: st.builtAt }
     if (!q.trim()) return c.json({ ...base, source: 'online', data: [] })
     const online = await searchOnline(q)
-    done('online', online.hits.length)
-    return c.json({ ...base, source: 'online', data: [...online.hits, ...shared], onlineError: online.error })
+    const hits = restricted ? online.hits : online.hits.filter(hit => !isRestrictedIndexedAnime(hit.bgmId))
+    done('online', hits.length)
+    return c.json({ ...base, source: 'online', data: [...hits, ...shared], onlineError: online.error })
   }
 
   if (!st.ready) {
@@ -486,12 +495,13 @@ app.get('/api/search', async (c) => {
   }
   // builtAt/total 是给运维看的：q 传空就只回这两个数，等于一个「索引同步到哪天了」的健康检查
   const base = { ready: true, total: st.count, builtAt: st.builtAt }
-  const local = searchAnime(q, 30)
+  const local = searchAnime(q, 30, 0, undefined, restricted)
   if (local.length || !q.trim()) {
     done('local', local.length + shared.length)
     return c.json({ ...base, source: 'local', data: [...local, ...shared] })
   }
-  const learned = searchAdditions(q, 30)
+  const additions = searchAdditions(q, 30)
+  const learned = restricted ? additions : additions.filter(hit => !isRestrictedIndexedAnime(hit.bgmId))
   if (learned.length) {
     done('learned', learned.length + shared.length)
     return c.json({ ...base, source: 'learned', data: [...learned, ...shared] })
@@ -594,6 +604,7 @@ app.get('/api/subject-cover/:id', async (c) => {
   const id = Number(c.req.param('id'))
   if (!Number.isSafeInteger(id) || id <= 0) return c.text('invalid subject', 400)
   c.header('Cache-Control', 'no-store')
+  if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog((await getSession(c))?.uid)) return c.text('no cover', 404)
   const cached = subjectCovers.get(id)
   if (cached && Date.now() - cached.at < 3600_000) return c.redirect(cached.path)
   let request = subjectCoverRequests.get(id)

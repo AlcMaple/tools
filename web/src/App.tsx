@@ -364,7 +364,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
               : route === 'tracks'
                 ? <TracksPage key={user?.id ?? 'guest'} navigation={tracksNavigation} />
                 : route === 'catalog'
-                  ? <CatalogPage key={user?.id ?? 'guest'} prepareBackToTop={prepareCatalogBackToTop} />
+                  ? <CatalogPage key={`${user?.id ?? 'guest'}:${user?.admin === true}:${user?.restrictedCatalog === true}`} prepareBackToTop={prepareCatalogBackToTop} />
                 : route === 'history'
                   ? <CalendarHistoryPage />
                 : route === 'community'

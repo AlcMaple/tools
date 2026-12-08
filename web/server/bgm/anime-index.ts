@@ -11,7 +11,7 @@ import type { Database as DB } from 'better-sqlite3'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../data-dir'
-import { searchAnimeTable } from './anime-search'
+import { indexedAnimeRestricted, publicAnimeCondition, searchAnimeTable } from './anime-search'
 import type { AnimeHit } from './anime-search'
 import type { EpisodeDetail, EpisodeDetails, EpisodeLayout, SpecialEpisode } from '../../shared/episode-layout'
 
@@ -54,11 +54,15 @@ export function openOfflineIndex(): DB | null {
  * 搜索动漫 —— 二元组命中，排序：精确 > 前缀 > 整串子串 > 部分命中，同档按「命中片段数」再按 BGM 评分。
  * 约 3 万条动画、字段都短串，全表扫几毫秒，不必上 FTS（真慢了再换 trigram / 预存二元组）。
  */
-export function searchAnime(query: string, limit = 30, year = 0, candidateIds?: readonly number[]): AnimeHit[] {
+export function searchAnime(query: string, limit = 30, year = 0, candidateIds?: readonly number[], restricted = false): AnimeHit[] {
   if (!query.trim()) return []
   const h = openOfflineIndex()
   if (!h) return []
-  return searchAnimeTable(h, 'anime', query, limit, year, candidateIds)
+  return searchAnimeTable(h, 'anime', query, limit, year, candidateIds, restricted ? '1' : publicAnimeCondition(h))
+}
+
+export function isRestrictedIndexedAnime(id: number, h = openOfflineIndex()): boolean {
+  return indexedAnimeRestricted(h, id)
 }
 
 function readChapterIndex(h: DB) {
@@ -73,7 +77,7 @@ function readChapterIndex(h: DB) {
   const details = h.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='anime_episode'").get()
     ? h.prepare<[number], EpisodeDetail & { type: number }>(`SELECT type, sort, name, name_cn AS nameCn, airdate, duration
         FROM anime_episode WHERE bgm_id=? ORDER BY type, sort IS NULL, sort, episode_id`) : null
-  return { main, layouts, details, version: grouped ? Math.trunc(dbMtime) : 0 }
+  return { main, layouts, details, index: h, version: grouped ? Math.trunc(dbMtime) : 0 }
 }
 
 // 周更索引以 rename 换库。分组只随只读句柄解析一次；老库没有分类时仍可正常追番

@@ -269,16 +269,16 @@ try {
   const app = new Hono()
   app.use('*', securityHeaders()); app.use('/api/*', sameOriginGuard())
   app.route('/api/agent', createAgentRunApi(runService, knowledge as never, store, playbackStore))
-  const server = serve({ fetch: app.fetch, hostname: 'localhost', port: 0 }); await once(server, 'listening')
+  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 }); await once(server, 'listening')
   const addr = server.address(); assert(addr && typeof addr !== 'string')
-  const origin = `http://localhost:${addr.port}`
+  const origin = `http://127.0.0.1:${addr.port}`
   const cookie = async (uid: number, username: string) => {
     const issuer = new Hono().get('/', async c => { await issueSession(c, { uid, username, tv: db.prepare('SELECT token_version FROM users WHERE id=?').get(uid) ? (db.prepare('SELECT token_version FROM users WHERE id=?').get(uid) as { token_version: number }).token_version : 0 }); return c.text('ok') })
     return (await issuer.request(origin)).headers.get('set-cookie')!.split(';')[0]
   }
   const aliceCookie = await cookie(alice, 'tracks_alice'), bobCookie = await cookie(bob, 'tracks_bob')
   const call = (path: string, method: string, body: unknown, ck?: string) => fetch(origin + '/api/agent' + path, { method, headers: { Origin: origin, 'Content-Type': 'application/json', ...(ck ? { Cookie: ck } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) })
-  cleanup = async () => { const done = new Promise<void>((r, j) => server.close(e => e ? j(e) : r())); (server as Server).closeAllConnections(); await done; db.close(); index; }
+  cleanup = async () => { const done = new Promise<void>((r, j) => server.close(e => e ? j(e) : r())); (server as Server).closeAllConnections(); await done; db.close() }
 
   await check('HTTP：未登录、跨账号、跨站请求全部拒绝', async () => {
     const s = session(alice); seedTrack(alice, 120, {})
@@ -321,6 +321,8 @@ try {
   console.log(JSON.stringify({ checks, failed: 0, realAiCalls: 0, transport: 'direct-store-and-loopback-http', database: 'temporary-sqlite', productionDataTouched: false }))
 } finally {
   await cleanup?.()
+  const { openOfflineIndex } = await import('../server/bgm/anime-index')
+  openOfflineIndex()?.close()
   process.chdir(cwd); process.env = env
   rmSync(dir, { recursive: true, force: true })
 }

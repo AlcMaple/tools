@@ -6,6 +6,7 @@ import { playbackBindingFor, writePlaybackBindings } from '../playback-bindings'
 import { searchXifan,getXifanCaptcha,verifyXifanCaptcha } from '../xifan/search'
 import { enabledSiteFeatures } from './site-features'
 import { openOfflineIndex } from '../bgm/anime-index'
+import { canSeeRestrictedCatalog } from '../admin'
 import { borrowDeployedOfflineSearch } from '../bgm/dev-index-borrow'
 import { readCalendarSnapshot } from '../bgm/calendar'
 import { rewardsEnabled,invitesEnabled,lotteryEnabled } from '../rewards'
@@ -33,7 +34,7 @@ export function currentAgentKnowledge(uid:number){
 }
 export const agentRunStore=new AgentRunStore(db)
 initializeAgentActionSchema(db)
-export const agentActionStore=new AgentActionStore(db,Date.now,uid=>currentAgentKnowledge(uid).version)
+export const agentActionStore=new AgentActionStore(db,Date.now,uid=>currentAgentKnowledge(uid).version,canSeeRestrictedCatalog)
 initializeAgentPlaybackSchema(db)
 // 认源能力在组装根注入：playback-store 自己不 import 稀饭，「Agent 会打哪些外站请求」这一问
 // 只需要看这一处。认源只在用户确认时写入当前账号。
@@ -62,7 +63,7 @@ export const agentRunService=new AgentRunService(agentRunStore,async(uid,session
 export function bindAgentDataRun(uid:number,sessionId:string,provider:RunProvider):RunBinding {
  const row=db.prepare('SELECT token_version FROM users WHERE id=?').get(uid) as {token_version:number}|undefined
  if(!row)throw new AgentRunError('AUTH_REQUIRED',401)
- return {provider,context:agentContextService,knowledge:()=>currentAgentKnowledge(uid),assertIdentity(){const current=db.prepare('SELECT token_version FROM users WHERE id=?').get(uid) as {token_version:number}|undefined;if(!current||current.token_version!==row.token_version)throw new AgentRunError('AUTH_REQUIRED',401)},tools:[...createAgentDataTools({db,index:openOfflineIndex,calendar:readCalendarSnapshot,devIndexFallback:borrowDeployedOfflineSearch},{kind:'user',uid,sessionId,tokenVersion:row.token_version}),proposeTrackChangeTool(agentActionStore,uid,sessionId),proposePlaybackOpenTool(agentPlaybackStore,uid,sessionId)]}
+ return {provider,context:agentContextService,knowledge:()=>currentAgentKnowledge(uid),assertIdentity(){const current=db.prepare('SELECT token_version FROM users WHERE id=?').get(uid) as {token_version:number}|undefined;if(!current||current.token_version!==row.token_version)throw new AgentRunError('AUTH_REQUIRED',401)},tools:[...createAgentDataTools({db,index:openOfflineIndex,calendar:readCalendarSnapshot,devIndexFallback:borrowDeployedOfflineSearch,canSeeRestricted:canSeeRestrictedCatalog},{kind:'user',uid,sessionId,tokenVersion:row.token_version}),proposeTrackChangeTool(agentActionStore,uid,sessionId),proposePlaybackOpenTool(agentPlaybackStore,uid,sessionId)]}
 }
 
 export function currentGuestKnowledge(){

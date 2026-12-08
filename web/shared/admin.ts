@@ -1,9 +1,13 @@
 export interface AdminChange {
   id: number
-  admin: boolean
+  admin?: boolean
+  restrictedCatalog?: boolean
 }
 
-export interface AdminAccount extends AdminChange {
+export interface AdminAccount {
+  id: number
+  admin: boolean
+  restrictedCatalog: boolean
   username: string
   configured: boolean
 }

@@ -28,6 +28,7 @@ export interface AuthUser {
   id: number
   username: string
   admin: boolean
+  restrictedCatalog?: boolean
   createdAt: string
   /** Bangumi 数字 UID 或自定义用户名；空串表示尚未设置。 */
   bgmUid: string
@@ -90,6 +91,7 @@ type MeRes = {
   id: number
   username: string
   admin: boolean
+  restrictedCatalog?: boolean
   createdAt: string
   bgmUid: string
   email: string | null
@@ -151,6 +153,7 @@ export const auth = {
         id: me.id,
         username: me.username,
         admin: me.admin === true,
+        restrictedCatalog: me.admin === true || me.restrictedCatalog === true,
         createdAt: me.createdAt,
         bgmUid: me.bgmUid,
         email: me.email,

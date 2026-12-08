@@ -22,6 +22,7 @@ const f=await createAgentUiFixture(),db=f.db,checks:string[]=[],start=Date.now()
 const index=new Database(indexPath)
 index.exec("CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY,name TEXT,name_cn TEXT,aliases TEXT,tags TEXT,date TEXT,score REAL,eps INTEGER);CREATE TABLE meta(k TEXT,v TEXT)")
 for(const [id,name,tags,date,eps,score] of [[101,'轻松日常甲','["日常","治愈"]','2020-01-01',12,9],[102,'轻松日常乙','["日常"]','2022-01-01',24,8],[103,'短篇旅途','["治愈"]','2024-01-01',6,7],[104,'未知资料','[]','',0,0]])index.prepare('INSERT INTO anime VALUES (?,?,?, ?,?,?,?,?)').run(id,name,name,'["alias"]',tags,date,score,eps)
+index.prepare('INSERT INTO anime VALUES (?,?,?,?,?,?,?,?)').run(109,'受限样本','受限样本','[]','["R18"]','2020-01-01',10,12)
 index.close()
 const {openOfflineIndex}=await import('../server/bgm/anime-index'),{readCalendarSnapshot}=await import('../server/bgm/calendar')
 const session=f.history.createSession(f.alice,{requestId:randomUUID()}),other=f.history.createSession(f.bob,{requestId:randomUUID()})
@@ -34,7 +35,21 @@ const check=async(name:string,test:()=>unknown|Promise<unknown>)=>{await test();
 const snapshot=()=>createHash('sha256').update(db.serialize()).digest('hex')
 let copy:string|undefined
 try{
- await check('离线索引只读、按标题/年份/集数/标签筛选后才截断',async()=>{const r=await call('searchOfflineAnime',{filters:{query:'轻松',yearFrom:2021,episodesMax:30,tags:['日常'],limit:1}});assert(r.ok);assert.equal(r.data.items?.[0].bgmId,102);assert(openOfflineIndex()!.readonly)})
+ await check('离线索引只读，按筛选和查看权限收窄后才截断',async()=>{
+   const r=await call('searchOfflineAnime',{filters:{query:'轻松',yearFrom:2021,episodesMax:30,tags:['日常'],limit:1}})
+   assert(r.ok);assert.equal(r.data.items?.[0].bgmId,102);assert(openOfflineIndex()!.readonly)
+   db.prepare("INSERT INTO bgm_search_additions (bgm_id,name,name_cn,added_at) VALUES (109,'受限样本','受限样本',?)").run(start)
+   try {
+     const params={filters:{query:'受限样本',limit:5}}
+     assert.deepEqual((await call('searchOfflineAnime',params)).data.items,[])
+     assert.equal((await call('readAiringSchedule',{bgmId:109})).code,'NOT_FOUND')
+     tools=createAgentDataTools({...deps,canSeeRestricted:()=>true},principal)
+     assert.deepEqual((await call('searchOfflineAnime',params)).data.items?.map(item=>item.bgmId),[109])
+   } finally {
+     tools=createAgentDataTools(deps,principal)
+     db.prepare('DELETE FROM bgm_search_additions WHERE bgm_id=109').run()
+   }
+ })
  await check('标签相似来自已知标签、排除本条，无标签明确缺资料',async()=>{const r=await call('searchOfflineAnime',{filters:{similarToBgmId:101,limit:30}});assert.deepEqual(r.data.items?.map(i=>i.bgmId),[102,103]);assert.equal((await call('searchOfflineAnime',{filters:{similarToBgmId:104,limit:30}})).code,'CONTEXT_MISSING')})
  await check('完结未知不由集数或年份猜测，未知集数保持 null',async()=>{assert.equal((await call('searchOfflineAnime',{filters:{completed:true,limit:5}})).code,'CONTEXT_MISSING');assert.equal((await call('searchOfflineAnime',{filters:{query:'未知',limit:5}})).data.items?.[0].episodes,null)})
  await check('本地补充参与去重检索，无在线回退',async()=>{db.prepare("INSERT INTO bgm_search_additions(bgm_id,name,name_cn,added_at) VALUES(105,'本地新番','本地新番',?)").run(start);const r=await call('searchOfflineAnime',{filters:{query:'本地新番',limit:5}});assert.equal(r.data.items?.[0].bgmId,105);assert.equal((await call('searchOfflineAnime',{filters:{query:'不存在',limit:5}})).data.items?.length,0)})
@@ -113,8 +128,11 @@ try{
  await check('新增/删除路由、入口失效或说明漂移阻断构建',()=>{const path=join(copy!,'server/index.ts'),original=readFileSync(path,'utf8');writeFileSync(path,original+"\napp.get('/api/unregistered',c=>c.text('x'))\n");assert.throws(()=>checkFeatureRelease(copy!,documentation),/FEATURE_ROUTE_COVERAGE/);writeFileSync(path,original);assert.throws(()=>checkFeatureRelease(copy!,documentation.replace('按星期查看番剧更新与已加载资料。','功能说明漂移')),/FEATURE_DOCUMENTATION_MISMATCH/);const appPath=join(copy!,'src/App.tsx'),app=readFileSync(appPath,'utf8');writeFileSync(appPath,app.replace("'/#/tracks'","'/#/gone'"));assert.throws(()=>checkFeatureRelease(copy!,documentation),/FEATURE_PAGE_MISSING/);writeFileSync(appPath,app)})
  await check('部署说明产物丢失或损坏时运行快照待同步',()=>{assert.equal(readLoadedRelease(copy!).matches,true);writeFileSync(join(copy!,'server/agent-guide.json'),'[]');assert.equal(readLoadedRelease(copy!).matches,false)})
 
- await check('索引原子替换即使 mtime 相同也读取新文件',async()=>{const previous=statSync(indexPath),path=indexPath+'.new',fresh=new Database(path);fresh.exec("CREATE TABLE anime(bgm_id INTEGER,name TEXT,name_cn TEXT,aliases TEXT,date TEXT,score REAL);INSERT INTO anime VALUES(301,'替换后的索引','替换后的索引','[]','2025-01-01',9)");fresh.close();utimesSync(path,previous.atime,previous.mtime);renameSync(path,indexPath);const r=await call('searchOfflineAnime',{filters:{query:'替换后的索引',limit:5}});assert.equal(r.data.items?.[0].bgmId,301)})
+ await check('索引原子替换即使 mtime 相同也读取新文件',async()=>{const previous=statSync(indexPath),path=indexPath+'.new',fresh=new Database(path);fresh.exec("CREATE TABLE anime(bgm_id INTEGER,name TEXT,name_cn TEXT,aliases TEXT,date TEXT,score REAL);INSERT INTO anime VALUES(301,'替换后的索引','替换后的索引','[]','2025-01-01',9)");fresh.close();utimesSync(path,previous.atime,previous.mtime)
+   if (process.platform==='win32') openOfflineIndex()?.close()
+   renameSync(path,indexPath);const r=await call('searchOfflineAnime',{filters:{query:'替换后的索引',limit:5}});assert.equal(r.data.items?.[0].bgmId,301)
+ })
 
-}catch(error){console.error(error);process.exitCode=1}finally{if(copy)rmSync(copy,{recursive:true,force:true});await f.close()}
+}catch(error){console.error(error);process.exitCode=1}finally{if(copy)rmSync(copy,{recursive:true,force:true});openOfflineIndex()?.close();await f.close()}
 if(!process.exitCode)settlePlan()
 if(!process.exitCode)console.log(JSON.stringify({checks:checks.length,failed:0,externalRequests:f.metrics.externalRequests,realAiCalls:0,productionModel:'not_connected',database:'temporary-sqlite'}))

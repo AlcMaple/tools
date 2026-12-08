@@ -10,6 +10,34 @@ export interface AnimeHit {
 
 export type AnimeSearchTable = 'anime' | 'bgm_search_additions' | 'shared_anime'
 
+const animeColumns = new WeakMap<DB, Set<string>>()
+export function offlineAnimeColumns(h: DB): ReadonlySet<string> {
+  let columns = animeColumns.get(h)
+  if (!columns) {
+    columns = new Set((h.pragma('table_info(anime)') as { name: string }[]).map(c => c.name))
+    animeColumns.set(h, columns)
+  }
+  return columns
+}
+
+export function publicAnimeCondition(h: DB): string {
+  const columns = offlineAnimeColumns(h)
+  // 部分条目只打了受限标签，旧归档也可能没有 nsfw 列。
+  const tags = columns.has('tags') ? ` AND coalesce(tags, '') NOT LIKE '%"R18"%' AND coalesce(tags, '') NOT LIKE '%"里番"%' AND coalesce(tags, '') NOT LIKE '%"18禁"%'` : ''
+  return (columns.has('nsfw') ? 'coalesce(nsfw, 1) = 0' : '1') + tags
+}
+
+const restrictedAnimeChecks = new WeakMap<DB, ReturnType<DB['prepare']>>()
+export function indexedAnimeRestricted(h: DB | null, id: number): boolean {
+  if (id <= 0 || !h || !offlineAnimeColumns(h).has('bgm_id')) return false
+  let stmt = restrictedAnimeChecks.get(h)
+  if (!stmt) {
+    stmt = h.prepare(`SELECT 1 FROM anime WHERE bgm_id = ? AND NOT (${publicAnimeCondition(h)})`)
+    restrictedAnimeChecks.set(h, stmt)
+  }
+  return !!stmt.get(id)
+}
+
 // 转义 LIKE 的通配符，避免用户输入里的 % _ 当成通配（也顺手挡注入）
 const escapeLike = (s: string): string => s.replace(/[\\%_]/g, (m) => '\\' + m)
 
@@ -41,6 +69,7 @@ export function searchAnimeTable(
   limit = 30,
   year = 0,
   candidateIds?: readonly number[],
+  rowCondition = '1',
 ): AnimeHit[] {
   const q = query.trim()
   if (!q) return []
@@ -80,7 +109,7 @@ export function searchAnimeTable(
   const rows = db
     .prepare(
       `SELECT bgm_id, name, name_cn, date, score FROM ${table}
-       WHERE (${gramConds.join(' OR ')}) ${yearFilter} ${candidateFilter} ${tokenFilter}
+       WHERE (${rowCondition}) AND (${gramConds.join(' OR ')}) ${yearFilter} ${candidateFilter} ${tokenFilter}
        ORDER BY
          (CASE WHEN name_cn = @exact COLLATE NOCASE OR name = @exact COLLATE NOCASE THEN 3
                WHEN name_cn LIKE @prefix ESCAPE '\\' OR name LIKE @prefix ESCAPE '\\' THEN 2

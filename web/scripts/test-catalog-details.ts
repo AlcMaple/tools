@@ -64,8 +64,30 @@ if (process.argv.includes('--serve')) {
     console.log('PASS archive import, per-ID summary/aliases, empty and bounded text, no private material')
     for (const id of ['8105', '8106', '999999']) assert.equal((await request(id)).status, 404, 'GUEST_VISIBILITY_MUST_MATCH_CATALOG')
     for (const id of ['0', '-1', '1.2', 'bad']) assert.equal((await request(id)).status, 400)
-    const login = await fixture.originalFetch(fixture.origin + '/__agent-test/login/alice', { redirect: 'manual' })
-    const cookie = login.headers.get('set-cookie')!.split(';')[0]
+    const login = async (name: string) => (await fixture.originalFetch(fixture.origin + '/__agent-test/login/' + name, { redirect: 'manual' })).headers.get('set-cookie')!.split(';')[0]
+    const [member, cookie] = await Promise.all(['alice', 'bob'].map(login))
+    fixture.db.prepare('UPDATE users SET admin_granted=1 WHERE id=?').run(fixture.bob)
+    const browse = (path: string, cookie = '', init: RequestInit = {}) => fixture.originalFetch(fixture.origin + path, { ...init, headers: { ...init.headers, cookie } })
+    const grant = (actor: string, granted: boolean) => browse('/api/auth/admins', actor, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedOwner: fixture.bob, changes: [{ id: fixture.alice, restrictedCatalog: granted }] }),
+    })
+    const ids = async (path: string, viewer: string, key = 'items') =>
+      ((await (await browse(path, viewer)).json())[key] as { bgmId: number }[]).map(item => item.bgmId)
+    const restrictedSearch = '/api/search?q=' + encodeURIComponent('受限夹具')
+    const restrictedList = '/api/catalog?around=%5B8105%5D'
+    assert.equal((await request('8105', member)).status, 404)
+    assert(!(await ids(restrictedSearch, member, 'data')).includes(8105))
+    assert(!(await ids(restrictedList, member)).includes(8105))
+    assert.equal((await browse('/api/catalog/8105/related', member)).status, 404)
+    assert.equal((await browse('/api/catalog/8105/downloads', member)).status, 404)
+    assert.equal((await grant(member, true)).status, 403)
+    assert.equal((await grant(cookie, true)).status, 200)
+    assert.equal((await request('8105', member)).status, 200)
+    assert((await ids(restrictedSearch, member, 'data')).includes(8105))
+    assert((await ids(restrictedList, member)).includes(8105))
+    assert.equal((await browse('/api/catalog/8105/related', member)).status, 200)
+    assert.equal((await browse('/api/catalog/8105/downloads', member)).status, 200)
     assert.equal((await request('8105', cookie)).status, 200)
     assert.equal((await request('8105')).status, 404, 'GUEST_AFTER_AUTH_MUST_NOT_INHERIT_PRIVATE_VISIBILITY')
     const catalog = await fixture.originalFetch(fixture.origin + '/api/catalog')
@@ -100,8 +122,15 @@ if (process.argv.includes('--serve')) {
       assert.match(response.headers.get('cache-control') ?? '', /\bno-store\b/)
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), image)
       assert.equal((await requestCover(path)).status, 404)
+      assert.equal((await requestCover(path, member)).status, 200)
       restrictedCovers.push(path)
     }
+    assert.equal((await grant(cookie, false)).status, 200)
+    assert.equal((await request('8105', member)).status, 404)
+    assert(!(await ids(restrictedSearch, member, 'data')).includes(8105))
+    assert.equal((await requestCover(restrictedCovers[0], member)).status, 404)
+    assert.equal((await request('8105', cookie)).status, 200)
+
     const index = new Database(join(data, 'bgm_index.db'))
     index.exec('ALTER TABLE anime DROP COLUMN summary'); index.close()
     assert.equal(JSON.parse((await request('8101')).text).summaryStatus, 'unavailable', 'LEGACY_SCHEMA_MUST_NOT_PRETEND_EMPTY')
