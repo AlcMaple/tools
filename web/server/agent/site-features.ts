@@ -28,6 +28,7 @@ export const SITE_FEATURES:readonly FeatureDescription[]=[
 ]
 // 仅构建校验使用，不进入模型或公开快照。每个顶层 API 入口必须有功能归属。
 export const SITE_API_FEATURES:Readonly<Record<string,string>>={
+ '/api/catalog/performance':'infrastructure.monitoring',
  '/api/catalog/external-watch':'web.catalog',
  '/api/catalog/:id/external-watch':'web.catalog',
  '/api/catalog/:id/external-watch/:episode':'web.catalog',

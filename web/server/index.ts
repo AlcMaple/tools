@@ -1,4 +1,5 @@
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
+import { parseCatalogPerformance } from '../shared/catalog-performance'
 import { isCatalogPositionIds } from '../shared/catalog-position'
 import { downloadKeywords } from '../shared/catalog-downloads'
 import { isCatalogAnimeId, isSharedAnimeId } from '../shared/shared-anime'
@@ -9,7 +10,7 @@ import { isAdminUid } from './admin'
 import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
 // 否则将来任何一个自动 integration 被重新打开都会因为加载顺序而静默失效。
-import { monitoringErrorHandler, monitoringMiddleware } from './monitoring'
+import { captureCatalogPerformance, monitoringErrorHandler, monitoringMiddleware } from './monitoring'
 import { getCalendar } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
@@ -158,6 +159,16 @@ app.route('/api/player', player)
 // `mode=online` 才会访问 BGM 在线搜索；这条路仍保留缓存 / 限速 / 冷却，且失败不重试
 //（bgm/search-online.ts）。
 // 全部番剧：只读离线索引和已补好的封面，浏览不会触发任何 BGM 请求
+app.post('/api/catalog/performance', bodyLimit({ maxSize: 3072, onError: c => c.body(null, 413) }), async c => {
+  if (rateLimited(`catalog-performance:${clientIp(c)}`, 6, 60_000)) return c.body(null, 429)
+  const report = parseCatalogPerformance(await c.req.json().catch(() => null))
+  if (!report) return c.body(null, 400)
+  const ua = c.req.header('user-agent')?.slice(0, 200)
+  console.info('[catalog:performance] ' + JSON.stringify({ ...report, ua }))
+  if (!rateLimited('catalog-performance-sentry', 80, 3_600_000)) captureCatalogPerformance(report, ua)
+  return c.body(null, 204)
+})
+
 app.get('/api/catalog', async (c) => {
   const session = await getSession(c)
   const tags = (key: string): string[] | null => {

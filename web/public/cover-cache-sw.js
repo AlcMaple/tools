@@ -3,6 +3,13 @@
 const CACHE_NAME = 'mt-bgm-cover-v2'
 const CACHE_PREFIX = 'mt-bgm-cover-'
 const MAX_ENTRIES = 360
+const EVICTION_BATCH = 32
+const MAX_PENDING_COVERS = 32
+let freeCoverSlots = 0
+let oldestCovers = []
+let coverWrites = Promise.resolve()
+let pendingCovers = 0
+let reportedCoverError = false
 
 function isCacheableCover(request) {
   if (request.method !== 'GET') return false
@@ -10,11 +17,36 @@ function isCacheableCover(request) {
   return url.origin === self.location.origin && url.pathname.startsWith('/api/cover/')
 }
 
-async function trim(cache) {
-  const keys = await cache.keys()
-  const overflow = keys.length - MAX_ENTRIES
-  if (overflow <= 0) return
-  await Promise.all(keys.slice(0, overflow).map((key) => cache.delete(key)))
+function saveCover(cache, request, response) {
+  // 慢盘上不能无限攒响应副本；积压时仍把原图交给浏览器和正常的 HTTP 缓存
+  if (pendingCovers >= MAX_PENDING_COVERS) return
+  const copy = response.clone()
+  pendingCovers++
+  // 多张封面可同时返回。串行记入磁盘才能按实际写入顺序逐张淘汰，重复请求不占第二个名额
+  coverWrites = coverWrites.then(async () => {
+    if (await cache.match(request)) return
+    await cache.put(request, copy)
+    if (freeCoverSlots > 0) {
+      freeCoverSlots--
+      return
+    }
+    if (oldestCovers.length && await cache.delete(oldestCovers.pop())) return
+
+    // worker 重启时从现有缓存接续。只记住接下来要淘汰的键，不为每张新图枚举几百个 Request
+    const keys = await cache.keys()
+    const overflow = Math.max(0, keys.length - MAX_ENTRIES)
+    freeCoverSlots = Math.max(0, MAX_ENTRIES - keys.length)
+    oldestCovers = keys.slice(overflow, overflow + EVICTION_BATCH).reverse()
+    await Promise.all(keys.slice(0, overflow).map(key => cache.delete(key)))
+  }).catch(error => {
+    freeCoverSlots = 0
+    oldestCovers = []
+    if (!reportedCoverError) {
+      reportedCoverError = true
+      swLog('cover cache save failed ' + (error?.stack || String(error)))
+    }
+  }).finally(() => { pendingCovers-- })
+  return coverWrites
 }
 
 async function respondWithCachedCover(event) {
@@ -32,14 +64,11 @@ async function respondWithCachedCover(event) {
   const contentType = response.headers.get('content-type') || ''
   if (response.ok && /^image\/(?:png|jpe?g|gif|webp)(?:;|$)/i.test(contentType)) {
     // 不阻塞首张图展示；waitUntil 保证缓存写完前 worker 不会被浏览器过早回收。
-    const save = cache.put(event.request, response.clone())
-      .then(() => trim(cache))
-      .catch(() => undefined)
-    try {
-      event.waitUntil(save)
-    } catch {
-      // 极少数实现不接受 fetch 事件的延寿承诺时，响应本身仍照常返回。
-      void save
+    const save = saveCover(cache, event.request, response)
+    if (save) {
+      try { event.waitUntil(save) } catch {
+        // 受限实现可能已结束事件延寿窗口，封面响应仍应照常返回
+      }
     }
   }
   return response

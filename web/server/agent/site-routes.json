@@ -652,6 +652,11 @@
   {
     "file": "server/index.ts",
     "method": "post",
+    "path": "/api/catalog/performance"
+  },
+  {
+    "file": "server/index.ts",
+    "method": "post",
     "path": "/api/request-log"
   },
   {

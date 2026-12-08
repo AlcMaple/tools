@@ -114,6 +114,8 @@
 .spine-acts .btn { flex: 1; }
 .spine-deco { position: relative; min-height: 40px; }
 .spine-deco .kira { inset: auto; }
+/* 目录可能长时间停在同一屏，导航星芒闪过一次后就让合成器休息 */
+body[data-page='catalog'] .spine .sparkle { animation-iteration-count: 1; }
 
 .avatar {
   width: 28px;

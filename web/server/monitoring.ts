@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context, ErrorHandler, MiddlewareHandler } from 'hono'
 import { getSession } from './auth'
 import { sanitizeSentryUser } from '../shared/sentry-user'
+import type { CatalogPerformance } from '../shared/catalog-performance'
 
 const DEFAULT_TRACES_SAMPLE_RATE = 0.05
 const dsn = process.env.SENTRY_DSN?.trim()
@@ -114,6 +115,13 @@ export function captureClientLog(msg: string, userAgent?: string, tape?: string[
     tags: { channel: 'xifan-client' },
     // 胶片放 extra：Sentry 的 Additional Data 会整段展开，一眼能看出进度 / 缓冲怎么走的。
     extra: userAgent || tape?.length ? { userAgent, tape } : undefined,
+  })
+}
+
+export function captureCatalogPerformance(report: CatalogPerformance, userAgent?: string): void {
+  if (!enabled) return
+  Sentry.captureMessage('catalog browse performance', {
+    level: 'info', tags: { channel: 'catalog-performance' }, extra: { viewport: report.viewport, samples: report.samples, clientUserAgent: userAgent },
   })
 }
 

@@ -7,6 +7,7 @@ const { extname, join, resolve, sep } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
 const TOTAL = 30000, SEED = TOTAL - 48, SMALL = 108
+const memoryOnly = process.argv.includes('--memory-only')
 
 function item(bgmId) {
   const tags = bgmId % 8 < 4 ? [] : ['奇幻冒险题材', '社团与异世界', '季节限定角色故事', '架空历史推理', '喜剧日常生活', '轻小说改编']
@@ -23,12 +24,26 @@ async function fixture() {
   const resume = { active: false, owner: 1, removed: new Set(), delayOffset: -1 }
   const paging = { active: false, after: null, trackFailures: 0 }
   const locating = { active: false, reject: false }
+  const visuals = { active: false, reports: [] }
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     const json = (body, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)) }
     const path = url.pathname
+    if (path === '/api/catalog/performance' && req.method === 'POST') {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      visuals.reports.push(JSON.parse(Buffer.concat(chunks)))
+      res.writeHead(204)
+      res.end()
+      return
+    }
     if (path === '/__catalog-fixture') return json(requests)
+    if (path.startsWith('/api/cover/catalog-test/')) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' })
+      res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHh8AAAAASUVORK5CYII=', 'base64'))
+      return
+    }
     if (path === '/api/catalog/external-watch') return json({ ids: [] })
     if (path === '/api/catalog') {
       const offset = Number(url.searchParams.get('offset'))
@@ -70,10 +85,13 @@ async function fixture() {
         await paging.after
         return json({ error: '目录维护中，请稍后再试' }, 503)
       }
-      const count = paging.active || sort === 'date' ? SMALL : TOTAL
+      const count = visuals.active ? 720 : paging.active || sort === 'date' ? SMALL : TOTAL
       // 只把已翻过的条目一次注入，避免慢测 624 次网络往返；最后一批仍走正式的自动续载
-      const end = !paging.active && sort === 'score' && offset === 0 ? SEED : Math.min(count, offset + limit)
-      return json({ ready: true, total: count, items: rows.slice(offset, end), covered: 0, admin: false, genres: [], planningReady: true })
+      const end = !memoryOnly && !paging.active && sort === 'score' && offset === 0 ? SEED : Math.min(count, offset + limit)
+      const items = visuals.active
+        ? rows.slice(offset, Math.min(end, count)).map(item => ({ ...item, cover: 'https://lain.bgm.tv/catalog-test/poster-' + item.bgmId }))
+        : rows.slice(offset, end)
+      return json({ ready: true, total: count, items, covered: 0, admin: false, genres: [], planningReady: true })
     }
     const details = /^\/api\/catalog\/(\d+)\/details$/.exec(path)
     if (details) return json({ item: rows[Number(details[1]) - 1], aliases: [], summary: '合成测试简介', summaryStatus: 'available' })
@@ -106,7 +124,7 @@ async function fixture() {
     }
   })
   await new Promise(ok => server.listen(0, '127.0.0.1', ok))
-  return { origin: 'http://127.0.0.1:' + server.address().port, resume, paging, locating, requests, close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }) }
+  return { origin: 'http://127.0.0.1:' + server.address().port, resume, paging, locating, visuals, requests, close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }) }
 }
 
 function locate(target) {
@@ -131,7 +149,7 @@ function locate(target) {
 }
 
 async function browser(fixture, data) {
-  const { origin, resume, paging, locating, requests: recorded } = fixture
+  const { origin, resume, paging, locating, visuals, requests: recorded } = fixture
   const executable = process.env.CHROME_BIN || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
     : process.platform === 'win32'
@@ -200,19 +218,155 @@ async function browser(fixture, data) {
     const requests = () => read('fetch("/__catalog-fixture").then(r => r.json())')
     const emulation = (width, height) => rpc('Emulation.setDeviceMetricsOverride',
       { width, height, deviceScaleFactor: 3, mobile: true })
-    const openCatalog = async () => {
+    const openCatalog = async (search = '') => {
       ;({ targetId } = await send('Target.createTarget', { url: 'about:blank' }))
       ;({ sessionId } = await send('Target.attachToTarget', { targetId, flatten: true }))
       await emulation(390, 844)
       await rpc('Emulation.setTouchEmulationEnabled', { enabled: true })
       await rpc('Network.enable')
       await rpc('Network.setBlockedURLs', { urls: ['https://*'] })
-      await rpc('Page.navigate', { url: origin })
+      await rpc('Page.navigate', { url: origin + '/' + search })
       await waitFor(() => read('!!document.querySelector(".spine-user")'), 'synthetic login')
       await waitFor(() => read('!document.querySelector(".sp")'), 'opening splash finished')
       await read('location.hash="/anime";true')
     }
     const closeTab = () => send('Target.closeTarget', { targetId })
+    if (memoryOnly) {
+      const memory = async label => {
+        await rpc('HeapProfiler.collectGarbage')
+        const { usedSize, backingStorageSize } = await rpc('Runtime.getHeapUsage')
+        console.log(label, JSON.stringify({ jsHeapBytes: usedSize, backingBytes: backingStorageSize, mounted: (await snap())?.mounted ?? 0 }))
+        return usedSize + backingStorageSize
+      }
+      await openCatalog()
+      await waitFor(async () => (await snap())?.mounted > 0, 'first page mounted')
+      const first = await memory('first page')
+      let expected = 48
+      while (expected < TOTAL) {
+        await go((await snap()).height)
+        await waitFor(() => recorded.some(r => r.offset === expected), 'next real page at ' + expected)
+        expected += Math.min(96, TOTAL - expected)
+      }
+      await waitFor(() => read('!document.querySelector(".catalog-page > .trk-more")'), 'all pages committed')
+      await go((await snap()).height)
+      assert.equal((await snap()).last, TOTAL)
+      const calls = recorded.length
+      assert.equal(calls, 1 + Math.ceil((TOTAL - 48) / 96))
+      const height = (await snap()).height
+      for (const fraction of [.05, .99, .15, .65, .5, .25, .8, 0]) await go(height * fraction)
+      assert.equal((await snap()).first.id, 1)
+      assert.equal(recorded.length, calls, 'revisiting evicted cards uses no network')
+      const full = await memory('30000 items, ' + calls + ' requests')
+      await read('location.hash="/history";true')
+      await waitFor(() => read('document.body.dataset.page === "history"'), 'catalog unmounted')
+      await settled()
+      assert.equal(await snap(), null)
+      const left = await memory('after leaving')
+      assert(left < full, 'leaving the catalog releases the active list')
+      // 受控样本只含目录资料，不含图片；预算包括压缩数据的 ArrayBuffer，不能只看 JS 堆
+      assert(full - first < 4 * 1024 * 1024, 'catalog growth over first page: ' + (full - first))
+      return
+    }
+    const coversOnly = process.argv.includes('--cover-cache-only')
+    if (coversOnly || !process.argv.some(arg => arg.endsWith('-only'))) {
+      await openCatalog()
+      await waitFor(() => read('!!navigator.serviceWorker.controller'), 'cover worker controls the page')
+      const worker = (await send('Target.getTargets')).targetInfos.find(t => t.type === 'service_worker' && t.url === origin + '/cover-cache-sw.js')
+      const workerSession = await send('Target.attachToTarget', { targetId: worker.targetId, flatten: true })
+      const inWorker = async expression => {
+        const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, workerSession.sessionId)
+        if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
+        return result.result.value
+      }
+      await inWorker(`const originalCacheKeys = Cache.prototype.keys; let coverScans = 0;
+        Cache.prototype.keys = function(...args) { if (!args.length) coverScans++; return originalCacheKeys.apply(this, args) }; true`)
+      try {
+        await read(`(async () => {
+          const cache = await caches.open('mt-bgm-cover-v2')
+          for (let i = 0; i < 359; i++) await cache.put('/api/cover/catalog-test/seed-' + i, new Response('seed'))
+          return true
+        })()`)
+        for (let i = 0; i < 65; i += 5) {
+          const urls = Array.from({ length: 5 }, (_, n) => '/api/cover/catalog-test/new-' + (i + n))
+          await read(`Promise.all(${JSON.stringify([...urls, urls[0]])}.map(url => fetch(url).then(r => r.arrayBuffer()))).then(() => true)`)
+          await waitFor(() => read(`caches.open('mt-bgm-cover-v2').then(c => Promise.all(${JSON.stringify(urls)}.map(url => c.match(url)))).then(hits => hits.every(Boolean))`), 'cover batch saved')
+        }
+        const cacheKeys = () => read("caches.open('mt-bgm-cover-v2').then(c => c.keys()).then(keys => keys.map(k => k.url.split('/').pop()))")
+        await waitFor(async () => {
+          const keys = await cacheKeys()
+          return keys.length === 360 && keys.filter(k => k.startsWith('new-')).length === 65
+        }, 'parallel cover saves settle at the cache limit')
+        assert.deepEqual((await cacheKeys()).filter(k => k.startsWith('seed-')), Array.from({ length: 295 }, (_, i) => 'seed-' + (i + 64)))
+        const scans = await inWorker('coverScans')
+        assert(scans > 0 && scans < 8, 'full cache scans for 65 new covers: ' + scans)
+        console.log('PASS 旧封面缓存接续，并发和重复请求后保留最近 360 张，65 张新封面共枚举 ' + scans + ' 次')
+        await inWorker(`const originalPut = Cache.prototype.put, originalClone = Response.prototype.clone;
+          let releaseDisk, copies = 0; const disk = new Promise(resolve => { releaseDisk = resolve });
+          Cache.prototype.put = async function(...args) { await disk; return originalPut.apply(this, args) };
+          Response.prototype.clone = function() { if (this.url.includes('/catalog-test/slow-')) copies++; return originalClone.call(this) }; true`)
+        try {
+          const sizes = await read(`Promise.all(Array.from({ length: 48 }, (_, i) =>
+            fetch('/api/cover/catalog-test/slow-' + i).then(r => r.arrayBuffer()).then(b => b.byteLength)))`)
+          assert(sizes.every(bytes => bytes > 0), 'all cover responses arrive while storage is blocked')
+          assert.equal(await inWorker('copies'), 32, 'a stalled disk has a bounded number of pending image bodies')
+        } finally {
+          await inWorker('Cache.prototype.put = originalPut; Response.prototype.clone = originalClone; releaseDisk(); true')
+        }
+        await waitFor(async () => {
+          const keys = await cacheKeys()
+          return keys.length === 360 && keys.filter(k => k.startsWith('slow-')).length === 32
+        }, 'cover queue drains after disk recovers')
+        console.log('PASS 慢盘积压时 48 张封面均可读取，最多暂留 32 份写入副本')
+      } finally {
+        await inWorker('Cache.prototype.keys = originalCacheKeys; true')
+        await send('Target.detachFromTarget', { sessionId: workerSession.sessionId })
+      }
+      await closeTab()
+      recorded.length = 0
+      if (coversOnly) return
+    }
+    const scrollOnly = process.argv.includes('--cover-scroll-only')
+    if (scrollOnly || !process.argv.some(arg => arg.endsWith('-only'))) {
+      visuals.active = true
+      try {
+        await openCatalog('?catalogPerf=1')
+        const ready = () => read(`[...document.querySelectorAll('.catalog-cover-trigger')].some(b => b.getBoundingClientRect().top < innerHeight &&
+          b.getBoundingClientRect().bottom > 0 && b.querySelector('img')?.naturalWidth)`)
+        await waitFor(ready, 'initial visible covers')
+        const deferred = await read(`new Promise(resolve => {
+          const start = performance.now()
+          const move = now => {
+            scrollTo({ top: (now - start) * 6, behavior: 'instant' })
+            if (now - start < 1500) requestAnimationFrame(move)
+            else resolve(document.querySelectorAll('.catalog-cover-trigger .cover-ph').length)
+          }
+          requestAnimationFrame(move)
+        })`)
+        assert(deferred > 0, 'rapid scroll defers newly mounted covers')
+        await waitFor(ready, 'visible images load after stopping')
+        assert.equal(await read("document.querySelectorAll('.catalog-cover-trigger .cover-ph').length"), 0)
+        const slowDeferred = await read(`new Promise(resolve => {
+          const start = performance.now(), y = scrollY
+          let blanks = 0
+          const move = now => {
+            scrollTo({ top: y + (now - start) * .55, behavior: 'instant' })
+            blanks += document.querySelectorAll('.catalog-cover-trigger .cover-ph').length
+            if (now - start < 1400) requestAnimationFrame(move)
+            else resolve(blanks)
+          }
+          requestAnimationFrame(move)
+        })`)
+        assert.equal(slowDeferred, 0, 'normal browsing loads new covers immediately')
+        await read('location.hash="/history";true')
+        await waitFor(() => visuals.reports.length === 1, 'one diagnostic report on leaving the page')
+        const row = visuals.reports[0].samples[0]
+        assert(row.scrollPx > 8000 && row.coversLoaded > 0 && row.maxFrameGapMs > 0)
+        assert.equal(await read('location.search.includes("catalogPerf")'), false)
+        console.log('PASS 快滑暂缓新图、停下补图、慢滑直接加载，专用链接离页上报单份浏览样本')
+        await closeTab()
+      } finally { visuals.active = false; recorded.length = 0 }
+      if (scrollOnly) return
+    }
     const fill = (selector, value) => read(`(() => {
       const input = document.querySelector(${JSON.stringify(selector)})
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)})
@@ -433,6 +587,7 @@ async function browser(fixture, data) {
         button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
     })()`
     await waitFor(() => read(desktopIcon), 'desktop return icon above the assistant')
+    assert.equal(await read("document.querySelector('.spine .sparkle').getAnimations().some(a => a.effect.getTiming().iterations === Infinity)"), false, 'catalog navigation decoration finishes at rest')
     await read('document.querySelector(".agent-intro button")?.click();true')
     assert(await read(desktopIcon), 'desktop return icon after dismissing the assistant hint')
     await rpc('Emulation.clearDeviceMetricsOverride')

@@ -1,6 +1,7 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { CatalogItem } from './api'
+import type { CatalogItems } from './catalogItems'
 import { CATALOG_POSITION_IDS } from '../shared/catalog-position'
 
 const TOP = 4
@@ -56,7 +57,7 @@ class RowSizes {
 type Frame = { columns: number; start: number; end: number; before: number; after: number }
 const FIRST: Frame = { columns: 2, start: 0, end: 4, before: 0, after: 0 }
 type Anchor = { id: number; index: number; top: number }
-type Layout = { columns: number; width: number; gap: number; rows: RowSizes; items: CatalogItem[]; anchor: Anchor | null; firstTop: number }
+type Layout = { columns: number; width: number; gap: number; rows: RowSizes; items: CatalogItems; anchor: Anchor | null; firstTop: number }
 
 function anchorAt(layout: Layout, y: number): Anchor | null {
   if (y < 0) return null
@@ -66,7 +67,7 @@ function anchorAt(layout: Layout, y: number): Anchor | null {
   let row = rows.rowAt(y, count)
   if (row + 1 < count && rows.offset(row + 1) - gap <= y) row++
   const index = row * columns
-  return { id: items[index].bgmId, index, top: rows.offset(row) - y }
+  return { id: items.idAt(index), index, top: rows.offset(row) - y }
 }
 
 function sameFrame(a: Frame, b: Frame): boolean {
@@ -76,15 +77,29 @@ function sameFrame(a: Frame, b: Frame): boolean {
 
 export interface CatalogJump { id: number; locate?: true }
 
+// 窗口移动一行时，仍在屏内的海报沿用上次渲染；追番状态等变化会带来新的 render
+type RenderCard = (item: CatalogItem, deferCover: boolean) => JSX.Element
+const CatalogCard = memo(function CatalogCard({ item, deferCover, render }: {
+  item: CatalogItem
+  deferCover: boolean
+  render: RenderCard
+}): JSX.Element {
+  const started = useRef(false)
+  useLayoutEffect(() => { if (!deferCover) started.current = true }, [deferCover])
+  return render(item, deferCover && !started.current)
+})
+
 export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
-  items: CatalogItem[]
+  items: CatalogItems
   stale: boolean
   jump?: CatalogJump
   atStart: boolean
   onBrowse?: (ids: number[]) => void
-  render: (item: CatalogItem) => JSX.Element
+  render: RenderCard
 }): JSX.Element {
   const grid = useRef<HTMLDivElement>(null)
+  const recentCovers = useRef(new Set<string>())
+  const [fastScroll, setFastScroll] = useState(false)
   const [frame, setFrame] = useState(FIRST)
   const requested = useRef(FIRST)
   const committed = useRef({ frame, items, start: 0, end: 0 })
@@ -121,12 +136,12 @@ export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
       const gap = parseFloat(style.rowGap) || 0
       const sizes = style.gridTemplateRows.trim().split(/\s+/).map(size => parseFloat(size) + gap)
       const measurable = sizes.length > 0 && sizes.every(size => Number.isFinite(size) && size > gap)
-      const prepended = previous && current.items.length > previous.items.length && current.items[0].bgmId !== previous.items[0].bgmId
+      const prepended = previous && current.items.length > previous.items.length && current.items.idAt(0) !== previous.items.idAt(0)
       const changed = !previous || previous.columns !== columns || Math.abs(previous.width - rect.width) > 0.25 || previous.gap !== gap
         || prepended || (current.items !== previous.items && current.items.length <= previous.items.length)
       // 向上续载会改掉原卡片的行号，最后一批还会撤掉上方加载按钮，必须从前一帧的作品和屏内位置补回来
       const anchor = previous && (prepended
-        ? previous.anchor ?? { id: previous.items[0].bgmId, index: 0, top: previous.firstTop }
+        ? previous.anchor ?? { id: previous.items.idAt(0), index: 0, top: previous.firstTop }
         : changed ? previous.anchor : anchorAt(previous, y))
       if (!previous || changed) {
         const estimate = measurable ? sizes.reduce((sum, size) => sum + size, 0) / sizes.length : 400
@@ -147,14 +162,14 @@ export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
         sizes.forEach((size, i) => rows.set(current.start + i, size))
       }
       if (anchor) {
-        const sameId = changed ? current.items.findIndex(item => item.bgmId === anchor.id) : anchor.index
+        const sameId = changed ? current.items.indexOf(anchor.id) : anchor.index
         const index = sameId < 0 ? Math.min(anchor.index, current.items.length - 1) : sameId
         const row = Math.floor(index / columns)
         const top = Math.max(anchor.top, -Math.max(0, rows.size(row) - gap - 1))
         targetY = rows.offset(row) - top
       }
       if (pendingRestore.current !== undefined) {
-        const index = current.items.findIndex(item => item.bgmId === pendingRestore.current)
+        const index = current.items.indexOf(pendingRestore.current)
         if (index >= 0) {
           const row = Math.floor(index / columns)
           targetY = rows.offset(row) - (document.querySelector<HTMLElement>('.m-top')?.offsetHeight ?? 0) - 8
@@ -220,6 +235,12 @@ export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
       })
     }
     let browseUntil = 0
+    let lastMove = 0, lastY = window.scrollY, fastMoves = 0, restoreTimer = 0, fast = false
+    const restoreCovers = (): void => {
+      fast = false
+      fastMoves = 0
+      setFastScroll(false)
+    }
     // scroll 也会由焦点、旋转和程序补位触发；只把真实滚动手势带来的新行记成书签
     const arm = (event: Event): void => {
       if (event.isTrusted) browseUntil = performance.now() + 500
@@ -237,6 +258,18 @@ export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
     }
     const scroll = (): void => {
       schedule(false)
+      const now = performance.now(), elapsed = now - lastMove, y = window.scrollY
+      const speed = elapsed > 0 && elapsed < 120 ? Math.abs(y - lastY) * 1000 / elapsed : 0
+      lastMove = now
+      lastY = y
+      // 两次连续快速位移才推迟新图，点回顶、书签定位和普通慢滑都直接显示
+      fastMoves = speed > window.innerHeight * 2 ? fastMoves + 1 : 0
+      if (!fast && fastMoves >= 2) { fast = true; setFastScroll(true) }
+      if (fast) {
+        window.clearTimeout(restoreTimer)
+        if (speed < window.innerHeight) restoreCovers()
+        else restoreTimer = window.setTimeout(restoreCovers, 120)
+      }
       const aligned = internalScroll.current === window.scrollY
       internalScroll.current = null
       const el = grid.current, active = layout.current
@@ -249,14 +282,15 @@ export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
       const anchor = anchorAt(active, top - gridTop)
       if (!anchor || (atStart && anchor.index === 0)) return
       const { columns, rows, items, gap } = active
-      const currentRow = items.slice(anchor.index, anchor.index + columns)
-      if (currentRow.some(item => item.bgmId === lastRecorded.current)) return
+      for (let i = anchor.index; i < Math.min(items.length, anchor.index + columns); i++) {
+        if (items.idAt(i) === lastRecorded.current) return
+      }
       const bar = document.querySelector<HTMLElement>('.m-bm')?.getBoundingClientRect()
       const bottom = (bar?.height ? bar.top : window.innerHeight) - gridTop
       const ids: number[] = []
       for (let index = anchor.index; index < items.length && ids.length < CATALOG_POSITION_IDS; index++) {
         if (rows.offset(Math.floor(index / columns)) >= bottom) break
-        ids.push(items[index].bgmId)
+        ids.push(items.idAt(index))
       }
       if (ids.length && rows.offset(Math.floor(anchor.index / columns) + 1) - gap > top - gridTop) {
         onBrowse(ids)
@@ -278,12 +312,22 @@ export function CatalogGrid({ items, stale, jump, atStart, onBrowse, render }: {
       window.removeEventListener('keydown', keydown)
       window.removeEventListener('resize', resize)
       observer?.disconnect()
+      window.clearTimeout(restoreTimer)
       if (scheduled) cancelAnimationFrame(scheduled)
     }
   }, [refresh])
 
   return <div ref={grid} className={`film is-vertical catalog-grid${stale ? ' is-stale' : ''}`} aria-busy={stale}
+    onLoadCapture={event => {
+      const cover = event.target instanceof HTMLImageElement && event.target.dataset.catalogCover
+      if (!cover) return
+      const recent = recentCovers.current
+      recent.delete(cover)
+      recent.add(cover)
+      if (recent.size > 360) recent.delete(recent.values().next().value!)
+    }}
     style={{ paddingTop: TOP + frame.before, paddingBottom: BOTTOM + frame.after }}>
-    {items.slice(start * frame.columns, end * frame.columns).map(render)}
+    {items.slice(start * frame.columns, end * frame.columns).map(item =>
+      <CatalogCard key={item.bgmId} item={item} render={render} deferCover={fastScroll && !recentCovers.current.has(item.cover)} />)}
   </div>
 }

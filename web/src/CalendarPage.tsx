@@ -849,6 +849,7 @@ export function Poster({
   onRelated,
   onCoverPreview,
   located,
+  deferCover,
 }: {
   item: CalendarItem
   weekday: number
@@ -864,10 +865,12 @@ export function Poster({
   onRelated?: () => void
   onCoverPreview?: (trigger: HTMLButtonElement) => void
   located?: boolean
+  deferCover?: boolean
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
-  const coverImage = <img
+  const coverImage = deferCover ? <span className="cover-ph" aria-hidden="true">☆</span> : <img
     className="cover-img"
+    data-catalog-cover={onCoverPreview ? item.cover : undefined}
     src={coverUrl(item.cover)}
     alt={`${displayTitle} 封面`}
     loading="lazy"

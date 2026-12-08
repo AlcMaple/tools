@@ -18,6 +18,7 @@ import { CatalogDiscovery, type DiscoveryFilters } from './CatalogDiscovery'
 import { useAuth } from './auth'
 import { RelatedAnimeDialog } from './RelatedAnimeDialog'
 import { CatalogGrid, type CatalogJump } from './CatalogGrid'
+import { CatalogItems } from './catalogItems'
 import { WatchSourceDialog } from './tracks/TrackCard'
 import { watchEp } from './tracks/common'
 import { RequestTransportError } from './request'
@@ -46,8 +47,8 @@ function readBookmark(key: string): CatalogBookmark | null {
 interface CachedView { items: CatalogItem[]; total: number; admin: boolean; genres: string[]; planningReady: boolean }
 const viewCache = new Map<string, CachedView>()
 const VIEW_CACHE_MAX = 12
-interface CatalogWindow { key: string; start: number; end: number; items: CatalogItem[]; jump?: CatalogJump; revision: number }
-const EMPTY_WINDOW: CatalogWindow = { key: '', start: 0, end: 0, items: [], revision: 0 }
+interface CatalogWindow { key: string; start: number; end: number; items: CatalogItems; jump?: CatalogJump; revision: number }
+const EMPTY_WINDOW: CatalogWindow = { key: '', start: 0, end: 0, items: CatalogItems.from([]), revision: 0 }
 type PageDirection = 'before' | 'after'
 type Load = { kind: 'first' | PageDirection } | { kind: 'resume'; bookmark: CatalogBookmark }
 type PageFailures = { key: string; first?: string; before?: string; after?: string }
@@ -138,6 +139,14 @@ function CatalogCoverPreview({ item, trigger, onClose }: { item: CatalogItem; tr
 }
 
 export function CatalogPage(): JSX.Element {
+  useEffect(() => {
+    if (document.hidden || new URLSearchParams(location.search).get('catalogPerf') !== '1') return
+    let cancelled = false, stop: (() => void) | undefined
+    void import('./catalogPerformance').then(({ startCatalogPerformance }) => {
+      if (!cancelled && !document.hidden) stop = startCatalogPerformance()
+    }).catch(error => reportError(error))
+    return () => { cancelled = true; stop?.() }
+  }, [])
   const { user, ready: authReady, error: authError } = useAuth()
   const owner = user?.id ?? 0
   const bookmarkKey = authReady && !authError ? `mapletools-catalog-position-v1:${user?.id ?? 'guest'}` : null
@@ -169,6 +178,7 @@ export function CatalogPage(): JSX.Element {
   const [relatedId, setRelatedId] = useState<number | null>(null)
   const [watchChoice, setWatchChoice] = useState<Track | null>(null)
   const [range, setRange] = useState(EMPTY_WINDOW)
+  useEffect(() => range.items.compact(), [range.items])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState<Load['kind'] | null>('first')
   const [failures, setFailures] = useState<PageFailures>({ key: '' })
@@ -230,13 +240,15 @@ export function CatalogPage(): JSX.Element {
         setAdmin(cached.admin)
         setGenres(cached.genres)
         setTotal(cached.total)
-        setRange(prev => ({ ...EMPTY_WINDOW, key, end: cached.items.length, items: cached.items, revision: prev.revision }))
+        const items = CatalogItems.from(cached.items)
+        setRange(prev => ({ ...EMPTY_WINDOW, key, end: items.length, items, revision: prev.revision }))
       }
     }
     fetchCatalog({ ...(resume?.filters ?? filters), q: resume ? '' : q, offset, limit, around: resume?.ids }, ctl.signal)
       .then((r) => {
         if (ctl.signal.aborted || controller.current !== ctl) return
-        if (resume) {
+        if (kind === 'resume') {
+          const resume = request.bookmark
           if (r.position === undefined || (!r.planningReady && (resume.filters.maxEps > 0 || resume.filters.finished))) {
             setResumeNote('暂时接不上上次的位置，稍后再试')
             return
@@ -254,22 +266,23 @@ export function CatalogPage(): JSX.Element {
           lastQueries.delete(owner)
           setQuery('')
           setQ('')
-          setRange(prev => ({ key: nextKey, start, end: start + r.items.length, items: r.items, jump: { id }, revision: prev.revision + 1 }))
+          const items = CatalogItems.from(r.items)
+          setRange(prev => ({ key: nextKey, start, end: start + items.length, items, jump: { id }, revision: prev.revision + 1 }))
         } else if (kind === 'first') {
           if (authReady && !authError) {
             viewCache.delete(key)
             viewCache.set(key, { items: r.items.slice(0, PAGE), total: r.total, admin: r.admin, genres: r.genres, planningReady: !!r.planningReady })
             if (viewCache.size > VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value as string)
           }
-          setRange(prev => ({ ...EMPTY_WINDOW, key, end: r.items.length, items: r.items, revision: prev.revision }))
+          const items = CatalogItems.from(r.items)
+          setRange(prev => ({ ...EMPTY_WINDOW, key, end: items.length, items, revision: prev.revision }))
         } else {
           if (kind === 'before' && r.items.length === 0) throw new Error('没有收到前面的番剧')
           setRange(prev => {
-            const loaded = new Set(prev.items.map(item => item.bgmId))
-            const batch = r.items.filter(item => !loaded.has(item.bgmId))
+            const items = prev.items.extend(r.items, kind)
             return kind === 'before'
-              ? { ...prev, start: offset, items: [...batch, ...prev.items] }
-              : { ...prev, end: offset + r.items.length, items: [...prev.items, ...batch] }
+              ? { ...prev, start: offset, items }
+              : { ...prev, end: offset + r.items.length, items }
           })
         }
         setPlanningReady(!!r.planningReady)
@@ -300,12 +313,19 @@ export function CatalogPage(): JSX.Element {
   useEffect(() => {
     const update = (event: Event): void => {
       const { id, eps } = (event as CustomEvent<{ id: number; eps: number }>).detail
-      const item = range.items.find(row => row.bgmId === id)
-      if (!item || item.eps === eps) return
+      const index = range.items.indexOf(id)
+      if (index < 0) return
+      const [item] = range.items.slice(index, index + 1)
+      if (item.eps === eps) return
       viewCache.clear()
       setEditing(prev => prev?.bgmId === id ? { ...prev, eps } : prev)
       if (maxEps && (eps <= 0 || eps > maxEps)) load({ kind: 'first' })
-      else setRange(prev => ({ ...prev, items: prev.items.map(row => row.bgmId === id ? { ...row, eps } : row) }))
+      else setRange(prev => {
+        const at = prev.items.indexOf(id)
+        if (at < 0) return prev
+        const [current] = prev.items.slice(at, at + 1)
+        return { ...prev, items: prev.items.replace(at, { ...current, eps }) }
+      })
     }
     window.addEventListener(CATALOG_EPISODES_EVENT, update)
     return () => window.removeEventListener(CATALOG_EPISODES_EVENT, update)
@@ -355,7 +375,7 @@ export function CatalogPage(): JSX.Element {
   }
 
   const locate = async (id: number, signal: AbortSignal): Promise<void> => {
-    const loaded = !stale && !currentFailures.first && items.some(item => item.bgmId === id)
+    const loaded = !stale && !currentFailures.first && items.indexOf(id) >= 0
     const page = loaded ? null : await fetchCatalog({ ...filters, q, offset: 0, limit: PAGE, around: [id] }, signal)
     if (signal.aborted) return
     const jump: CatalogJump = { id, locate: true }
@@ -364,7 +384,8 @@ export function CatalogPage(): JSX.Element {
       const position = page.position
       if (!position || position.id !== id || !page.items.some(item => item.bgmId === id)) throw new Error('这部番已不在当前列表中')
       const start = position.offset
-      setRange(prev => ({ ...prev, key: viewKey, start, end: start + page.items.length, items: page.items, jump }))
+      const items = CatalogItems.from(page.items)
+      setRange(prev => ({ ...prev, key: viewKey, start, end: start + items.length, items, jump }))
       setFailures({ key: viewKey })
       setPlanningReady(!!page.planningReady)
       setGenres(page.genres)
@@ -380,14 +401,7 @@ export function CatalogPage(): JSX.Element {
   }
 
   // 页头的扇面跟着当前列表走：筛了年份 / 搜了名字，叠着的就是那几部
-  const fan = useMemo(() => {
-    const covers: CatalogItem[] = []
-    for (const item of items) {
-      if (item.cover) covers.push(item)
-      if (covers.length === 3) break
-    }
-    return covers
-  }, [items])
+  const fan = useMemo(() => items.firstCovers(), [items])
 
   const summary = useMemo(() => {
     if (stale) return ''
@@ -473,11 +487,11 @@ export function CatalogPage(): JSX.Element {
           onSaved={(next) => {
             // 只有手改过的标签是完整列表（索引标签回给前端时截了前 6 个），据此判断；改了标签可能不再符合题材条件：原地拿掉这一张，不重读目录，免得丢滚动位置
             const stillMatches = !next.edited?.tags || discovery.include.every((t) => next.tags.includes(t)) && !discovery.exclude.some((t) => next.tags.includes(t))
-            setRange(prev => ({
-              ...prev,
-              end: prev.end - (!stillMatches && prev.items.some(i => i.bgmId === next.bgmId) ? 1 : 0),
-              items: stillMatches ? prev.items.map(i => i.bgmId === next.bgmId ? next : i) : prev.items.filter(i => i.bgmId !== next.bgmId),
-            }))
+            setRange(prev => {
+              const at = prev.items.indexOf(next.bgmId)
+              if (at < 0) return prev
+              return { ...prev, end: prev.end - (stillMatches ? 0 : 1), items: prev.items.replace(at, stillMatches ? next : null) }
+            })
             if (!stillMatches) setTotal((n) => Math.max(0, n - 1))
             viewCache.clear()
             setEditing(next)
@@ -509,10 +523,11 @@ export function CatalogPage(): JSX.Element {
       ) : (
         <CatalogGrid key={`${range.key}:${range.revision}`} items={items} stale={stale} jump={range.jump}
           atStart={range.start === 0} onBrowse={bookmarkKey && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
-          render={item => (
+          render={(item, deferCover) => (
           <Poster
             key={item.bgmId}
             item={asCalendarItem(item)}
+            deferCover={deferCover}
             weekday={0}
             canTrack={track.canTrack}
             tracked={track.tracked.has(item.bgmId)}
