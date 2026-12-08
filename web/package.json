@@ -9,6 +9,7 @@
   "scripts": {
     "test:external-watch": "npm run build && tsx scripts/test-external-watch.ts",
     "test:desktop-track-sync": "tsx scripts/test-desktop-track-sync.ts",
+    "test:desktop-library-app": "tsx scripts/test-desktop-library-app.ts",
     "test:external-watch:serve": "npm run build && tsx scripts/test-external-watch.ts --serve",
     "test:catalog-downloads": "npm run build && tsx scripts/test-catalog-downloads.ts",
     "test:track-specials": "npm run build && tsx scripts/test-track-specials.ts",

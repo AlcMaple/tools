@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { Hono } from 'hono'
 import { strFromU8, unzipSync } from 'fflate'
 import type { PlaybackBindingEntry } from '../shared/playback-binding'
+import { mergeLibrary, type DesktopLibraryJournal, type DesktopLibrarySnapshot } from '../shared/desktop-library'
 
 const temp = resolve(tmpdir())
 const dir = mkdtempSync(join(temp, 'maple-desktop-sync-'))
@@ -262,6 +263,100 @@ try {
   assert.equal((await importArchive(aliceCookie)).status, 200)
   assert.equal(pick((await read()).playbackBindings, 600, 'girigiri')?.id, 'GV890')
   console.log('PASS backup restores personal bindings only for the original account')
+
+  const { decodeLegacy, desktopRemote, getDesktopBatch, trackRows } = await import('../../src/renderer/src/stores/desktopLibraryData')
+  const getDesktop = async (cookie = aliceCookie) => {
+    const response = await request(syncPath + '?desktop=1', 'GET', undefined, cookie)
+    assert.equal(response.status, 200)
+    return { ...(await response.json() as DesktopLibrarySnapshot), origin: site.origin }
+  }
+  const sendDesktop = (batch: ReturnType<typeof getDesktopBatch>, cookie = aliceCookie) =>
+    request(syncPath, 'PATCH', { ...batch, desktopSchema: 1 }, cookie)
+  const beforeMigration = await getDesktop()
+  const imageName = createHash('sha1').update(png).digest('hex') + '.png'
+  const imageUrl = '/api/tracks/desktop-image/' + imageName
+  assert.equal((await app.request(imageUrl, { method: 'PUT', headers: { Cookie: aliceCookie }, body: Uint8Array.from(png) })).status, 200)
+  const archive = decodeLegacy({
+    homework: JSON.stringify({ tracks: [{ bgmId: 701, title: '老坚果云追番', episode: 3 }], log: [{ id: 2, text: '旧记录' }] }),
+    anime: undefined,
+    miaoyu: JSON.stringify({ posts: [{ id: 'story-1', text: '妙语', comments: [], images: [{ hash: imageName.slice(0, 40), ext: 'png' }] }] }),
+  })
+  const pc = trackRows([{ ...mine, bindings: [{ source: 'Bilibili', sourceKey: 'BV1example', sourceTitle: '本机绑定' }], notes: ['本机备注'] }])
+  const webData = desktopRemote(beforeMigration)
+  const source = mergeLibrary({}, pc, archive.data, {}, true).view
+  const preview = mergeLibrary({}, source, webData, beforeMigration.tombstones, true)
+  const migration = getDesktopBatch(beforeMigration, webData, preview.view)
+  assert.equal((await sendDesktop(migration, bobCookie)).status, 403)
+  assert.equal((await sendDesktop(migration)).status, 200)
+  const migrated = await getDesktop()
+  const migratedData = desktopRemote(migrated)
+  assert.equal(migrated.enabled, true)
+  assert.equal(migratedData.log?.['2'].title, '旧记录')
+  assert.equal(migratedData.miaoyu?.['story-1'].text, '妙语')
+  assert.deepEqual(migratedData.tracks?.['101'].notes, ['本机备注'])
+  assert.ok(migratedData.bindings?.['101'])
+  assert.equal(migratedData.tracks?.['701'].episode, 3)
+  assert.deepEqual(Buffer.from(await (await request(coverPath)).arrayBuffer()), png)
+  assert.deepEqual(Buffer.from(await (await request(imageUrl)).arrayBuffer()), png)
+  assert.equal((await request(imageUrl, 'GET', undefined, bobCookie)).status, 404)
+  assert.equal((await request(syncPath, 'POST', { force: true, data: migrated.data })).status, 409)
+  assert.deepEqual((await getDesktop(bobCookie)).privateData, {})
+  console.log('PASS three-source migration retains legacy notes, images, playback links and protects migrated accounts')
+
+  const draft = structuredClone(migratedData)
+  draft.tracks!['101'].episode = 14
+  const offline = getDesktopBatch(migrated, migratedData, draft)
+  const persisted = JSON.stringify({ initialized: true, base: migratedData, working: draft, conflicts: [],
+    batch: { request: offline, expected: draft, before: migratedData } } satisfies DesktopLibraryJournal)
+  assert.equal((await sendDesktop(offline)).status, 200)
+  const afterLostAck = await getDesktop()
+  const restarted = JSON.parse(persisted) as DesktopLibraryJournal
+  assert.equal((await sendDesktop(restarted.batch!.request)).status, 200)
+  assert.equal((await getDesktop()).rev, afterLostAck.rev)
+  assert.equal((await sendDesktop({ ...offline, data: [{ bgmId: 101, episode: 19 }] })).status, 400)
+
+  const start = desktopRemote(afterLostAck)
+  const desktopDraft = structuredClone(start)
+  desktopDraft.tracks!['101'].episode = 8
+  desktopDraft.tracks!['101'].notes = ['离线修改']
+  assert.equal((await request('/api/tracks/101', 'PUT', { episode: 9 })).status, 200)
+  const current = await getDesktop()
+  const reconciled = mergeLibrary(start, desktopDraft, desktopRemote(current), current.tombstones)
+  assert.equal(reconciled.view.tracks?.['101'].episode, 9)
+  assert.deepEqual(reconciled.view.tracks?.['101'].notes, ['离线修改'])
+  assert.ok(reconciled.conflicts.some(item => item.field === 'episode' && item.local === 8))
+  assert.equal((await sendDesktop(getDesktopBatch(current, desktopRemote(current), reconciled.view))).status, 200)
+  assert.equal((await request('/api/tracks/701', 'DELETE')).status, 200)
+  const removedState = await getDesktop()
+  const editedOffline = structuredClone(start)
+  editedOffline.tracks!['701'].episode = 6
+  const afterDelete = mergeLibrary(start, editedOffline, desktopRemote(removedState), removedState.tombstones)
+  assert.equal(afterDelete.view.tracks?.['701'], undefined)
+  assert.ok(afterDelete.conflicts.some(item => item.id === '701'))
+  console.log('PASS durable batch replay, conflicting progress, disjoint edits and stale deletion')
+
+  const catalog = [
+    ...Array.from({ length: 2242 }, (_, i) => ({ bgmId: -10_000 - i, title: '动画 ' + i, subjectType: 'anime', episode: 1 })),
+    ...Array.from({ length: 4 }, (_, i) => ({ bgmId: -20_000 - i, title: '漫画 ' + i, subjectType: 'manga', episode: 2 })),
+    ...Array.from({ length: 2 }, (_, i) => ({ bgmId: -30_000 - i, title: '小说 ' + i, subjectType: 'novel', novelChapter: '后记' })),
+  ]
+  const largeLegacy = decodeLegacy({ anime: JSON.stringify({ tracks: catalog,
+    recommendations: Array.from({ length: 11 }, (_, i) => ({ id: 'rec-' + i, bgmId: -10_000 - i, toWhom: '测试读者' })),
+  }) })
+  const bobSnapshot = await getDesktop(bobCookie)
+  const bobBase = desktopRemote(bobSnapshot)
+  const largeMerge = mergeLibrary({}, largeLegacy.data, bobBase, bobSnapshot.tombstones, true)
+  const largeBatch = getDesktopBatch(bobSnapshot, bobBase, largeMerge.view)
+  assert.equal(largeBatch.data.length, 2248)
+  assert.equal((await sendDesktop(largeBatch, bobCookie)).status, 200)
+  const largeRemote = desktopRemote(await getDesktop(bobCookie))
+  const migratedCatalog = Object.values(largeRemote.tracks ?? {}).filter(row => Number(row.bgmId) <= -10_000)
+  assert.equal(migratedCatalog.filter(row => row.subjectType === 'anime').length, 2242)
+  assert.equal(migratedCatalog.filter(row => row.subjectType === 'manga').length, 4)
+  assert.equal(migratedCatalog.filter(row => row.subjectType === 'novel' && row.novelChapter === '后记').length, 2)
+  assert.equal(Object.keys(largeRemote.recommendations ?? {}).length, 11)
+  assert.ok(largeRemote.tracks?.['101'])
+  console.log('PASS migration at the reported library size, including animation, manga, novels and recommendations')
 } finally {
   globalThis.fetch = realFetch
   db.close()

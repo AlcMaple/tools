@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { setTimeout as wait } from 'node:timers/promises'
+import { serve } from '@hono/node-server'
+import { Hono } from 'hono'
+
+const root = resolve('..')
+const dataDir = await mkdtemp(join(tmpdir(), 'maple-library-app-test-'))
+process.env.DATA_DIR = join(dataDir, 'server')
+process.env.AUTH_SECRET = randomBytes(48).toString('hex')
+process.env.EMAIL_MODE = 'disabled'
+process.env.NODE_ENV = 'development'
+const { default: auth } = await import('../server/auth')
+const { default: tracks } = await import('../server/tracks')
+const { default: backup } = await import('../server/backup')
+const { db } = await import('../server/db')
+const web = new Hono()
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+const hash = createHash('sha1').update(png).digest('hex')
+const davFiles: Record<string, object> = {
+  'anime.json': { tracks: [{ bgmId: -412, title: '坚果云独有追番', status: 'watching', episode: 6 }],
+    recommendations: [{ id: 'dav-rec', bgmId: -412, title: '坚果云推荐', toWhom: '测试读者' }] },
+  'homework.json': { log: [{ id: 2, title: '坚果云锦囊记录' }] },
+  'miaoyu.json': { posts: [{ id: 'dav-post', text: '坚果云妙语', comments: [], images: [{ hash, ext: 'png' }] }],
+    images: { [hash + '.png']: png.toString('base64') } },
+}
+let davReads = 0
+web.get('/test-dav/:name', c => {
+  if (c.req.header('Authorization') !== 'Basic ' + Buffer.from('dav-fixture:test-local').toString('base64')) return c.body(null, 401)
+  const match = davFiles[c.req.param('name')]
+  if (!match) return c.body(null, 404)
+  davReads++
+  return c.json(match)
+})
+web.route('/api/auth', auth)
+web.route('/api/tracks', tracks)
+web.route('/api/backup', backup)
+const server = serve({ fetch: web.fetch, hostname: '127.0.0.1', port: 0 })
+if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve))
+const address = server.address()
+assert(address && typeof address === 'object')
+const origin = `http://127.0.0.1:${address.port}`
+const password = randomBytes(16).toString('hex')
+const register = async (username: string) => {
+  const res = await fetch(origin + '/api/auth/register', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, confirm: password }),
+  })
+  assert.equal(res.status, 200, await res.clone().text())
+  return res.headers.get('set-cookie')!.split(';')[0]
+}
+const alice = await register('localalice')
+await register('localbob')
+const request = (path: string, data?: object) => fetch(origin + path, {
+  method: data ? 'PUT' : 'GET', headers: { Cookie: alice, 'Content-Type': 'application/json' },
+  body: data && JSON.stringify(data),
+})
+const episode = () => request('/api/tracks/sync').then(res => res.json()).then(body => Number(body.data.find((row: { bgmId: number }) => row.bgmId === -410)?.episode))
+const clientProcesses = new Set<ChildProcess>()
+const electron = createRequire(import.meta.url)('electron') as string
+const end = async (child: ChildProcess) => {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const stopped = new Promise<void>(resolve => child.once('exit', () => resolve()))
+  child.kill()
+  await stopped
+}
+async function until<T>(fn: () => Promise<T>, desc: string): Promise<NonNullable<T>> {
+  const deadline = Date.now() + 25_000
+  while (Date.now() < deadline) {
+    const value = await fn()
+    if (value) return value
+    await wait(90)
+  }
+  throw new Error('等待超时：' + desc)
+}
+async function freePort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert(address && typeof address === 'object')
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  return address.port
+}
+
+async function boot(profile: string) {
+  const directory = join(dataDir, profile)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'app_settings.json'), JSON.stringify({ autoUpdateCheckEnabled: false }))
+  const port = await freePort()
+  const child = spawn(electron, ['.', '--disable-gpu', `--remote-debugging-port=${port}`], {
+    cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, MAPLETOOLS_TEST_USER_DATA: directory, MAPLETOOLS_WEB_URL: origin, MAPLETOOLS_TEST_WEBDAV_URL: origin + '/test-dav/' },
+  })
+  clientProcesses.add(child)
+  let stderr = ''
+  child.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-3000) })
+  const target = await until(async () => {
+    if (child.exitCode !== null) throw new Error('Electron 已退出 ' + stderr)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`)
+      const pages = await res.json() as { url: string; webSocketDebuggerUrl: string }[]
+      return pages.find(item => item.url.includes('/renderer/index.html'))
+    } catch { return undefined }
+  }, 'Electron 调试窗口')
+  const ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener('open', () => resolve(), { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  let nextId = 0
+  const evalJS = (expression: string) => new Promise<unknown>((resolve, reject) => {
+    const id = ++nextId
+    const receive = (event: MessageEvent) => {
+      const message = JSON.parse(String(event.data))
+      if (message.id !== id) return
+      ws.removeEventListener('message', receive)
+      if (message.error || message.result?.exceptionDetails) {
+        reject(new Error(message.result?.exceptionDetails?.exception?.description ?? 'Electron 脚本执行失败'))
+      } else resolve(message.result.result.value)
+    }
+    ws.addEventListener('message', receive)
+    ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }))
+  })
+  const view = async (path: string) => { await evalJS(`location.hash = ${JSON.stringify('#/' + path)}`) }
+  const text = (value: string) => until(() => evalJS(`document.body.innerText.includes(${JSON.stringify(value)})`), value)
+  const login = (username: string) => evalJS(`window.webAccountApi.login(${JSON.stringify({ username, password })})`)
+  const click = (content: string) => evalJS(`Array.from(document.querySelectorAll('button')).find(el => el.getClientRects().length && [el.textContent.trim(), el.lastChild?.textContent.trim()].includes(${JSON.stringify(content)}))?.click()`)
+  const advance = () => evalJS(`document.querySelector('[data-track-id="-410"] button[title="看下一集"]')?.click()`)
+  const network = (online: boolean) => evalJS(`Object.defineProperty(navigator, 'onLine', { configurable: true, value: ${online} }); dispatchEvent(new Event('${online ? 'online' : 'offline'}'))`)
+  const stop = async () => { ws.close(); await end(child) }
+  return { directory, evalJS, view, text, login, click, advance, network, stop }
+}
+
+try {
+  await request('/api/tracks/-411', { status: 'plan', title: 'Web 旧追番' })
+  await mkdir(join(dataDir, 'pc-one', 'covers'), { recursive: true })
+  const cover = join(dataDir, 'pc-one', 'covers', 'old.png')
+  await writeFile(cover, png)
+  await writeFile(join(dataDir, 'pc-one', 'webdav_config.json'), JSON.stringify({ account: 'dav-fixture', appPassword: 'test-local', remotePath: '' }))
+  const coverRef = 'archivist://local/' + cover.replace(/\\/g, '/').replace(/^\//, '').split('/').map(encodeURIComponent).join('/')
+  let pc = await boot('pc-one')
+  await pc.evalJS(`localStorage.setItem('maple-anime-tracks-v1', JSON.stringify([{ bgmId: -410, title: '桌面旧追番', status: 'watching', episode: 1, cover: ${JSON.stringify(coverRef)}, notes: ['历史备注'] }])); localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 1, title: '锦囊旧记录'}])); localStorage.setItem('maple-miaoyu-data-v1', JSON.stringify([{id: 'older-post', text: '旧妙语', images: [], comments: []}])); true`)
+  await pc.login('localalice')
+  await pc.view('my-anime')
+  await pc.text('合并旧记录')
+  await pc.click('合并旧记录')
+  await pc.click('备份并合并')
+  await pc.text('桌面旧追番')
+  await pc.text('Web 旧追番')
+  await pc.text('坚果云独有追番')
+  await until(async () => (await episode()) === 1, '迁入桌面进度')
+  await until(async () => (await request('/api/tracks/-410/cover-file')).status === 200, '旧封面上传')
+  assert.equal(davReads, 3)
+  const scope = (await readdir(join(pc.directory, 'desktop-library', 'migration-backups')))[0]
+  const dated = (await readdir(join(pc.directory, 'desktop-library', 'migration-backups', scope)))[0]
+  const bundle = join(pc.directory, 'desktop-library', 'migration-backups', scope, dated)
+  assert.equal((await readFile(join(bundle, 'web.zip'))).subarray(0, 2).toString(), 'PK')
+  assert.equal(await readFile(join(bundle, 'complete'), 'utf8'), '1')
+  assert.match(await readFile(join(bundle, 'sources.json'), 'utf8'), /历史备注/)
+  console.log('PASS Electron migration prompts once and verifies local and web backups')
+
+  await mkdir(join(dataDir, 'pc-two'), { recursive: true })
+  await writeFile(join(dataDir, 'pc-two', 'webdav_config.json'), JSON.stringify({ account: 'dav-fixture', appPassword: 'test-local', remotePath: '' }))
+  const other = await boot('pc-two')
+  await other.login('localalice')
+  await other.view('my-anime')
+  await other.text('桌面旧追番')
+  await other.view('homework')
+  await other.click('记录')
+  await other.text('锦囊旧记录')
+  await other.text('坚果云锦囊记录')
+  await other.view('miaoyu')
+  await other.text('旧妙语')
+  await other.text('坚果云妙语')
+  assert.deepEqual(await readFile(join(other.directory, 'miaoyu-images', hash + '.png')), png)
+  assert.equal(await other.evalJS("document.body.innerText.includes('合并旧记录')"), false)
+  await pc.network(false)
+  await pc.advance()
+  await pc.text('离线')
+  await until(async () => {
+    const files = await readdir(join(pc.directory, 'desktop-library'))
+    const file = files.find(name => name.endsWith('.json'))
+    if (!file) return false
+    const raw = JSON.parse(await readFile(join(pc.directory, 'desktop-library', file), 'utf8'))
+    return raw.working.tracks['-410'].episode === 2
+  }, '离线记录写盘')
+  assert.equal(await episode(), 1)
+  await pc.stop()
+  assert.equal((await request('/api/tracks/-410', { episode: 4 })).status, 200)
+  pc = await boot('pc-one')
+  await pc.view('my-anime')
+  await pc.text('1 项冲突')
+  assert.equal(davReads, 6)
+  assert.equal(await episode(), 4)
+  await pc.click('1 项冲突')
+  await pc.click('应用另一份')
+  await until(async () => (await episode()) === 2, '用户选择离线进度')
+  console.log('PASS Electron offline write survives restart and reconciles a concurrent web edit')
+
+  await pc.evalJS('window.webAccountApi.logout()')
+  await pc.login('localbob')
+  await pc.text('已同步')
+  assert.equal(await pc.evalJS("document.body.innerText.includes('桌面旧追番')"), false)
+  assert.equal(await pc.evalJS("Boolean(document.querySelector('button[title=\"上传追番到坚果云\"]'))"), false)
+  console.log('PASS second desktop reads all three collections, skips the imported archive, and isolates accounts')
+  await other.stop()
+  await pc.stop()
+} finally {
+  await Promise.all([...clientProcesses].map(end))
+  server.closeAllConnections()
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  db.close()
+  console.log('Isolated fixture data: ' + dataDir)
+}
