@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react'
 import {
-  libraryEqual, mergeLibrary, type DesktopAccount, type DesktopAccountScope, type DesktopDataEnvironment,
-  type DesktopLibraryJournal, type DesktopLibrarySnapshot,
+  libraryEqual, mergeLibrary, type DesktopAccount, type DesktopAccountScope, type DesktopCredentials, type DesktopDataEnvironment,
+  type DesktopLibraryJournal, type DesktopLibrarySnapshot, type DesktopRegistration,
   type Library, type LibraryConflict, type LibraryRow,
 } from '../../../../web/shared/desktop-library'
 import { animeTrackStore, normalizeTracks } from './animeTrackStore'
@@ -282,9 +282,14 @@ class DesktopLibraryStore {
     void this.sync()
   }
 
-  login = async (input: Parameters<Window['webAccountApi']['login']>[0]): Promise<DesktopAccount> => {
+  login = async (input: DesktopCredentials): Promise<DesktopAccount> => {
     await this.profile?.pendingSave
     return window.webAccountApi.login(input)
+  }
+
+  register = async (input: DesktopRegistration): Promise<DesktopAccount> => {
+    await this.profile?.pendingSave
+    return window.webAccountApi.register(input)
   }
 
   logout = async (): Promise<DesktopAccount> => {

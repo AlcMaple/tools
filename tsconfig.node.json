@@ -19,6 +19,7 @@
     "web/shared/girigiri-next.ts",
     "web/shared/playback-binding.ts",
     "web/shared/desktop-library.ts",
+    "web/shared/development-account.ts",
     "web/shared/cover-image.ts",
     "web/shared/xifan-next.ts",
     "web/shared/order-judge*.ts"

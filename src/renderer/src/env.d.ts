@@ -14,7 +14,7 @@ import type { OrderJudgeView, OrderJudgeOrganizeInput, OrderJudgeOrganizeResult,
 import type { Project } from '../../../web/shared/order-judge-api'
 import type { QuoteState } from '../../../web/shared/order-judge-sheet'
 import type { Maintenance } from '../../../web/shared/order-judge-maintenance'
-import type { DesktopAccount, DesktopAccountScope, DesktopLibraryBatch, DesktopLibraryJournal, DesktopLibrarySnapshot } from '../../../web/shared/desktop-library'
+import type { DesktopAccount, DesktopAccountScope, DesktopCredentials, DesktopLibraryBatch, DesktopLibraryJournal, DesktopLibrarySnapshot, DesktopRegistration } from '../../../web/shared/desktop-library'
 import type { MediaFailure, XifanPlaybackCooldown } from '../../shared/playback-status'
 
 export interface LibraryPath {
@@ -414,7 +414,8 @@ declare global {
     }
     webAccountApi: {
       status: () => Promise<DesktopAccount>
-      login: (input: { username: string; password: string; origin?: string }) => Promise<DesktopAccount>
+      login: (input: DesktopCredentials) => Promise<DesktopAccount>
+      register: (input: DesktopRegistration) => Promise<DesktopAccount>
       logout: () => Promise<DesktopAccount>
       trackCover: (reference: string) => Promise<string | undefined>
     }

@@ -23,6 +23,16 @@ export interface PrivateLibraryChange {
 
 export type DesktopDataEnvironment = 'production' | 'development'
 
+export interface DesktopCredentials {
+  username: string
+  password: string
+  origin?: string
+}
+
+export interface DesktopRegistration extends DesktopCredentials {
+  confirm: string
+}
+
 export interface DesktopAccountScope {
   accountId: number
   origin: string

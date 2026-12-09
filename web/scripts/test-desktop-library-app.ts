@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
+import { DEVELOPMENT_LOGIN } from '../shared/development-account'
 
 const root = resolve('..')
 const dataDir = await mkdtemp(join(tmpdir(), 'maple-library-app-test-'))
@@ -17,7 +18,7 @@ process.env.DATA_DIR = join(dataDir, 'server')
 process.env.AUTH_SECRET = randomBytes(48).toString('hex')
 process.env.EMAIL_MODE = 'disabled'
 process.env.NODE_ENV = 'development'
-const { default: auth } = await import('../server/auth')
+const { default: auth, seedLocalDevelopmentAccount } = await import('../server/auth')
 const { default: tracks } = await import('../server/tracks')
 const { default: backup } = await import('../server/backup')
 const { db } = await import('../server/db')
@@ -44,12 +45,14 @@ web.get('/test-dav/:name', c => {
 web.route('/api/auth', auth)
 web.route('/api/tracks', tracks)
 web.route('/api/backup', backup)
+const developmentFixture = process.argv.includes('--fixture-development-site')
+if (developmentFixture) await seedLocalDevelopmentAccount()
 const server = serve({ fetch: web.fetch, hostname: '127.0.0.1', port: 0 })
 if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve))
 const address = server.address()
 assert(address && typeof address === 'object')
 const origin = `http://127.0.0.1:${address.port}`
-if (process.argv.includes('--fixture-development-site')) {
+if (developmentFixture) {
   process.send?.(origin)
   await new Promise<void>(resolve => process.once('message', () => resolve()))
   server.closeAllConnections()
@@ -58,10 +61,9 @@ if (process.argv.includes('--fixture-development-site')) {
   process.exit(0)
 }
 const password = randomBytes(16).toString('hex')
-const developmentLogin = 'admin888'
-const register = async (username: string, site = origin, credential = password) => {
-  const res = await fetch(site + '/api/auth/register', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: credential, confirm: credential }),
+const register = async (username: string) => {
+  const res = await fetch(origin + '/api/auth/register', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, confirm: password }),
   })
   assert.equal(res.status, 200, await res.clone().text())
   return res.headers.get('set-cookie')!.split(';')[0]
@@ -145,15 +147,19 @@ async function boot(profile: string, developmentOrigin = '') {
   const login = (username: string, credential = password) => evalJS(`window.webAccountApi.login(${JSON.stringify({ username, password: credential })})`)
   const click = (content: string) => evalJS(`Array.from(document.querySelectorAll('button')).find(el => el.getClientRects().length && [el.textContent.trim(), el.lastChild?.textContent.trim()].includes(${JSON.stringify(content)}))?.click()`)
   const dialogOpen = () => evalJS("Boolean(document.querySelector('dialog[open]'))")
-  const fillLogin = (username: string, credential: string) => evalJS(`(() => {
-    const form = document.querySelector('dialog[open] form')
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-    for (const [selector, value] of Object.entries(${JSON.stringify({ 'input[autocomplete="username"]': username, 'input[type="password"]': credential })})) {
-      const field = form.querySelector(selector)
-      setter.call(field, value)
-      field.dispatchEvent(new Event('input', { bubbles: true }))
-    }
-  })()`)
+  const fillLogin = (username: string, credential: string, confirm?: string) => {
+    const fields = { 'input[autocomplete="username"]': username, 'input[type="password"]': credential,
+      ...(confirm !== undefined ? { 'label:last-of-type input': confirm } : {}) }
+    return evalJS(`(() => {
+      const form = document.querySelector('dialog[open] form')
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      for (const [selector, value] of Object.entries(${JSON.stringify(fields)})) {
+        const field = form.querySelector(selector)
+        setter.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    })()`)
+  }
   const advance = () => evalJS(`document.querySelector('[data-track-id="-410"] button[title="看下一集"]')?.click()`)
   const network = (online: boolean) => evalJS(`Object.defineProperty(navigator, 'onLine', { configurable: true, value: ${online} }); dispatchEvent(new Event('${online ? 'online' : 'offline'}'))`)
   const stop = async () => { ws.close(); await end(child) }
@@ -296,7 +302,12 @@ try {
     developmentServer!.once('message', address => resolve(String(address)))
     developmentServer!.once('exit', code => reject(new Error('独立开发站提前退出 ' + code)))
   })
-  const devCookie = await register(developmentLogin, devOrigin, developmentLogin)
+  const devLogin = await fetch(devOrigin + '/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: DEVELOPMENT_LOGIN, password: DEVELOPMENT_LOGIN }),
+  })
+  assert.equal(devLogin.status, 200)
+  const devCookie = devLogin.headers.get('set-cookie')!.split(';')[0]
   const devEpisode = async () => {
     const res = await fetch(devOrigin + '/api/tracks/sync', { headers: { Cookie: devCookie } })
     assert.equal(res.status, 200)
@@ -313,10 +324,27 @@ try {
   await alternate.text('番外小站账号')
   assert.equal(await alternate.evalJS("document.body.innerText.includes('数据环境') || 'setEnvironment' in window.webAccountApi"), false)
   assert.equal(await alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && !s.loggedIn)"), true)
-  await register(developmentLogin)
-  await register('passwordonly', origin, developmentLogin)
-  assert.equal((await alternate.login(developmentLogin) as { origin: string }).origin, origin)
-  assert.equal((await alternate.login('passwordonly', developmentLogin) as { origin: string }).origin, origin)
+  await register(DEVELOPMENT_LOGIN)
+  assert.equal((await alternate.login(DEVELOPMENT_LOGIN) as { origin: string }).origin, origin)
+  await alternate.text(DEVELOPMENT_LOGIN)
+  await alternate.click('退出登录')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => !s.loggedIn)"), '退出同名正式站账号')
+  await alternate.view('homework')
+  await alternate.text('登录番外小站')
+  await alternate.click('注册账号')
+  await alternate.text('注册番外小站账号')
+  await alternate.fillLogin('passwordonly', DEVELOPMENT_LOGIN, password)
+  await alternate.click('注册')
+  await alternate.text('两次输入的密码不一致')
+  await alternate.fillLogin(DEVELOPMENT_LOGIN, DEVELOPMENT_LOGIN, DEVELOPMENT_LOGIN)
+  await alternate.click('注册')
+  await alternate.text('请为正式账号使用其他密码')
+  await alternate.fillLogin('passwordonly', DEVELOPMENT_LOGIN, DEVELOPMENT_LOGIN)
+  await alternate.click('注册')
+  await until(() => alternate.evalJS(`window.webAccountApi.status().then(s => s.loggedIn && s.username === 'passwordonly' && s.origin === ${JSON.stringify(origin)})`), '桌面注册后自动登录正式站')
+  await alternate.text('已同步')
+  console.log('PASS Electron registers and signs in on the production origin even with a development origin configured')
+  await alternate.view('settings?section=sync')
   await alternate.text('passwordonly')
   await alternate.click('退出登录')
   await until(() => alternate.evalJS("window.webAccountApi.status().then(s => !s.loggedIn)"), '退出正式站账号')
@@ -338,7 +366,7 @@ try {
   await alternate.network(true)
   await alternate.view('my-anime')
   await alternate.text('登录番外小站')
-  await alternate.fillLogin(developmentLogin, developmentLogin)
+  await alternate.fillLogin(DEVELOPMENT_LOGIN, DEVELOPMENT_LOGIN)
   await alternate.click('登录')
   await alternate.text('开发站追番')
   await alternate.text('开发环境')
@@ -372,7 +400,7 @@ try {
   await alternate.view('my-anime')
   await alternate.text('桌面旧追番')
   assert.equal(await alternate.evalJS("window.webAccountApi.status().then(s => s.environment)"), 'production')
-  await alternate.login(developmentLogin, developmentLogin)
+  await alternate.login(DEVELOPMENT_LOGIN, DEVELOPMENT_LOGIN)
   await alternate.text('开发站追番')
   await until(async () => (await devEpisode()) === 22, '只向开发站恢复离线改动')
   assert.equal(await episode(), 3)
@@ -388,7 +416,7 @@ try {
   await mkdir(oldProfile, { recursive: true })
   await writeFile(join(oldProfile, 'web_account.json'), JSON.stringify({
     environment: 'development', developmentOrigin: devOrigin, legacyOrigin: devOrigin,
-    accounts: { [devOrigin]: { token: devCookie.slice(devCookie.indexOf('=') + 1), username: developmentLogin, accountId: 1 } },
+    accounts: { [devOrigin]: { token: devCookie.slice(devCookie.indexOf('=') + 1), username: DEVELOPMENT_LOGIN, accountId: 1 } },
   }))
   const legacyContext = await boot('pc-legacy-environment')
   await legacyContext.view('settings?section=sync')
@@ -397,7 +425,7 @@ try {
   await legacyContext.evalJS("localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 702, title: '开发环境本机记录'}]))")
   await legacyContext.view('homework')
   await legacyContext.text('登录番外小站')
-  await legacyContext.fillLogin(developmentLogin, developmentLogin)
+  await legacyContext.fillLogin(DEVELOPMENT_LOGIN, DEVELOPMENT_LOGIN)
   await legacyContext.click('登录')
   await legacyContext.text('合并旧记录')
   await legacyContext.click('合并旧记录')

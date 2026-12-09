@@ -8,13 +8,13 @@ import { JsonStore } from '../shared/json-store'
 import { netRequest, type NetResult } from '../shared/net-request'
 import { netLines, WebRequestError } from '../shared/net-lines'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../../../web/shared/cover-image'
-import { asLibraryRow, type DesktopAccount } from '../../../web/shared/desktop-library'
+import { asLibraryRow, type DesktopAccount, type DesktopCredentials, type DesktopRegistration } from '../../../web/shared/desktop-library'
+import { DEVELOPMENT_LOGIN } from '../../../web/shared/development-account'
 
 const WEB_SESSION_COOKIE = '__Host-mt_session'
 const LEGACY_WEB_SESSION_COOKIE = 'mt_session'
 const PUBLIC_SITE = 'https://anime.alcmaple.cn'
 const DEVELOPMENT_SITE = 'http://localhost:5173'
-const DEVELOPMENT_LOGIN = 'admin888'
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 function siteOrigin(raw: unknown, loopbackOnly = false): string | undefined {
@@ -239,44 +239,51 @@ export async function webAccountLines(path: string, body: string | undefined, si
   }
 }
 
+async function authenticate(action: 'login' | 'register', input: DesktopCredentials & { confirm?: string }): Promise<DesktopAccount> {
+  const username = typeof input?.username === 'string' ? input.username.trim() : ''
+  const password = typeof input?.password === 'string' ? input.password : ''
+  if (!username || !password) throw new Error('请填写用户名和密码')
+
+  const registering = action === 'register'
+  if (registering && password !== input.confirm) throw new Error('两次输入的密码不一致')
+  if (input.origin !== undefined && input.origin !== getAccount().origin) throw new Error('登录状态已变化，请重试')
+  const testAccount = username === DEVELOPMENT_LOGIN && password === DEVELOPMENT_LOGIN
+  if (registering && testAccount) throw new Error('请为正式账号使用其他密码')
+
+  let origin = productionOrigin
+  if (!registering && !app.isPackaged && testAccount) {
+    const { developmentOrigin } = accountStore.current()
+    if (!developmentOrigin || invalidDevelopmentAddress) {
+      throw new Error('MAPLETOOLS_WEB_URL 必须是 HTTPS 站点或本机开发地址')
+    }
+    origin = developmentOrigin
+  }
+  const label = registering ? '注册' : '登录'
+  const connection = accountConnection.signal
+  const res = await netRequest(`${origin}/api/auth/${action}`, {
+    method: 'POST',
+    headers: requestHeaders(),
+    body: JSON.stringify({ username, password, confirm: registering ? input.confirm : undefined }),
+    timeoutMs: 15000,
+    signal: connection,
+    redirect: 'manual',
+  })
+  if (connection.aborted) throw new Error('登录状态已变化，请重试')
+  if (res.status !== 200) throw responseError(res, `${label}失败`)
+
+  const token = sessionCookie(res)
+  const body = responseJson(res)
+  if (!token) throw new Error('未收到登录会话，请重新登录')
+  const canonicalName = typeof body.username === 'string' ? body.username : username
+  const accountId = typeof body.id === 'number' && Number.isSafeInteger(body.id) && body.id > 0 ? body.id : 0
+  setAccount({ token, username: canonicalName, origin, accountId, expired: false })
+  return getStatus()
+}
+
 export function registerWebAccountIpc(): void {
   ipcMain.handle('web-account:status', () => getStatus())
-
-  ipcMain.handle('web-account:login', async (_event, input: { username: string; password: string; origin?: string }) => {
-    const username = typeof input?.username === 'string' ? input.username.trim() : ''
-    const password = typeof input?.password === 'string' ? input.password : ''
-    if (!username || !password) throw new Error('请填写用户名和密码')
-
-    if (input.origin !== undefined && input.origin !== getAccount().origin) throw new Error('登录状态已变化，请重新登录')
-    const development = !app.isPackaged && username === DEVELOPMENT_LOGIN && password === DEVELOPMENT_LOGIN
-    let origin = productionOrigin
-    if (development) {
-      const { developmentOrigin } = accountStore.current()
-      if (!developmentOrigin || invalidDevelopmentAddress) {
-        throw new Error('MAPLETOOLS_WEB_URL 必须是 HTTPS 站点或本机开发地址')
-      }
-      origin = developmentOrigin
-    }
-    const connection = accountConnection.signal
-    const res = await netRequest(`${origin}/api/auth/login`, {
-      method: 'POST',
-      headers: requestHeaders(),
-      body: JSON.stringify({ username, password }),
-      timeoutMs: 15000,
-      signal: connection,
-      redirect: 'manual',
-    })
-    if (connection.aborted) throw new Error('登录状态已变化，请重新登录')
-    if (res.status !== 200) throw responseError(res, '登录失败')
-
-    const token = sessionCookie(res)
-    const body = responseJson(res)
-    if (!token) throw new Error('登录成功但没有收到会话令牌')
-    const canonicalName = typeof body.username === 'string' ? body.username : username
-    const accountId = typeof body.id === 'number' && Number.isSafeInteger(body.id) && body.id > 0 ? body.id : 0
-    setAccount({ token, username: canonicalName, origin, accountId, expired: false })
-    return getStatus()
-  })
+  ipcMain.handle('web-account:login', (_event, input: DesktopCredentials) => authenticate('login', input))
+  ipcMain.handle('web-account:register', (_event, input: DesktopRegistration) => authenticate('register', input))
 
   ipcMain.handle('web-account:logout', async () => {
     setAccount(normalizeAccount(undefined, getAccount().origin))
