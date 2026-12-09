@@ -264,7 +264,7 @@ try {
   assert.equal(pick((await read()).playbackBindings, 600, 'girigiri')?.id, 'GV890')
   console.log('PASS backup restores personal bindings only for the original account')
 
-  const { decodeLegacy, desktopRemote, getDesktopBatch, trackRows } = await import('../../src/renderer/src/stores/desktopLibraryData')
+  const { readMigrationSource, legacyKeys, desktopRemote, getDesktopBatch, trackRows } = await import('../../src/renderer/src/stores/desktopLibraryData')
   const getDesktop = async (cookie = aliceCookie) => {
     const response = await request(syncPath + '?desktop=1', 'GET', undefined, cookie)
     assert.equal(response.status, 200)
@@ -276,12 +276,13 @@ try {
   const imageName = createHash('sha1').update(png).digest('hex') + '.png'
   const imageUrl = '/api/tracks/desktop-image/' + imageName
   assert.equal((await app.request(imageUrl, { method: 'PUT', headers: { Cookie: aliceCookie }, body: Uint8Array.from(png) })).status, 200)
-  const archive = decodeLegacy({
-    homework: JSON.stringify({ tracks: [{ bgmId: 701, title: '老坚果云追番', episode: 3 }], log: [{ id: 2, text: '旧记录' }] }),
-    anime: undefined,
-    miaoyu: JSON.stringify({ posts: [{ id: 'story-1', text: '妙语', comments: [], images: [{ hash: imageName.slice(0, 40), ext: 'png' }] }] }),
+  const archive = readMigrationSource({
+    [legacyKeys.tracks]: JSON.stringify([{ bgmId: 701, title: '本机旧追番', episode: 3 }]),
+    [legacyKeys.log]: JSON.stringify([{ id: 2, text: '旧记录' }]),
+    [legacyKeys.miaoyu]: JSON.stringify([{ id: 'story-1', text: '妙语', comments: [], images: [{ hash: imageName.slice(0, 40), ext: 'png' }] }]),
   })
-  const pc = trackRows([{ ...mine, bindings: [{ source: 'Bilibili', sourceKey: 'BV1example', sourceTitle: '本机绑定' }], notes: ['本机备注'] }])
+  const pc = trackRows([{ ...mine, updatedAt: new Date(Date.now() + 1000).toISOString(),
+    bindings: [{ source: 'Bilibili', sourceKey: 'BV1example', sourceTitle: '本机绑定' }], notes: ['本机备注'], cover: undefined }])
   const webData = desktopRemote(beforeMigration)
   const source = mergeLibrary({}, pc, archive.data, {}, true).view
   const preview = mergeLibrary({}, source, webData, beforeMigration.tombstones, true)
@@ -301,7 +302,7 @@ try {
   assert.equal((await request(imageUrl, 'GET', undefined, bobCookie)).status, 404)
   assert.equal((await request(syncPath, 'POST', { force: true, data: migrated.data })).status, 409)
   assert.deepEqual((await getDesktop(bobCookie)).privateData, {})
-  console.log('PASS three-source migration retains legacy notes, images, playback links and protects migrated accounts')
+  console.log('PASS two-source migration retains local notes, images, playback links and protects migrated accounts')
 
   const draft = structuredClone(migratedData)
   draft.tracks!['101'].episode = 14
@@ -319,12 +320,25 @@ try {
   const desktopDraft = structuredClone(start)
   desktopDraft.tracks!['101'].episode = 8
   desktopDraft.tracks!['101'].notes = ['离线修改']
+  desktopDraft.tracks!['101'].updatedAt = new Date(Date.now() - 5000).toISOString()
   assert.equal((await request('/api/tracks/101', 'PUT', { episode: 9 })).status, 200)
   const current = await getDesktop()
   const reconciled = mergeLibrary(start, desktopDraft, desktopRemote(current), current.tombstones)
   assert.equal(reconciled.view.tracks?.['101'].episode, 9)
   assert.deepEqual(reconciled.view.tracks?.['101'].notes, ['离线修改'])
-  assert.ok(reconciled.conflicts.some(item => item.field === 'episode' && item.local === 8))
+  assert.equal(reconciled.conflicts.length, 0)
+  desktopDraft.tracks!['101'].updatedAt = new Date(Date.now() + 500).toISOString()
+  const desktopWins = mergeLibrary(start, desktopDraft, desktopRemote(current), current.tombstones)
+  assert.equal(desktopWins.view.tracks?.['101'].episode, 8)
+  assert.equal(desktopWins.conflicts.length, 0)
+  const noteBase = { miaoyu: { post: { id: 'post', text: '原文', comments: [] } } }
+  const leftPost = { id: 'post', text: '原文', comments: [{ id: 'desk', text: '桌面评论' }] }
+  const rightPost = { id: 'post', text: '原文', comments: [{ id: 'web', text: '另一台设备评论' }] }
+  const notes = mergeLibrary(noteBase, { miaoyu: { post: leftPost } }, { miaoyu: { post: rightPost } }, {})
+  assert.deepEqual(notes.view.miaoyu?.post.comments, [...rightPost.comments, ...leftPost.comments])
+  assert.equal(notes.conflicts.length, 0)
+  assert.equal(mergeLibrary({}, { recommendations: { rec: { status: 'pending', createdAt: '2025-04-01T00:00:00Z' } } },
+    { recommendations: { rec: { status: 'accepted', createdAt: '2025-05-01T00:00:00Z' } } }, {}, true).conflicts.length, 1)
   assert.equal((await sendDesktop(getDesktopBatch(current, desktopRemote(current), reconciled.view))).status, 200)
   assert.equal((await request('/api/tracks/701', 'DELETE')).status, 200)
   const removedState = await getDesktop()
@@ -340,9 +354,10 @@ try {
     ...Array.from({ length: 4 }, (_, i) => ({ bgmId: -20_000 - i, title: '漫画 ' + i, subjectType: 'manga', episode: 2 })),
     ...Array.from({ length: 2 }, (_, i) => ({ bgmId: -30_000 - i, title: '小说 ' + i, subjectType: 'novel', novelChapter: '后记' })),
   ]
-  const largeLegacy = decodeLegacy({ anime: JSON.stringify({ tracks: catalog,
-    recommendations: Array.from({ length: 11 }, (_, i) => ({ id: 'rec-' + i, bgmId: -10_000 - i, toWhom: '测试读者' })),
-  }) })
+  const largeLegacy = readMigrationSource({
+    [legacyKeys.tracks]: JSON.stringify(catalog),
+    [legacyKeys.recommendations]: JSON.stringify(Array.from({ length: 11 }, (_, i) => ({ id: 'rec-' + i, bgmId: -10_000 - i, toWhom: '测试读者' }))),
+  })
   const bobSnapshot = await getDesktop(bobCookie)
   const bobBase = desktopRemote(bobSnapshot)
   const largeMerge = mergeLibrary({}, largeLegacy.data, bobBase, bobSnapshot.tombstones, true)
