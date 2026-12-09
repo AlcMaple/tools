@@ -28,8 +28,8 @@ export default defineConfig({
     define: versionDefine
   },
   renderer: {
-    // Windows 上 Vite 可能把 localhost 绑定到 Electron 无法访问的 IPv6 回环
-    server: { host: '127.0.0.1' },
+    // 保持源码桌面原来的地址，让 Chromium 继续读到已有的本机记录
+    server: { host: '127.0.0.1', port: 5173 },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

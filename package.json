@@ -15,6 +15,7 @@
   "scripts": {
     "predev": "node scripts/ensure-electron.mjs",
     "dev": "electron-vite dev",
+    "dev:test": "node scripts/dev-desktop-test.mjs",
     "build": "electron-vite build",
     "prepreview": "node scripts/ensure-electron.mjs",
     "preview": "electron-vite preview",

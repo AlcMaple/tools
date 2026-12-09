@@ -120,21 +120,22 @@ npm install
 
 ```bash
 npm run dev       # 桌面版
-npm run dev:web   # 网页版，http://localhost:5173
+npm run dev:test  # 桌面测试，同时启动本地同步服务
+npm run dev:web   # 网页版，http://localhost:5174
 ```
 
 #### 源码运行与本地联调
 
 直接运行 `npm run dev` 可连接正式站。使用日常账号登录，或在桌面登录窗口点「注册账号」，注册完成后自动登录。源码版和安装版登录同一账号即可同步数据
 
-要联调本地网页版，启动 `npm run dev:web`。开发站在本机启动时自动创建 `admin888` 测试账号，随后在源码运行的桌面把用户名和密码都填 `admin888` 即可登录。用其他账号登录源码版，或在安装版登录，应用会连接正式站
+要测试桌面同步，运行 `npm run dev:test`。这一条命令会启动桌面和本地同步服务，无需打开浏览器。登录时用户名和密码都填 `admin888`。用其他账号登录源码版，或在安装版登录，应用会连接正式站
 
 要换账号，在「设置 → 云同步」退出后重新登录。正式站和开发站各自保留记录和待同步的改动
 
-开发站默认地址是 `http://localhost:5173`。如果开发服务使用其他端口，可以通过 `MAPLETOOLS_WEB_URL` 指定
+开发站默认用 `5174`，桌面渲染服务默认用 `5173`。如果开发站改用其他端口，可以通过 `MAPLETOOLS_WEB_URL` 指定
 
 ```bash
-MAPLETOOLS_WEB_URL=http://localhost:5174 npm run dev
+MAPLETOOLS_WEB_URL=http://localhost:5180 npm run dev
 ```
 
 ### 项目打包分发

@@ -17,7 +17,7 @@ npm install
 npm run dev:web
 ```
 
-打开 http://localhost:5173。之后也可以在 `web/` 直接运行 `npm run dev`；下面的网页专用命令均在 `web/` 执行，无需重复安装
+打开 http://localhost:5174。之后也可以在 `web/` 直接运行 `npm run dev`；下面的网页专用命令均在 `web/` 执行，无需重复安装
 
 ### 手动追番与 BGM 回填
 
@@ -87,8 +87,8 @@ Vercel / 生产 VPS 不走这套本地自动对齐；按部署环境显式配置
 | `PORT` / `HOST` | 可选 | 默认 `3000` / `127.0.0.1`；nginx 反代场景保持回环默认即可，别绑 `0.0.0.0` |
 | `SMTP_HOST` `SMTP_PORT` `SMTP_SECURE` `SMTP_USER` `SMTP_PASS` | 可选 | 邮箱验证码发信的 SMTP 凭证（如 Brevo 的 `smtp-relay.brevo.com:587`）。未配置时停用邮箱入口，不影响用户名 / 密码登录 |
 | `SMTP_FROM` `SMTP_FROM_NAME` | 可选 | 发件地址与显示名，如 `noreply@example.com` / `MapleTools`。`SMTP_FROM` 需先在发信服务完成自有域名的 DNS 验证（SPF / DKIM），步骤见 [docs/ideas/015](../docs/ideas/015-noreply发信与第三方登录接入指南.md) |
-| `GOOGLE_CLIENT_ID` `GOOGLE_CLIENT_SECRET` | 可选 | Google 登录（[Google Cloud 凭据页](https://console.cloud.google.com/apis/credentials)），**二者齐配登录按钮才出现**。OAuth 客户端登记的重定向 URI：`https://<你的域名>/api/auth/oauth/google/callback`；本地联调另加 `http://localhost:5173/api/auth/oauth/google/callback` |
-| `GITHUB_CLIENT_ID` `GITHUB_CLIENT_SECRET` | 可选 | GitHub OAuth App 登录，两项齐配才显示按钮。回调：`https://<你的域名>/api/auth/oauth/github/callback`；本地使用独立 OAuth App，回调 `http://localhost:5173/api/auth/oauth/github/callback` |
+| `GOOGLE_CLIENT_ID` `GOOGLE_CLIENT_SECRET` | 可选 | Google 登录（[Google Cloud 凭据页](https://console.cloud.google.com/apis/credentials)），**二者齐配登录按钮才出现**。OAuth 客户端登记的重定向 URI：`https://<你的域名>/api/auth/oauth/google/callback`；本地联调另加 `http://localhost:5174/api/auth/oauth/google/callback` |
+| `GITHUB_CLIENT_ID` `GITHUB_CLIENT_SECRET` | 可选 | GitHub OAuth App 登录，两项齐配才显示按钮。回调：`https://<你的域名>/api/auth/oauth/github/callback`；本地使用独立 OAuth App，回调 `http://localhost:5174/api/auth/oauth/github/callback` |
 | `AI_API_KEY` | 服务器 AI 时必需 | DeepSeek / OpenAI-compatible 服务端 key；只在服务端进程环境中使用，不进入浏览器、数据库或日志。生产通过 `MAPLETOOLS_ENV_FILE` 从仓库外注入 |
 | `AI_BASE_URL` / `AI_MODEL` | 可选 | 服务器 AI 的兼容接口地址和模型；默认 `https://api.deepseek.com` / `deepseek-flash` |
 | `AGENT_AI_ENABLED` | 可选 | 不设时有 `AI_API_KEY` 就开启；`1` 强制开启，`0`（或任何非 `1` 的值）关闭全部 Agent AI（含 BYOK） |
@@ -122,7 +122,7 @@ export GOOGLE_CLIENT_ID="xxx.apps.googleusercontent.com"
 export GOOGLE_CLIENT_SECRET="GOCSPX-xxx"
 ```
 
-Google 登录的重定向 URI 按环境各登记一条，同一客户端可登记多条，服务端按请求来源自动选用：本地 `http://localhost:5173/api/auth/oauth/google/callback`，生产 `https://<你的域名>/api/auth/oauth/google/callback`。
+Google 登录的重定向 URI 按环境各登记一条，同一客户端可登记多条，服务端按请求来源自动选用：本地 `http://localhost:5174/api/auth/oauth/google/callback`，生产 `https://<你的域名>/api/auth/oauth/google/callback`。
 
 ### 推荐与点评助手的密钥边界
 
@@ -188,7 +188,7 @@ web/
 
 ### LinuxDO 快捷注册 / 登录
 
-1. 在 [LinuxDO Connect](https://connect.linux.do) 的「我的应用接入」申请应用，回调地址填写 `https://<你的域名>/api/auth/oauth/linuxdo/callback`。本地使用独立应用，回调填写 `http://localhost:5173/api/auth/oauth/linuxdo/callback`。
+1. 在 [LinuxDO Connect](https://connect.linux.do) 的「我的应用接入」申请应用，回调地址填写 `https://<你的域名>/api/auth/oauth/linuxdo/callback`。本地使用独立应用，回调填写 `http://localhost:5174/api/auth/oauth/linuxdo/callback`。
 2. 将 `LINUXDO_CLIENT_ID`、`LINUXDO_CLIENT_SECRET` 写入服务端进程环境或仓库外 `MAPLETOOLS_ENV_FILE`；本地可使用 `web/.env.local`。不要提交密钥，也不要加 `VITE_` 前缀。
 3. 重启服务并刷新页面。`/api/auth/oauth/providers` 返回 `linuxdo: true` 时，登录和注册窗口显示「使用 LinuxDO 继续」；缺任一凭据时隐藏入口。
 4. 首次授权自动创建账号，再次授权按 LinuxDO 不可变用户 ID 登录原账号。官方接口不提供已验证邮箱，因此不会按论坛用户名或响应中的邮箱合并本站账号。可以登录后在设置中绑定邮箱；绑定、换绑或解绑邮箱不删除 LinuxDO 身份。不会保存 access token 或论坛资料。

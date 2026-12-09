@@ -14,7 +14,8 @@ import { DEVELOPMENT_LOGIN } from '../../../web/shared/development-account'
 const WEB_SESSION_COOKIE = '__Host-mt_session'
 const LEGACY_WEB_SESSION_COOKIE = 'mt_session'
 const PUBLIC_SITE = 'https://anime.alcmaple.cn'
-const DEVELOPMENT_SITE = 'http://localhost:5173'
+const DEVELOPMENT_SITE = 'http://localhost:5174'
+const PREVIOUS_DEVELOPMENT_SITE = 'http://localhost:5173'
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 function siteOrigin(raw: unknown, loopbackOnly = false): string | undefined {
@@ -34,6 +35,11 @@ const productionOrigin = (!app.isPackaged && process.env.MAPLETOOLS_TEST_USER_DA
 const configuredSite = !app.isPackaged ? process.env.MAPLETOOLS_WEB_URL?.trim() : undefined
 const launchOverride = siteOrigin(configuredSite)
 const invalidDevelopmentAddress = !!configuredSite && !launchOverride
+
+function requestOrigin(origin: string): string {
+  // 老测试账号改连新端口时，继续用原地址查找本机记录和离线改动
+  return !launchOverride && origin === PREVIOUS_DEVELOPMENT_SITE ? DEVELOPMENT_SITE : origin
+}
 
 interface WebAccountState {
   token: string
@@ -204,7 +210,7 @@ export async function authedRequest(path: string, options: {
   const connection = accountConnection.signal
   const signal = options.signal ? AbortSignal.any([options.signal, connection]) : connection
   let res: NetResult
-  try { res = await netRequest(`${account.origin}${path}`, {
+  try { res = await netRequest(`${requestOrigin(account.origin)}${path}`, {
     method: options.method,
     body: options.body,
     headers: { ...requestHeaders(account.token), ...(options.contentType ? { 'Content-Type': options.contentType } : {}) },
@@ -227,7 +233,7 @@ export async function webAccountLines(path: string, body: string | undefined, si
   if (!path.startsWith('/api/order-judge/')) throw new Error('INVALID_JUDGE_ENDPOINT')
   const connection = accountConnection.signal
   try {
-    await netLines(account.origin + path, { headers: requestHeaders(account.token), body, signal: AbortSignal.any([signal, connection]), idleMs }, value => {
+    await netLines(requestOrigin(account.origin) + path, { headers: requestHeaders(account.token), body, signal: AbortSignal.any([signal, connection]), idleMs }, value => {
       if (connection.aborted) throw new WebRequestError('ACCOUNT_CHANGED', '同步账号已切换，旧响应已停止')
       onLine(value)
     })
@@ -258,17 +264,29 @@ async function authenticate(action: 'login' | 'register', input: DesktopCredenti
     }
     origin = developmentOrigin
   }
+  const destination = requestOrigin(origin)
   const label = registering ? '注册' : '登录'
   const connection = accountConnection.signal
-  const res = await netRequest(`${origin}/api/auth/${action}`, {
-    method: 'POST',
-    headers: requestHeaders(),
-    body: JSON.stringify({ username, password, confirm: registering ? input.confirm : undefined }),
-    timeoutMs: 15000,
-    signal: connection,
-    redirect: 'manual',
-  })
+  let res: NetResult
+  try {
+    res = await netRequest(`${destination}/api/auth/${action}`, {
+      method: 'POST',
+      headers: requestHeaders(),
+      body: JSON.stringify({ username, password, confirm: registering ? input.confirm : undefined }),
+      timeoutMs: 15000,
+      signal: connection,
+      redirect: 'manual',
+    })
+  } catch (cause) {
+    if (destination === DEVELOPMENT_SITE && cause instanceof Error && cause.message.includes('ERR_CONNECTION_REFUSED')) {
+      throw new Error('本地测试服务未启动，请用 npm run dev:test 启动桌面', { cause })
+    }
+    throw cause
+  }
   if (connection.aborted) throw new Error('登录状态已变化，请重试')
+  if (destination === DEVELOPMENT_SITE && (res.status === 404 || String(res.headers['content-type']).includes('text/html'))) {
+    throw new Error('本地测试服务的账号接口不可用，请检查 npm run dev:test 的终端输出')
+  }
   if (res.status !== 200) throw responseError(res, `${label}失败`)
 
   const token = sessionCookie(res)
