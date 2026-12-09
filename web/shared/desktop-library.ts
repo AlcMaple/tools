@@ -34,7 +34,6 @@ export interface DesktopAccount extends DesktopAccountScope {
   username: string
   environment: DesktopDataEnvironment
   legacyOrigin: string
-  developmentOrigin?: string
 }
 
 export interface DesktopLibrarySnapshot {

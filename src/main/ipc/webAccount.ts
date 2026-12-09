@@ -8,12 +8,13 @@ import { JsonStore } from '../shared/json-store'
 import { netRequest, type NetResult } from '../shared/net-request'
 import { netLines, WebRequestError } from '../shared/net-lines'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../../../web/shared/cover-image'
-import { asLibraryRow, type DesktopAccount, type DesktopDataEnvironment } from '../../../web/shared/desktop-library'
+import { asLibraryRow, type DesktopAccount } from '../../../web/shared/desktop-library'
 
 const WEB_SESSION_COOKIE = '__Host-mt_session'
 const LEGACY_WEB_SESSION_COOKIE = 'mt_session'
 const PUBLIC_SITE = 'https://anime.alcmaple.cn'
 const DEVELOPMENT_SITE = 'http://localhost:5173'
+const DEVELOPMENT_LOGIN = 'admin888'
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 function siteOrigin(raw: unknown, loopbackOnly = false): string | undefined {
@@ -32,12 +33,7 @@ const productionOrigin = (!app.isPackaged && process.env.MAPLETOOLS_TEST_USER_DA
   ? siteOrigin(process.env.MAPLETOOLS_TEST_PRODUCTION_WEB_URL, true) : undefined) ?? PUBLIC_SITE
 const configuredSite = !app.isPackaged ? process.env.MAPLETOOLS_WEB_URL?.trim() : undefined
 const launchOverride = siteOrigin(configuredSite)
-if (configuredSite && !launchOverride) throw new Error('MAPLETOOLS_WEB_URL 必须是 HTTPS 站点或本机开发地址')
-const defaultEnvironment = launchOverride && launchOverride !== productionOrigin ? 'development' : 'production'
-
-function originFor(profile: Pick<AccountProfiles, 'environment' | 'developmentOrigin'>): string {
-  return (profile.environment === 'development' ? profile.developmentOrigin : undefined) ?? productionOrigin
-}
+const invalidDevelopmentAddress = !!configuredSite && !launchOverride
 
 interface WebAccountState {
   token: string
@@ -62,7 +58,7 @@ function normalizeAccount(raw: unknown, origin: string): WebAccountState {
 }
 
 interface AccountProfiles {
-  environment: DesktopDataEnvironment
+  activeOrigin: string | null
   developmentOrigin?: string
   legacyOrigin: string
   accounts: Record<string, WebAccountState>
@@ -72,8 +68,9 @@ const accountStore = new JsonStore<AccountProfiles>('web_account.json', raw => {
   const value = asLibraryRow(raw)
   const previousOrigin = siteOrigin(value?.origin) ?? (value?.token && !value.origin ? productionOrigin : undefined)
   const previousDevelopment = siteOrigin(value?.developmentOrigin) ?? (previousOrigin !== productionOrigin ? previousOrigin : undefined)
+  const devSite = launchOverride ?? previousDevelopment
   const developmentOrigin = app.isPackaged ? undefined
-    : launchOverride && launchOverride !== productionOrigin ? launchOverride : previousDevelopment ?? DEVELOPMENT_SITE
+    : devSite && devSite !== productionOrigin ? devSite : DEVELOPMENT_SITE
   const saved = asLibraryRow(value?.accounts)
   const accounts: Record<string, WebAccountState> = {}
   for (const [key, account] of Object.entries(saved ?? {})) {
@@ -81,10 +78,13 @@ const accountStore = new JsonStore<AccountProfiles>('web_account.json', raw => {
     if (origin) accounts[origin] = normalizeAccount(account, origin)
   }
   if (!saved && previousOrigin) accounts[previousOrigin] = normalizeAccount(value, previousOrigin)
-  const environment = !developmentOrigin ? 'production'
-    : value?.environment === 'production' || value?.environment === 'development' ? value.environment : defaultEnvironment
-  const legacyOrigin = siteOrigin(value?.legacyOrigin) ?? previousOrigin ?? originFor({ environment, developmentOrigin })
-  return { environment, developmentOrigin, legacyOrigin, accounts }
+  // 旧的手动开发环境会话未按测试账号登录，升级后由用户重新登录决定去向。
+  const savedOrigin = value?.activeOrigin === undefined ? productionOrigin : siteOrigin(value.activeOrigin)
+  const allowed = savedOrigin === productionOrigin || (!invalidDevelopmentAddress && savedOrigin === developmentOrigin)
+  const active = savedOrigin && allowed ? accounts[savedOrigin] : undefined
+  const activeOrigin = active && (active.token || active.expired) ? active.origin : null
+  const legacyOrigin = siteOrigin(value?.legacyOrigin) ?? previousOrigin ?? productionOrigin
+  return { activeOrigin, developmentOrigin, legacyOrigin, accounts }
 })
 
 const accountListeners = new Set<() => void>()
@@ -104,8 +104,7 @@ function accountChanged(): void {
 
 function getAccount(): WebAccountState {
   const profile = accountStore.current()
-  const origin = originFor(profile)
-  return profile.accounts[origin] ?? normalizeAccount(undefined, origin)
+  return (profile.activeOrigin ? profile.accounts[profile.activeOrigin] : undefined) ?? normalizeAccount(undefined, productionOrigin)
 }
 
 export const readWebAccount = async (): Promise<WebAccountState> => getAccount()
@@ -113,15 +112,16 @@ export const readWebAccount = async (): Promise<WebAccountState> => getAccount()
 function getStatus(): DesktopAccount {
   const profile = accountStore.current()
   const { token, ...account } = getAccount()
-  return { ...account, loggedIn: !!token, environment: profile.environment, legacyOrigin: profile.legacyOrigin, developmentOrigin: profile.developmentOrigin }
+  const environment = account.origin === productionOrigin ? 'production' : 'development'
+  return { ...account, loggedIn: !!token, environment, legacyOrigin: profile.legacyOrigin }
 }
 
 function setAccount(next: WebAccountState): void {
   const old = getAccount()
-  if (old.origin !== next.origin) throw new Error('数据环境已切换，请重新登录')
   const profiles = accountStore.current()
-  accountStore.set({ ...profiles, accounts: { ...profiles.accounts, [next.origin]: next } })
-  if (old.token !== next.token || old.expired !== next.expired) accountChanged()
+  const activeOrigin = next.token || next.expired ? next.origin : null
+  accountStore.set({ ...profiles, activeOrigin, accounts: { ...profiles.accounts, [next.origin]: next } })
+  if (profiles.activeOrigin !== activeOrigin || old.token !== next.token || old.expired !== next.expired) accountChanged()
 }
 
 export function legacyDataOrigin(): string {
@@ -241,23 +241,22 @@ export async function webAccountLines(path: string, body: string | undefined, si
 
 export function registerWebAccountIpc(): void {
   ipcMain.handle('web-account:status', () => getStatus())
-  ipcMain.handle('web-account:set-environment', (_event, environment: DesktopDataEnvironment) => {
-    const profile = accountStore.current()
-    if (!profile.developmentOrigin || (environment !== 'production' && environment !== 'development')) throw new Error('数据环境无效')
-    if (profile.environment !== environment) {
-      accountStore.set({ ...profile, environment })
-      accountChanged()
-    }
-    return getStatus()
-  })
 
   ipcMain.handle('web-account:login', async (_event, input: { username: string; password: string; origin?: string }) => {
     const username = typeof input?.username === 'string' ? input.username.trim() : ''
     const password = typeof input?.password === 'string' ? input.password : ''
     if (!username || !password) throw new Error('请填写用户名和密码')
 
-    const { origin } = getAccount()
-    if (input.origin !== undefined && input.origin !== origin) throw new Error('数据环境已切换，请重新登录')
+    if (input.origin !== undefined && input.origin !== getAccount().origin) throw new Error('登录状态已变化，请重新登录')
+    const development = !app.isPackaged && username === DEVELOPMENT_LOGIN && password === DEVELOPMENT_LOGIN
+    let origin = productionOrigin
+    if (development) {
+      const { developmentOrigin } = accountStore.current()
+      if (!developmentOrigin || invalidDevelopmentAddress) {
+        throw new Error('MAPLETOOLS_WEB_URL 必须是 HTTPS 站点或本机开发地址')
+      }
+      origin = developmentOrigin
+    }
     const connection = accountConnection.signal
     const res = await netRequest(`${origin}/api/auth/login`, {
       method: 'POST',
@@ -267,7 +266,7 @@ export function registerWebAccountIpc(): void {
       signal: connection,
       redirect: 'manual',
     })
-    if (connection.aborted) throw new Error('数据环境已切换，请重新登录')
+    if (connection.aborted) throw new Error('登录状态已变化，请重新登录')
     if (res.status !== 200) throw responseError(res, '登录失败')
 
     const token = sessionCookie(res)

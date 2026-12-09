@@ -58,9 +58,10 @@ if (process.argv.includes('--fixture-development-site')) {
   process.exit(0)
 }
 const password = randomBytes(16).toString('hex')
-const register = async (username: string, site = origin) => {
+const developmentLogin = 'admin888'
+const register = async (username: string, site = origin, credential = password) => {
   const res = await fetch(site + '/api/auth/register', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, confirm: password }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: credential, confirm: credential }),
   })
   assert.equal(res.status, 200, await res.clone().text())
   return res.headers.get('set-cookie')!.split(';')[0]
@@ -141,7 +142,7 @@ async function boot(profile: string, developmentOrigin = '') {
   })
   const view = async (path: string) => { await evalJS(`location.hash = ${JSON.stringify('#/' + path)}`) }
   const text = (value: string) => until(() => evalJS(`document.body.innerText.includes(${JSON.stringify(value)})`), value)
-  const login = (username: string) => evalJS(`window.webAccountApi.login(${JSON.stringify({ username, password })})`)
+  const login = (username: string, credential = password) => evalJS(`window.webAccountApi.login(${JSON.stringify({ username, password: credential })})`)
   const click = (content: string) => evalJS(`Array.from(document.querySelectorAll('button')).find(el => el.getClientRects().length && [el.textContent.trim(), el.lastChild?.textContent.trim()].includes(${JSON.stringify(content)}))?.click()`)
   const dialogOpen = () => evalJS("Boolean(document.querySelector('dialog[open]'))")
   const fillLogin = (username: string, credential: string) => evalJS(`(() => {
@@ -295,7 +296,12 @@ try {
     developmentServer!.once('message', address => resolve(String(address)))
     developmentServer!.once('exit', code => reject(new Error('独立开发站提前退出 ' + code)))
   })
-  const devCookie = await register('localalice', devOrigin)
+  const devCookie = await register(developmentLogin, devOrigin, developmentLogin)
+  const devEpisode = async () => {
+    const res = await fetch(devOrigin + '/api/tracks/sync', { headers: { Cookie: devCookie } })
+    assert.equal(res.status, 200)
+    return (await res.json()).data[0].episode
+  }
   const writeDev = await fetch(devOrigin + '/api/tracks/-410', {
     method: 'PUT', headers: { Cookie: devCookie, 'Content-Type': 'application/json' },
     body: JSON.stringify({ status: 'watching', title: '开发站追番', episode: 21 }),
@@ -303,22 +309,21 @@ try {
   assert.equal(writeDev.status, 200)
 
   let alternate = await boot('pc-environments', devOrigin)
-  await alternate.evalJS("localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 702, title: '开发环境本机记录'}]))")
-  await alternate.view('homework')
-  await alternate.text('登录开发环境')
-  await alternate.click('先在本机使用')
-  await alternate.click('记录')
-  await alternate.text('开发环境本机记录')
   await alternate.view('settings?section=sync')
-  await alternate.text('数据环境')
-  assert.equal(await alternate.evalJS("document.querySelector('[aria-labelledby=\"desktop-data-environment\"] [aria-pressed=\"true\"]').textContent.trim()"), '开发环境')
-  await alternate.click('正式站')
-  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production')"), '切到正式站')
-  await alternate.view('homework')
-  await alternate.text('登录番外小站')
-  assert.equal(await alternate.evalJS("document.body.innerText.includes('开发环境本机记录')"), false)
-  await alternate.login('localalice')
+  await alternate.text('番外小站账号')
+  assert.equal(await alternate.evalJS("document.body.innerText.includes('数据环境') || 'setEnvironment' in window.webAccountApi"), false)
+  assert.equal(await alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && !s.loggedIn)"), true)
+  await register(developmentLogin)
+  await register('passwordonly', origin, developmentLogin)
+  assert.equal((await alternate.login(developmentLogin) as { origin: string }).origin, origin)
+  assert.equal((await alternate.login('passwordonly', developmentLogin) as { origin: string }).origin, origin)
+  await alternate.text('passwordonly')
+  await alternate.click('退出登录')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => !s.loggedIn)"), '退出正式站账号')
   await alternate.view('my-anime')
+  await alternate.text('登录番外小站')
+  await alternate.fillLogin('localalice', password)
+  await alternate.click('登录')
   await alternate.text('桌面旧追番')
   const productionAccount = await alternate.evalJS('window.webAccountApi.status()') as { accountId: number; origin: string }
   await alternate.network(false)
@@ -327,18 +332,17 @@ try {
   assert.equal(await episode(), 2)
 
   await alternate.view('settings?section=sync')
-  await alternate.text('数据环境')
-  await alternate.click('开发环境')
-  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'development' && !s.loggedIn)"), '开发环境有独立会话')
+  await alternate.text('退出登录')
+  await alternate.click('退出登录')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => !s.loggedIn)"), '退出正式站以登录测试账号')
   await alternate.network(true)
   await alternate.view('my-anime')
-  await alternate.text('登录开发环境')
-  await alternate.fillLogin('localalice', password)
+  await alternate.text('登录番外小站')
+  await alternate.fillLogin(developmentLogin, developmentLogin)
   await alternate.click('登录')
-  await alternate.text('合并旧记录')
-  await alternate.click('合并旧记录')
-  await alternate.click('备份并合并')
   await alternate.text('开发站追番')
+  await alternate.text('开发环境')
+  await alternate.text('已同步')
   assert.equal(await alternate.evalJS("document.body.innerText.includes('桌面旧追番')"), false)
   const developmentAccount = await alternate.evalJS('window.webAccountApi.status()') as { accountId: number; origin: string }
   assert.equal(developmentAccount.accountId, productionAccount.accountId)
@@ -348,38 +352,63 @@ try {
   assert.equal(await episode(), 2)
   assert.equal(davReads, 9)
 
+  await alternate.network(false)
+  await alternate.advance()
+  await alternate.text('离线')
   await alternate.view('settings?section=sync')
-  await alternate.text('数据环境')
-  await alternate.click('正式站')
-  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && s.loggedIn)"), '正式站会话恢复')
+  await alternate.text('退出登录')
+  await alternate.click('退出登录')
+  await until(() => alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && !s.loggedIn)"), '退出开发站后回到正式站未登录状态')
+  await alternate.network(true)
   await alternate.view('my-anime')
+  await alternate.text('登录番外小站')
+  await alternate.fillLogin('localalice', password)
+  await alternate.click('登录')
   await alternate.text('桌面旧追番')
   await until(async () => (await episode()) === 3, '只向正式站恢复离线改动')
-  const devData = await (await fetch(devOrigin + '/api/tracks/sync', { headers: { Cookie: devCookie } })).json()
-  assert.equal(devData.data[0].episode, 21)
+  assert.equal(await devEpisode(), 21)
   await alternate.stop()
   alternate = await boot('pc-environments', devOrigin)
   await alternate.view('my-anime')
   await alternate.text('桌面旧追番')
   assert.equal(await alternate.evalJS("window.webAccountApi.status().then(s => s.environment)"), 'production')
+  await alternate.login(developmentLogin, developmentLogin)
+  await alternate.text('开发站追番')
+  await until(async () => (await devEpisode()) === 22, '只向开发站恢复离线改动')
+  assert.equal(await episode(), 3)
   await alternate.stop()
-  console.log('PASS source builds switch environments, retain both sessions, isolate equal account IDs and resume only the original offline journal')
+  alternate = await boot('pc-environments', devOrigin)
+  await alternate.view('my-anime')
+  await alternate.text('开发站追番')
+  assert.equal(await alternate.evalJS("window.webAccountApi.status().then(s => s.environment === 'development' && s.loggedIn)"), true)
+  await alternate.stop()
+  console.log('PASS source login requires both test credentials and isolates offline edits across logins and restarts')
 
   const oldProfile = join(dataDir, 'pc-legacy-environment')
   await mkdir(oldProfile, { recursive: true })
   await writeFile(join(oldProfile, 'web_account.json'), JSON.stringify({
-    origin: devOrigin, token: devCookie.slice(devCookie.indexOf('=') + 1), username: 'localalice', accountId: 1,
+    environment: 'development', developmentOrigin: devOrigin, legacyOrigin: devOrigin,
+    accounts: { [devOrigin]: { token: devCookie.slice(devCookie.indexOf('=') + 1), username: developmentLogin, accountId: 1 } },
   }))
   const legacyContext = await boot('pc-legacy-environment')
   await legacyContext.view('settings?section=sync')
-  await legacyContext.text('数据环境')
+  await legacyContext.text('番外小站账号')
   assert.equal(await legacyContext.evalJS("window.webAccountApi.status().then(s => s.environment === 'production' && !s.loggedIn)"), true)
-  await legacyContext.click('开发环境')
-  await until(() => legacyContext.evalJS("window.webAccountApi.status().then(s => s.environment === 'development' && s.loggedIn)"), '旧开发账号会话恢复')
+  await legacyContext.evalJS("localStorage.setItem('maple-log-data-v1', JSON.stringify([{id: 702, title: '开发环境本机记录'}]))")
+  await legacyContext.view('homework')
+  await legacyContext.text('登录番外小站')
+  await legacyContext.fillLogin(developmentLogin, developmentLogin)
+  await legacyContext.click('登录')
+  await legacyContext.text('合并旧记录')
+  await legacyContext.click('合并旧记录')
+  await legacyContext.click('备份并合并')
+  await legacyContext.text('已同步')
+  await legacyContext.click('记录')
+  await legacyContext.text('开发环境本机记录')
   await legacyContext.view('my-anime')
   await legacyContext.text('开发站追番')
   await legacyContext.stop()
-  console.log('PASS existing unscoped account settings preserve the development login and destination')
+  console.log('PASS old manually selected development settings retain their destination and local records for a fresh test login')
 } finally {
   await Promise.all([...clientProcesses].map(end))
   if (developmentServer?.connected) {

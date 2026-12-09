@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { DesktopAccountScope, DesktopDataEnvironment } from '../../web/shared/desktop-library'
+import type { DesktopAccountScope } from '../../web/shared/desktop-library'
 
 contextBridge.exposeInMainWorld('versions', {
   node: () => process.versions.node,
@@ -402,7 +402,6 @@ contextBridge.exposeInMainWorld('desktopLibraryApi', {
 
 contextBridge.exposeInMainWorld('webAccountApi', {
   status: () => ipcRenderer.invoke('web-account:status'),
-  setEnvironment: (environment: DesktopDataEnvironment) => ipcRenderer.invoke('web-account:set-environment', environment),
   login: (input: { username: string; password: string; origin?: string }) => ipcRenderer.invoke('web-account:login', input),
   logout: () => ipcRenderer.invoke('web-account:logout'),
   trackCover: (reference: string) => ipcRenderer.invoke('web-account:track-cover', reference),

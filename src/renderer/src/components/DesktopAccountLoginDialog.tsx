@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ipcErrMsg } from '../pages/homework/shared'
+import { desktopLibraryStore } from '../stores/desktopLibraryStore'
 
 const input = 'w-full rounded-lg border border-outline-variant/30 bg-surface-container px-3 py-2.5 text-sm text-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary'
 const button = 'min-h-11 rounded-lg px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70 disabled:opacity-50'
@@ -38,7 +39,7 @@ export function DesktopAccountLoginDialog({ username: savedName, expired, origin
     setPending(true)
     setError('')
     try {
-      await window.webAccountApi.login({ username: username.trim(), password, origin })
+      await desktopLibraryStore.login({ username: username.trim(), password, origin })
       onClose()
     } catch (failure) {
       setError(ipcErrMsg(failure, '登录失败'))
@@ -59,8 +60,7 @@ export function DesktopAccountLoginDialog({ username: savedName, expired, origin
         <div className="space-y-1.5">
           <h2 id={titleId} className="text-xl font-bold">{expired ? '重新登录' : '登录'}{development ? '开发环境' : '番外小站'}</h2>
           <p id={descriptionId} className="text-sm leading-relaxed text-on-surface-variant">
-            {development ? `使用开发环境账号 · ${origin}`
-              : expired ? '重新登录后继续同步改动' : '使用网页版账号，自动同步追番、锦囊妙计和妙语库'}
+            {expired ? '重新登录后继续同步改动' : '使用网页版账号，自动同步追番、锦囊妙计和妙语库'}
           </p>
         </div>
         <label className="block space-y-1.5 text-sm">

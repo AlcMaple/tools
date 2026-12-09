@@ -127,12 +127,14 @@ npm run dev:web   # 网页版，http://localhost:5173
 
 直接运行 `npm run dev` 可连接正式站。登录日常使用的番外小站账号后，源码运行的桌面和已安装的桌面会同步同一份账号数据
 
-要联调本地网页版，启动 `npm run dev:web`，再从桌面「设置 → 云同步 → 数据环境」切到「开发环境」，使用在本地站注册的账号。切回「正式站」后，继续使用之前的正式站会话和数据
+要联调本地网页版，启动 `npm run dev:web`，首次在开发站注册测试账号，用户名和密码都填 `admin888`。随后在源码运行的桌面登录这个测试账号，应用会连接开发站。用其他账号登录源码版，或在安装版登录，应用会连接正式站
 
-开发站默认地址是 `http://localhost:5173`。如果开发服务使用其他端口，可以通过环境变量指定：
+要换账号，在「设置 → 云同步」退出后重新登录。正式站和开发站各自保留记录和待同步的改动
+
+开发站默认地址是 `http://localhost:5173`。如果开发服务使用其他端口，可以通过 `MAPLETOOLS_WEB_URL` 指定
 
 ```bash
-MAPLETOOLS_WEB_URL=http://localhost:5173 npm run dev
+MAPLETOOLS_WEB_URL=http://localhost:5174 npm run dev
 ```
 
 ### 项目打包分发

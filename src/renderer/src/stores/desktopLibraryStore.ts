@@ -282,9 +282,14 @@ class DesktopLibraryStore {
     void this.sync()
   }
 
-  setEnvironment = async (environment: DesktopDataEnvironment): Promise<DesktopAccount> => {
+  login = async (input: Parameters<Window['webAccountApi']['login']>[0]): Promise<DesktopAccount> => {
     await this.profile?.pendingSave
-    return window.webAccountApi.setEnvironment(environment)
+    return window.webAccountApi.login(input)
+  }
+
+  logout = async (): Promise<DesktopAccount> => {
+    await this.profile?.pendingSave
+    return window.webAccountApi.logout()
   }
 
   confirm = (): void => {
