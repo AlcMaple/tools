@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ipcErrMsg } from '../pages/homework/shared'
 import { desktopLibraryStore } from '../stores/desktopLibraryStore'
 
-const input = 'w-full rounded-lg border border-outline-variant/30 bg-surface-container px-3 py-2.5 text-sm text-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary'
-const button = 'min-h-11 rounded-lg px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary active:opacity-70 disabled:opacity-50'
+const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary'
+const input = `min-h-11 w-full rounded-xl border border-outline-variant/35 bg-surface-container-low px-3.5 py-2.5 text-sm text-on-surface ${focusRing}`
+const modeButton = `min-h-10 rounded-lg border border-transparent px-3 text-sm font-semibold text-on-surface-variant ${focusRing} aria-pressed:border-outline-variant/30 aria-pressed:bg-surface-container-highest aria-pressed:text-on-surface active:opacity-70 disabled:opacity-50`
 
 export function DesktopAccountLoginDialog({ username: savedName, expired, origin, development, onClose }: {
   username?: string
@@ -38,9 +39,10 @@ export function DesktopAccountLoginDialog({ username: savedName, expired, origin
     }
   }, [savedName])
 
-  const switchForm = (): void => {
-    setRegistering(!registering)
-    setUsername(registering ? savedName ?? '' : '')
+  const switchForm = (register: boolean): void => {
+    if (registering === register) return
+    setRegistering(register)
+    if (savedName) setUsername(register ? '' : savedName)
     setPassword('')
     setConfirm('')
     setError('')
@@ -69,52 +71,55 @@ export function DesktopAccountLoginDialog({ username: savedName, expired, origin
       ref={dialog}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
-      className="m-auto max-h-[90vh] w-[420px] max-w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-outline-variant/30 bg-surface-container-high text-on-surface shadow-2xl backdrop:bg-black/60 custom-scrollbar"
+      className="custom-scrollbar m-auto max-h-[calc(100dvh-2rem)] w-[440px] max-w-[calc(100%-2rem)] overflow-y-auto rounded-2xl border border-outline-variant/30 bg-surface-container-high text-on-surface shadow-2xl backdrop:bg-black/55"
       onCancel={event => { event.preventDefault(); if (!pending) onClose() }}
     >
-      <form onSubmit={event => void submit(event)} className="space-y-4 p-5 sm:p-6">
-        <div className="space-y-1.5">
-          <h2 id={titleId} className="text-xl font-bold">
+      <div className="p-5 sm:p-7">
+        <header className="relative mb-5 pr-12">
+          <h2 id={titleId} className="text-2xl font-bold leading-tight">
             {registering ? '注册番外小站账号' : `${expired ? '重新登录' : '登录'}${development ? '开发环境' : '番外小站'}`}
           </h2>
-          <p id={descriptionId} className="text-sm leading-relaxed text-on-surface-variant">
-            {registering ? '注册后自动登录' : expired ? '重新登录后继续同步改动' : '使用网页版账号，自动同步追番、锦囊妙计和妙语库'}
+          <p id={descriptionId} className="mt-2 text-sm leading-relaxed text-on-surface-variant">
+            {expired && !registering ? '登录后继续同步改动' : '同步追番、锦囊妙计和妙语库'}
           </p>
-        </div>
-        <label className="block space-y-1.5 text-sm">
-          <span>{registering ? '用户名' : '用户名或邮箱'}</span>
-          <input ref={usernameField} className={input} autoComplete="username" value={username} disabled={pending} required
-            onChange={event => setUsername(event.target.value)} />
-        </label>
-        <label className="block space-y-1.5 text-sm">
-          <span>密码</span>
-          <input className={input} type="password" autoComplete={registering ? 'new-password' : 'current-password'} value={password}
-            disabled={pending} required aria-describedby={error && !registering ? errorId : undefined} onChange={event => setPassword(event.target.value)} />
-        </label>
-        {registering && (
-          <label className="block space-y-1.5 text-sm">
-            <span>确认密码</span>
-            <input className={input} type="password" autoComplete="new-password" value={confirm} disabled={pending} required
-              aria-describedby={error ? errorId : undefined} onChange={event => setConfirm(event.target.value)} />
-          </label>
-        )}
-        <div className="relative pb-7">
-          {error && <p id={errorId} role="alert" className="absolute inset-x-0 bottom-0 line-clamp-2 min-h-5 text-xs leading-tight text-error">{error}</p>}
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" className={button + ' text-primary'} disabled={pending} onClick={switchForm}>
-            {registering ? '返回登录' : '注册账号'}
+          <button type="button" aria-label="关闭" disabled={pending} onClick={onClose}
+            className={`absolute right-0 top-0 grid size-10 place-items-center rounded-full border border-outline-variant/30 text-on-surface-variant ${focusRing} active:opacity-70 disabled:opacity-50`}>
+            <span aria-hidden="true" className="material-symbols-outlined text-[20px] leading-none">close</span>
           </button>
-          <div className="ml-auto flex flex-wrap justify-end gap-2">
-            <button type="button" className={button + ' border border-outline-variant/30'} disabled={pending} onClick={onClose}>
-              {expired ? '稍后登录' : '先在本机使用'}
-            </button>
-            <button type="submit" className={button + ' bg-primary text-on-primary'} disabled={!canSubmit}>
+        </header>
+        <div role="group" aria-label="账号操作" className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-surface-container-low p-1">
+          <button type="button" className={modeButton} aria-pressed={!registering} disabled={pending} onClick={() => switchForm(false)}>登录</button>
+          <button type="button" className={modeButton} aria-pressed={registering} disabled={pending} onClick={() => switchForm(true)}>注册</button>
+        </div>
+        <form onSubmit={event => void submit(event)}>
+          <div className="grid gap-3.5">
+            <label className="grid gap-1.5 text-sm">
+              <span>{registering ? '用户名' : '用户名或邮箱'}</span>
+              <input ref={usernameField} className={input} autoComplete="username" value={username} disabled={pending} required
+                onChange={event => setUsername(event.target.value)} />
+            </label>
+            <label className="grid gap-1.5 text-sm">
+              <span>密码</span>
+              <input className={input} type="password" autoComplete={registering ? 'new-password' : 'current-password'} value={password}
+                disabled={pending} required aria-describedby={error && !registering ? errorId : undefined} onChange={event => setPassword(event.target.value)} />
+            </label>
+            {registering && (
+              <label className="grid gap-1.5 text-sm">
+                <span>确认密码</span>
+                <input className={input} type="password" autoComplete="new-password" value={confirm} disabled={pending} required
+                  aria-describedby={error ? errorId : undefined} onChange={event => setConfirm(event.target.value)} />
+              </label>
+            )}
+          </div>
+          <div className="relative pt-9">
+            {error && <p id={errorId} role="alert" className="absolute inset-x-0 top-1 line-clamp-2 break-words text-xs leading-4 text-error">{error}</p>}
+            <button type="submit" disabled={!canSubmit}
+              className={`min-h-11 w-full rounded-xl bg-primary px-4 text-sm font-semibold text-on-primary ${focusRing} active:opacity-70 disabled:opacity-50`}>
               {pending ? `${action}中…` : action}
             </button>
           </div>
-        </div>
-      </form>
+        </form>
+      </div>
     </dialog>
   )
 }
