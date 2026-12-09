@@ -197,6 +197,7 @@ export async function authedRequest(path: string, options: {
   accountId?: number
   origin?: string
   timeoutMs?: number
+  idleTimeoutMs?: number
   contentType?: string
 } = {}): Promise<NetResult> {
   const account = getAccount()
@@ -215,6 +216,7 @@ export async function authedRequest(path: string, options: {
     body: options.body,
     headers: { ...requestHeaders(account.token), ...(options.contentType ? { 'Content-Type': options.contentType } : {}) },
     timeoutMs: options.timeoutMs ?? 15000,
+    idleTimeoutMs: options.idleTimeoutMs,
     maxBytes: options.maxBytes,
     signal,
     redirect: 'manual',
