@@ -1622,7 +1622,7 @@ tracks.get('/sync', async (c) => {
     ...snapshot,
     count: snapshot.data.length,
     ...identity,
-    ...(desktop ? { ...readDesktopLibrary(session.uid), viewRev, desktopSchema: 1 } : {}),
+    ...(desktop ? { ...readDesktopLibrary(session.uid), viewRev, desktopSchema: 1, desktopCoverChanges: true } : {}),
     statusCounts: statusCounts(session.uid),
   })
 })
@@ -1674,6 +1674,9 @@ async function syncTracks(c: Context): Promise<Response> {
       return c.json({ error: `条目 ${id} 的 extra 过大` }, 400)
     }
     const extra = syncExtra(t.extra)
+    if (desktop && t.replaceCover === true && (typeof t.cover !== 'string' || (t.cover !== '' && !syncCover(t.cover)))) {
+      return c.json({ error: `条目 ${id} 的替换封面格式不正确` }, 400)
+    }
     const needsStatus = !patch || 'status' in t
     const status = needsStatus ? syncStatus(t.status, extra) : null
     if (needsStatus && !status) return c.json({ error: `条目 ${id} 的 status 不受支持：${String(t.status)}` }, 400)
@@ -1769,9 +1772,12 @@ async function syncTracks(c: Context): Promise<Response> {
       if ('totalEpisodes' in t) put('total_episodes', asTotal(t.totalEpisodes) ?? null)
       if ('title' in t) put('title', String(t.title ?? ''))
       if ('titleCn' in t) put('title_cn', String(t.titleCn ?? ''))
-      // 桌面旧快照可能只有 BGM 网图，不能拿它覆盖用户在网页上传的图片。
       const nextCover = syncCover(t.cover)
-      if (nextCover && !existing.get(id)?.cover_mime) put('cover', nextCover)
+      if (desktop && t.replaceCover === true) {
+        put('cover', nextCover)
+        put('cover_mime', '')
+        if (existing.get(id)?.cover_mime) orphaned.push(id)
+      } else if (nextCover && !existing.get(id)?.cover_mime) put('cover', nextCover)
       // 0 / 缺失代表 app 不知道，不得把服务器从周历得到的正确信息抹掉。
       if (validIncomingWeekday) put('air_weekday', validIncomingWeekday)
       else if (existing.get(id)?.air_weekday === 0 && resolvedWeekday) put('air_weekday', resolvedWeekday)
