@@ -3,7 +3,6 @@
 //
 // 一条推荐 = (bgmId, toWhom, status, 原因),各自独立 id。同一部番可以推给多个人
 // 所以**不按 bgmId 去重**。localStorage 持久化,与 animeTrackStore 同款 class + subscribe;
-// WebDAV 同步搭 anime.json 的 recommendations 字段。
 
 import { useEffect, useState } from 'react'
 import { scheduleStorageWrite } from '../utils/deferredStorage'
@@ -39,6 +38,7 @@ export interface Recommendation {
   successReason?: string
   /** ISO date，便于将来排序 / 统计"推荐成功率随时间"。 */
   createdAt: string
+  updatedAt?: string
 }
 
 const STORAGE_KEY = 'maple-anime-recommendations-v1' // gitleaks:allow -- localStorage key name, not a credential
@@ -84,6 +84,7 @@ export function normalizeRecommendations(input: unknown): Recommendation[] {
           ? r.successReason
           : undefined,
       createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : new Date().toISOString(),
+      ...(typeof r.updatedAt === 'string' && r.updatedAt ? { updatedAt: r.updatedAt } : {}),
     })
   }
   return out
@@ -149,6 +150,7 @@ class RecommendationStore {
     recommendReason?: string
   }): Recommendation {
     const reason = input.recommendReason?.trim()
+    const now = new Date().toISOString()
     const r: Recommendation = {
       id: genId(),
       bgmId: input.bgmId,
@@ -160,7 +162,8 @@ class RecommendationStore {
       recommendReason: reason && reason.length > 0 ? reason : undefined,
       // 推荐给 cwj 默认已接受；其余人仍是待回应。
       status: defaultStatusFor(input.toWhom),
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     }
     const list = this.ensure()
     list.push(r)
@@ -179,6 +182,7 @@ class RecommendationStore {
     r.status = 'accepted'
     r.failReason = undefined
     r.successReason = successReason && successReason.trim().length > 0 ? successReason.trim() : undefined
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -192,6 +196,7 @@ class RecommendationStore {
     r.status = 'rejected'
     r.failReason = failReason.trim() || undefined
     r.successReason = undefined
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -203,6 +208,7 @@ class RecommendationStore {
     r.status = 'pending'
     r.failReason = undefined
     r.successReason = undefined
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -222,6 +228,7 @@ class RecommendationStore {
       const v = patch.recommendReason.trim()
       r.recommendReason = v.length > 0 ? v : undefined
     }
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -234,7 +241,6 @@ class RecommendationStore {
     return true
   }
 
-  /** WebDAV pull 整盘替换 —— 跟 animeTrackStore.replaceAll 同款。 */
   replaceAll(items: Recommendation[]): void {
     this.cache = [...items]
     this.persist()

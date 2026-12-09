@@ -1,6 +1,6 @@
 import {
-  asLibraryRow, DESKTOP_COLLECTIONS, DESKTOP_IMAGE_NAME, desktopKey, libraryEqual, privateLibraryChanges,
-  type DesktopLibraryBatch, type DesktopLibrarySnapshot, type Library, type LibraryRow,
+  asLibraryRow, DESKTOP_COLLECTIONS, DESKTOP_IMAGE_NAME, desktopKey, desktopLocalKeys, libraryEqual, mergeLibrary, privateLibraryChanges,
+  type DesktopLibraryBatch, type DesktopLibrarySnapshot, type Library, type LibraryCollection, type LibraryConflict, type LibraryRow,
 } from '../../../../web/shared/desktop-library'
 import {
   desktopPlaybackSource, PLAYBACK_SOURCES, readDesktopPlaybackBinding, playbackBindingUrl,
@@ -11,13 +11,112 @@ import { normalizeRecommendations } from './recommendationStore'
 import { fromWebSyncTracks, webTrackChanges, webTrackSyncFingerprint } from '../utils/webTrackSync'
 import { normalizeClassic, normalizeHomework, normalizeLog, normalizePjjc, type ClassicGroup, type DefenseGroup } from '../pages/homework/shared'
 
-export const legacyKeys = {
-  tracks: 'maple-anime-tracks-v1', recommendations: 'maple-anime-recommendations-v1',
-  homework: 'maple-homework-data-v2', jjc: 'maple-jjc-data-v1', pjjc: 'maple-pjjc-data-v1',
-  classic: 'maple-classic-data-v1', log: 'maple-log-data-v1', miaoyu: 'maple-miaoyu-data-v1',
-} as const
+export const legacyKeys = desktopLocalKeys
 
 export type PageCollection = 'homework' | 'jjc' | 'pjjc' | 'classic' | 'log' | 'miaoyu'
+export const migrationCategories = ['anime', 'manga', 'novel', 'recommendations', 'homework', 'miaoyu', 'judge'] as const
+export const migrationChoices = ['web', 'desktop', 'merge'] as const
+export type MigrationCategory = typeof migrationCategories[number]
+export type MigrationChoice = typeof migrationChoices[number]
+export type MigrationChoices = Record<MigrationCategory, MigrationChoice>
+export type MigrationResolutions = Record<string, 'web' | 'desktop'>
+export const migrationConflictKey = ({ collection, id, field }: LibraryConflict): string => JSON.stringify([collection, id, field])
+
+export interface MigrationPreview {
+  local: Library
+  web: Library
+  tombstones: DesktopLibrarySnapshot['tombstones']
+  legacyCovers: Record<string, string>
+  judgeCount: number
+  source: 'installed' | 'current'
+  defaults: MigrationChoices
+  refreshed?: boolean
+}
+
+export function migrationPlan(preview: MigrationPreview, choices: MigrationChoices, resolutions: MigrationResolutions) {
+  const { local, web, tombstones, legacyCovers, judgeCount } = preview
+  const withCovers = { ...local, tracks: Object.fromEntries(Object.entries(local.tracks ?? {}).map(([id, row]) =>
+    [id, legacyCovers[id] ? { ...row, cover: legacyCovers[id] } : row])) }
+  const combined = mergeLibrary({}, withCovers, web, tombstones, true)
+  const unresolved: LibraryConflict[] = []
+  const view: Library = { imports: web.imports }
+  const covers: [string, string][] = []
+  const records: { category: MigrationCategory; key: string; title: string; web: string; desktop: string }[] = []
+  const changes = Object.fromEntries(migrationCategories.map(category => [category, {
+    web: 0, desktop: 0, added: 0, overwritten: 0, removed: 0, desktopAdded: 0, desktopOverwritten: 0, desktopRemoved: 0,
+  }])) as Record<MigrationCategory, {
+    web: number; desktop: number; added: number; overwritten: number; removed: number
+    desktopAdded: number; desktopOverwritten: number; desktopRemoved: number
+  }>
+  changes.judge.web = changes.judge.desktop = judgeCount
+  const categoryOf = (collection: LibraryCollection, id: string): MigrationCategory => {
+    if (collection === 'tracks' || collection === 'bindings') {
+      const type = (web.tracks?.[id] ?? local.tracks?.[id])?.subjectType
+      return type === 'manga' || type === 'novel' ? type : 'anime'
+    }
+    if (collection === 'recommendations' || collection === 'miaoyu') return collection
+    return 'homework'
+  }
+  for (const issue of combined.conflicts) {
+    if (choices[categoryOf(issue.collection, issue.id)] !== 'merge') continue
+    const pick = resolutions[migrationConflictKey(issue)]
+    if (!pick) { unresolved.push(issue); continue }
+    if (pick === 'web') continue
+    const row = combined.view[issue.collection]?.[issue.id]
+    if (row && issue.field !== null) row[issue.field] = issue.local
+  }
+  for (const collection of ['tracks', ...DESKTOP_COLLECTIONS] as const) {
+    if (collection === 'imports') continue
+    const before = web[collection] ?? {}
+    const device = withCovers[collection] ?? {}
+    const target: Record<string, LibraryRow> = Object.create(null)
+    for (const id of new Set([...Object.keys(before), ...Object.keys(device)])) {
+      const category = categoryOf(collection, id)
+      const choice = choices[category]
+      let row = choice === 'web' ? before[id] : choice === 'desktop' ? device[id] : combined.view[collection]?.[id]
+      if (collection === 'bindings' && !view.tracks?.[id]) row = undefined
+      const totals = changes[category]
+      if (collection !== 'bindings') {
+        if (before[id]) totals.web++
+        if (device[id]) totals.desktop++
+        const bindings = choice === 'web' ? web.bindings?.[id] : choice === 'desktop' ? local.bindings?.[id]
+          : combined.view.bindings?.[id]
+        const differs = (source: LibraryRow | undefined, sourceBindings: LibraryRow | undefined) =>
+          !sameContent(row, source) || (collection === 'tracks' && !sameContent(bindings, sourceBindings))
+        const webAction = row ? !before[id] ? '新增' : differs(before[id], web.bindings?.[id]) ? '覆盖' : '' : before[id] ? '移除' : ''
+        const desktopAction = row ? !device[id] ? '新增' : differs(device[id], local.bindings?.[id]) ? '覆盖' : '' : device[id] ? '移除' : ''
+        if (webAction === '新增') totals.added++
+        if (webAction === '覆盖') totals.overwritten++
+        if (webAction === '移除') totals.removed++
+        if (desktopAction === '新增') totals.desktopAdded++
+        if (desktopAction === '覆盖') totals.desktopOverwritten++
+        if (desktopAction === '移除') totals.desktopRemoved++
+        if (webAction || desktopAction) {
+          const value = row ?? before[id] ?? device[id]
+          const title = value.titleCn || value.title || value.text || value.toWhom
+          records.push({ category, key: collection + ':' + id,
+            title: typeof title === 'string' && title ? title : id, web: webAction, desktop: desktopAction })
+        }
+      }
+      if (!row) continue
+      if (collection === 'tracks' && typeof row.cover === 'string' && row.cover.startsWith('archivist:')) {
+        covers.push([id, row.cover])
+        const { cover: _cover, ...portable } = row
+        row = portable
+      }
+      target[id] = row
+    }
+    view[collection] = target
+  }
+  return { view, changes, covers, unresolved, records }
+}
+
+export function sameContent(a: LibraryRow | undefined, b: LibraryRow | undefined): boolean {
+  if (!a || !b) return a === b
+  const { updatedAt: _a, ...left } = a
+  const { updatedAt: _b, ...right } = b
+  return libraryEqual(left, right)
+}
 
 export function rowsOf(items: readonly object[]): Record<string, LibraryRow> {
   const rows: Record<string, LibraryRow> = Object.create(null)
@@ -110,7 +209,7 @@ export function desktopRemote(snapshot: DesktopLibrarySnapshot): Library {
 export function getDesktopBatch(snapshot: DesktopLibrarySnapshot, before: Library, target: Library): DesktopLibraryBatch {
   const remote = trackList(before, snapshot.origin)
   const next = trackList(target, snapshot.origin)
-  const patch = webTrackChanges(next, remote, webTrackSyncFingerprint(remote), true)
+  const patch = webTrackChanges(next, remote, webTrackSyncFingerprint(remote), true, true)
   const playbackChanges: PlaybackBindingEntry[] = []
   for (const [id, row] of Object.entries(target.tracks ?? {})) {
     for (const source of PLAYBACK_SOURCES) {
@@ -121,8 +220,85 @@ export function getDesktopBatch(snapshot: DesktopLibrarySnapshot, before: Librar
   }
   return {
     ...patch, accountId: snapshot.accountId, baseRev: snapshot.rev, batchId: crypto.randomUUID(),
+    data: patch.data.map(row => {
+      const beforeCover = before.tracks?.[String(row.bgmId)]?.cover
+      if (!beforeCover || !Object.hasOwn(row, 'cover')) return row
+      if (snapshot.desktopCoverChanges) return { ...row, replaceCover: true }
+      if (!row.cover || String(beforeCover).includes('/cover-file')) throw new Error('网页服务需要更新后才能替换账号封面')
+      return row
+    }),
     playbackChanges, privateChanges: privateLibraryChanges(before, target),
   }
+}
+
+type BatchChanges = Pick<DesktopLibraryBatch, 'data' | 'deletedIds' | 'playbackChanges' | 'privateChanges'>
+const emptyChanges = (): BatchChanges => ({ data: [], deletedIds: [], playbackChanges: [], privateChanges: [] })
+
+export function splitDesktopBatch(batch: DesktopLibraryBatch): DesktopLibraryBatch[] {
+  const byTrack = new Map<number, BatchChanges>()
+  const changesFor = (id: number): BatchChanges => {
+    const existing = byTrack.get(id)
+    if (existing) return existing
+    const changes = emptyChanges()
+    byTrack.set(id, changes)
+    return changes
+  }
+  for (const row of batch.data) changesFor(Number(row.bgmId)).data.push(row)
+  for (const id of batch.deletedIds) changesFor(id).deletedIds.push(id)
+  for (const change of batch.playbackChanges) changesFor(change.bgmId).playbackChanges.push(change)
+
+  const groups = [...byTrack.values()]
+  for (const change of batch.privateChanges) {
+    const group = emptyChanges()
+    group.privateChanges.push(change)
+    groups.push(group)
+  }
+  const encoder = new TextEncoder()
+  const chunks: DesktopLibraryBatch[] = []
+  let changes = emptyChanges()
+  let entries = 0
+  let bytes = 0
+  const flush = (): void => {
+    chunks.push({ ...changes, accountId: batch.accountId, baseRev: batch.baseRev, batchId: crypto.randomUUID() })
+    changes = emptyChanges()
+    entries = 0
+    bytes = 0
+  }
+  // 同一部追番的记录和片源同批提交，避免写到一半时另一端读到不完整的条目
+  for (const group of groups) {
+    const groupBytes = encoder.encode(JSON.stringify(group)).byteLength
+    if (entries && (entries >= 128 || bytes + groupBytes > 512 * 1024)) flush()
+    changes.data.push(...group.data)
+    changes.deletedIds.push(...group.deletedIds)
+    changes.playbackChanges.push(...group.playbackChanges)
+    changes.privateChanges.push(...group.privateChanges)
+    entries++
+    bytes += groupBytes
+  }
+  if (entries) flush()
+  return chunks
+}
+
+export function desktopBatchResult(before: Library, target: Library, batch: DesktopLibraryBatch): Library {
+  const result: Library = { ...before }
+  const rowsFor = (collection: keyof Library): Record<string, LibraryRow> =>
+    result[collection] !== before[collection] ? result[collection]! : (result[collection] = { ...before[collection] })
+  for (const row of batch.data) {
+    const id = String(row.bgmId)
+    const track = target.tracks?.[id]
+    if (track) rowsFor('tracks')[id] = track
+  }
+  for (const change of batch.playbackChanges) {
+    const id = String(change.bgmId)
+    const track = target.tracks?.[id]
+    if (track) rowsFor('tracks')[id] = track
+  }
+  for (const id of batch.deletedIds) delete rowsFor('tracks')[String(id)]
+  for (const { collection, id, value } of batch.privateChanges) {
+    if (value === null) delete rowsFor(collection)[id]
+    else rowsFor(collection)[id] = value
+  }
+  return result
 }
 
 export function imagesIn(library: Library): string[] {
@@ -143,19 +319,31 @@ export function legacyCoverRefs(tracks: AnimeTrack[]): [string, string][] {
   return tracks.flatMap(track => track.cover?.startsWith('archivist:') ? [[String(track.bgmId), track.cover]] : [])
 }
 
-export function decodeLegacy(records: Partial<Record<'anime' | 'homework' | 'miaoyu', string>>) {
-  const anime = records.anime === undefined ? undefined : asLibraryRow(JSON.parse(records.anime))
-  const workRaw: unknown = records.homework === undefined ? {} : JSON.parse(records.homework)
-  const homework = Array.isArray(workRaw) ? { homework: workRaw } : asLibraryRow(workRaw)
-  const miaoyu = records.miaoyu === undefined ? {} : asLibraryRow(JSON.parse(records.miaoyu))
-  if ((records.anime !== undefined && (!anime || !Array.isArray(anime.tracks))) || !homework || !miaoyu
-    || (records.miaoyu !== undefined && !Array.isArray(miaoyu.posts))) throw new Error('坚果云旧备份格式无法识别')
-  const tracks = normalizeTracks(anime?.tracks ?? homework.tracks)
-  const data: Library = trackRows(tracks)
-  data.recommendations = rowsOf(normalizeRecommendations(anime?.recommendations))
-  for (const collection of ['homework', 'jjc', 'pjjc', 'classic', 'log'] as const) {
-    data[collection] = pageRows(collection, homework[collection])
+export function readMigrationSource(records: Record<string, string>) {
+  const parse = (key: string): unknown[] => {
+    if (!Object.hasOwn(records, key)) return []
+    const value: unknown = JSON.parse(records[key])
+    if (!Array.isArray(value)) throw new Error('本机旧记录格式无法识别，迁移未开始')
+    return value
   }
-  data.miaoyu = pageRows('miaoyu', miaoyu.posts)
-  return { data, images: asLibraryRow(miaoyu.images) ?? {}, covers: legacyCoverRefs(tracks) }
+  const rawTracks = parse(legacyKeys.tracks)
+  const tracks = normalizeTracks(rawTracks)
+  if (tracks.length !== rawTracks.length) throw new Error('本机追番含有无法识别或重复的记录，迁移未开始')
+  const data: Library = trackRows(tracks)
+  for (const value of rawTracks) {
+    const raw = asLibraryRow(value)
+    const row = data.tracks?.[String(raw?.bgmId)]
+    if (row && typeof raw?.updatedAt !== 'string') delete row.updatedAt
+  }
+  const rawRecs = parse(legacyKeys.recommendations)
+  const recs = normalizeRecommendations(rawRecs)
+  if (recs.length !== rawRecs.length) throw new Error('本机推荐含有无法识别的记录，迁移未开始')
+  data.recommendations = rowsOf(recs)
+  for (const collection of ['homework', 'jjc', 'pjjc', 'classic', 'log', 'miaoyu'] as const) {
+    const raw = parse(legacyKeys[collection])
+    const rows = pageRows(collection, raw)
+    if (Object.keys(rows).length !== raw.length) throw new Error('本机资料库含有无法识别或重复的记录，迁移未开始')
+    data[collection] = rows
+  }
+  return { data, covers: legacyCoverRefs(tracks) }
 }

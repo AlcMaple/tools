@@ -4,7 +4,7 @@ import {
   Highlight, ModalShell, ModalInput,
   NoteChip, NoteChipList, NoteTagInput, useNoteTagState, copyTeamText, notesEqual,
   createTeamPasteHandler,
-  matchesPjjc, todayStr, cleanCharName,
+  matchesPjjc, formatHomeworkDay, cleanCharName,
   GroupMoreMenu,
 } from './shared'
 import { useIsPhone } from '../../hooks/useMediaQuery'
@@ -495,7 +495,7 @@ function DeleteGroupModal({
             </div>
             <div>
               <p className="font-label text-[9px] uppercase tracking-widest text-on-surface-variant/50 mb-0.5">最后更新</p>
-              <p className="text-xs font-mono">{group.updatedAt}</p>
+              <p className="text-xs font-mono">{formatHomeworkDay(group.updatedAt)}</p>
             </div>
           </div>
         </div>
@@ -628,7 +628,7 @@ const PjjcView = forwardRef<PjjcViewHandle, {
 
   const handleAdd = (defenses: string[][], notes: string[]) => {
     if (!defenses.every(d => d.length > 0)) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     const key = defKey(defenses)
     setData(prev => {
       const existing = prev.find(d => defKey(d.defenses) === key)
@@ -650,14 +650,14 @@ const PjjcView = forwardRef<PjjcViewHandle, {
   const handleEditDefenses = (defenses: string[][], notes: string[]) => {
     if (!editDefensesGroup) return
     setData(prev => prev.map(d =>
-      d.id === editDefensesGroup.id ? { ...d, defenses, notes, updatedAt: todayStr() } : d
+      d.id === editDefensesGroup.id ? { ...d, defenses, notes, updatedAt: new Date().toISOString() } : d
     ))
     setEditDefensesGroup(null)
   }
 
   const handleEditAttack = (teams: string[][], notes: string[]) => {
     if (!editAttackTarget) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => prev.map(d =>
       d.id === editAttackTarget.groupId
         ? { ...d, updatedAt: now, attacks: d.attacks.map(a => a.id === editAttackTarget.atk.id ? { ...a, teams, notes, updatedAt: now } : a) }
@@ -684,7 +684,7 @@ const PjjcView = forwardRef<PjjcViewHandle, {
 
   const handleAddAttack = (teams: string[][], notes: string[]) => {
     if (!addAttackTarget) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => prev.map(d =>
       d.id === addAttackTarget.id
         ? { ...d, updatedAt: now, attacks: [...d.attacks, { id: Date.now(), teams, notes, updatedAt: now }] }
@@ -820,7 +820,7 @@ const PjjcView = forwardRef<PjjcViewHandle, {
                     )}
                     {/* 窄手机档：日期挪到备注后面，把整行宽度让给三防角色名 */}
                     {isPhone && (
-                      <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline">{item.updatedAt}</div>
+                      <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline">{formatHomeworkDay(item.updatedAt)}</div>
                     )}
                   </div>
                   {isPhone ? (
@@ -832,7 +832,7 @@ const PjjcView = forwardRef<PjjcViewHandle, {
                     ]} />
                   ) : (
                     <div className="header-actions flex items-center gap-1 shrink-0 mt-0.5">
-                      <span className="font-label text-[10px] uppercase tracking-widest text-outline mr-2">{item.updatedAt}</span>
+                      <span className="font-label text-[10px] uppercase tracking-widest text-outline mr-2">{formatHomeworkDay(item.updatedAt)}</span>
                       <button className="p-1.5 rounded-md hover:bg-surface-container-high transition-colors text-on-surface-variant hover:text-secondary" title="新增三方进攻" onClick={() => setAddAttackTarget(item)}>
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add</span>
                       </button>
@@ -886,7 +886,7 @@ const PjjcView = forwardRef<PjjcViewHandle, {
                             <div className="flex-1 min-w-0 space-y-0.5">
                               {slotRows(true)}
                               <NoteChipList notes={atk.notes} query={query} />
-                              <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline/70">{atk.updatedAt}</div>
+                              <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline/70">{formatHomeworkDay(atk.updatedAt)}</div>
                             </div>
                             <GroupMoreMenu items={menuItems} />
                           </div>
@@ -898,7 +898,7 @@ const PjjcView = forwardRef<PjjcViewHandle, {
                               <NoteChipList notes={atk.notes} query={query} />
                             </div>
                             <div className="font-label text-[10px] uppercase tracking-widest text-outline/70 whitespace-nowrap" style={{ paddingTop: 4 }}>
-                              {atk.updatedAt}
+                              {formatHomeworkDay(atk.updatedAt)}
                             </div>
                             <div className="row-actions" style={{ paddingTop: 2 }}>
                               <button

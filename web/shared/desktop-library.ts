@@ -7,6 +7,12 @@ export type LibraryRow = Record<string, unknown>
 export type Library = Partial<Record<LibraryCollection, Record<string, LibraryRow>>>
 export type LibraryTombstones = Partial<Record<LibraryCollection, string[]>>
 
+export const desktopLocalKeys = {
+  tracks: 'maple-anime-tracks-v1', recommendations: 'maple-anime-recommendations-v1',
+  homework: 'maple-homework-data-v2', jjc: 'maple-jjc-data-v1', pjjc: 'maple-pjjc-data-v1',
+  classic: 'maple-classic-data-v1', log: 'maple-log-data-v1', miaoyu: 'maple-miaoyu-data-v1',
+} as const
+
 export interface LibraryConflict {
   collection: LibraryCollection
   id: string
@@ -58,6 +64,7 @@ export interface DesktopLibrarySnapshot {
   tombstones: LibraryTombstones
   images: string[]
   enabled: boolean
+  desktopCoverChanges?: boolean
 }
 
 export interface DesktopLibraryBatch {
@@ -76,7 +83,6 @@ export interface DesktopLibraryJournal {
   working: Library
   conflicts: LibraryConflict[]
   legacyCovers?: Record<string, string>
-  legacyDeferred?: boolean
   batch?: { request: DesktopLibraryBatch; expected: Library; before: Library }
 }
 
@@ -101,8 +107,46 @@ export function libraryEqual(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && libraryEqual(left[key], right[key]))
 }
 
-const isEmpty = (value: unknown): boolean =>
-  value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)
+export function libraryModifiedAt(row: LibraryRow | undefined): number {
+  const value = row?.updatedAt
+  const time = typeof value === 'number' ? value
+    : typeof value === 'string' && value.includes('T') ? Date.parse(value) : 0
+  return Number.isFinite(time) && time > 0 && time <= Date.now() + 5 * 60_000 ? time : 0
+}
+
+const emptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0
+const archiveLists = new Set(['notes', 'userTags', 'items', 'comments', 'images'])
+
+function mergeRecordList(before: unknown, here: unknown, there: unknown): LibraryRow[] | undefined {
+  const index = (value: unknown): Map<string | number, LibraryRow> | undefined => {
+    if (!Array.isArray(value)) return undefined
+    const rows = new Map<string | number, LibraryRow>()
+    for (const item of value) {
+      const row = asLibraryRow(item)
+      const id = row?.id
+      if (!row || (typeof id !== 'string' && typeof id !== 'number') || rows.has(id)) return undefined
+      rows.set(id, row)
+    }
+    return rows
+  }
+  const prior = index(before)
+  const local = index(here)
+  const remote = index(there)
+  if (!prior || !local || !remote) return undefined
+  const merged: LibraryRow[] = []
+  for (const id of new Set([...remote.keys(), ...local.keys()])) {
+    const a = local.get(id)
+    const b = remote.get(id)
+    if (libraryEqual(a, b) || libraryEqual(a, prior.get(id))) { if (b) merged.push(b); continue }
+    if (libraryEqual(b, prior.get(id))) { if (a) merged.push(a); continue }
+    if (!a || !b) continue
+    const at = libraryModifiedAt(a)
+    const bt = libraryModifiedAt(b)
+    if (!at || !bt || at === bt) return undefined
+    merged.push(at > bt ? a : b)
+  }
+  return merged
+}
 
 export function mergeLibrary(
   base: Library, local: Library, remote: Library, tombstones: LibraryTombstones,
@@ -123,10 +167,13 @@ export function mergeLibrary(
       const conflict = (field: string | null, local: unknown, remote: unknown): void => {
         conflicts.push({ collection, id, field, local: local ?? null, remote: remote ?? null })
       }
+      const localTime = libraryModifiedAt(localValue)
+      const remoteTime = libraryModifiedAt(remoteValue)
+      const localIsNewer = localTime > 0 && remoteTime > 0 && localTime > remoteTime
       if (libraryEqual(localValue, remoteValue)) {
         if (remoteValue) merged[id] = remoteValue
       } else if (!remoteValue && removed.has(id) && localValue && (prior || migration)) {
-        if (!libraryEqual(localValue, prior)) conflict(null, localValue, null)
+        if (!migration && !libraryEqual(localValue, prior)) conflict(null, localValue, null)
       } else if (libraryEqual(prior, localValue) || (migration && !localValue)) {
         if (remoteValue) merged[id] = remoteValue
       } else if (!migration && libraryEqual(prior, remoteValue)) {
@@ -144,11 +191,19 @@ export function mergeLibrary(
           const b = remoteValue[field]
           const previous = prior?.[field]
           let value = b
-          if (libraryEqual(a, b) || (!migration && libraryEqual(a, previous))) value = b
-          else if ((!migration && libraryEqual(b, previous)) || (migration && isEmpty(b))) value = a
-          else if (migration && isEmpty(a)) value = b
-          else if (migration && ['notes', 'userTags'].includes(field) && Array.isArray(a) && Array.isArray(b)) value = [...new Set([...b, ...a])]
-          else if (field !== 'updatedAt' && field !== 'createdAt') conflict(field, a, b)
+          const recordList = !migration && (field === 'comments' || field === 'attacks' || field === 'teams')
+            ? mergeRecordList(previous, a, b) : undefined
+          if (recordList) value = recordList
+          else if (libraryEqual(a, b) || (!migration && libraryEqual(a, previous))) value = b
+          else if (!migration && libraryEqual(b, previous)) value = a
+          else if (field === 'updatedAt') value = localTime > remoteTime ? a : b ?? a
+          else if (field === 'createdAt' || migration && field === 'startedAt') value = b ?? a
+          else if (migration && a === undefined) value = b
+          else if (migration && b === undefined) value = a
+          else if (migration && archiveLists.has(field) && emptyList(a)) value = b
+          else if (migration && archiveLists.has(field) && emptyList(b)) value = a
+          else if (localIsNewer) value = a
+          else if (!localTime || !remoteTime || localTime === remoteTime) conflict(field, a, b)
           if (value !== undefined) row[field] = value
         }
         merged[id] = row

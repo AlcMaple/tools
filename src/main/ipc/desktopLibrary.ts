@@ -1,13 +1,13 @@
-import { app, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { unzipSync } from 'fflate'
 import {
-  asLibraryRow, DESKTOP_IMAGE_MAX_BYTES, DESKTOP_IMAGE_NAME,
+  asLibraryRow, desktopLocalKeys, DESKTOP_IMAGE_MAX_BYTES, DESKTOP_IMAGE_NAME,
   type DesktopAccountScope, type DesktopLibraryBatch, type DesktopLibraryJournal,
 } from '../../../web/shared/desktop-library'
-import { authedRequest, canReadLegacyWebDav, legacyDataOrigin, readWebAccount, rememberVerifiedAccount } from './webAccount'
-import { readLegacyWebDav } from './webdav'
+import { authedRequest, isProductionAccountOrigin, legacyDataOrigin, readWebAccount, rememberVerifiedAccount } from './webAccount'
 import { logError } from '../shared/logger'
 import { COVER_IMAGE_MAX_BYTES, sniffCoverMime } from '../../../web/shared/cover-image'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -19,6 +19,8 @@ const legacyOwnerPath = (owner: DesktopAccountScope) => owner.origin === legacyD
   ? join(root(), 'legacy-owner')
   : join(root(), 'legacy-owner-' + createHash('sha256').update(owner.origin).digest('hex'))
 const readJson = (body: Buffer) => asLibraryRow(JSON.parse(body.toString('utf8')))
+const largeRead = { timeoutMs: 30 * 60_000, idleTimeoutMs: 90_000 }
+const libraryWrite = { timeoutMs: 120_000, idleTimeoutMs: 45_000 }
 
 async function bytesIfPresent(path: string): Promise<Buffer | undefined> {
   try { return await readFile(path) }
@@ -70,6 +72,24 @@ function saveJournal(owner: DesktopAccountScope, journal: DesktopLibraryJournal)
 function imageDir(): string { return join(app.getPath('userData'), 'miaoyu-images') }
 const coverArchive = (owner: DesktopAccountScope) => join(root(), scope(owner), 'legacy-covers')
 
+async function installedSource(): Promise<Record<string, string>> {
+  await mkdir(root(), { recursive: true })
+  const file = join(root(), randomUUID() + '.html')
+  await writeFile(file, '<!doctype html><meta charset="utf-8">', { flag: 'wx' })
+  const reader = new BrowserWindow({ show: false, skipTaskbar: true,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  try {
+    await reader.loadFile(file)
+    return await reader.webContents.executeJavaScript(`
+      Object.fromEntries(${JSON.stringify(Object.values(desktopLocalKeys))}
+        .map(key => [key, localStorage.getItem(key)]).filter(([, value]) => value !== null))
+    `)
+  } finally {
+    reader.destroy()
+    await unlink(file)
+  }
+}
+
 async function oldCover(reference: string): Promise<Buffer | undefined> {
   const url = new URL(reference)
   if (url.protocol !== 'archivist:' || (url.hostname && url.hostname !== 'local')) return undefined
@@ -100,7 +120,9 @@ function checkedImage(name: string, bytes: Buffer): Buffer {
 async function siteError(status: number, bytes: Buffer, message: string): Promise<never> {
   let detail: unknown
   try { detail = readJson(bytes)?.error } catch { /* 旧版站点可能返回 HTML */ }
-  throw new Error(typeof detail === 'string' ? detail : `${message}（HTTP ${status}）`)
+  const reason = typeof detail === 'string' ? detail : message
+  const suffix = `（HTTP ${status}）`
+  throw new Error(reason.endsWith(suffix) ? reason : reason + suffix)
 }
 
 function handle<T extends unknown[], Result>(name: string, run: (...args: T) => Promise<Result>): void {
@@ -126,13 +148,22 @@ export function registerDesktopLibraryIpc(): void {
     await accountScope(owner)
     await saveJournal(owner, journal)
   })
-  handle('legacy', async (owner: DesktopAccountScope) => {
+  handle('installed-source', async (owner: DesktopAccountScope) => {
     await accountScope(owner)
-    const files = canReadLegacyWebDav(owner.origin) ? await readLegacyWebDav() : {}
+    if (app.isPackaged || !isProductionAccountOrigin(owner.origin)) return {}
+    const records = await installedSource()
     await accountScope(owner)
-    return files
+    return records
   })
-  handle('backup', async (owner: DesktopAccountScope, sources: unknown, localImages: string[], includeWeb: boolean, covers: [string, string][]) => {
+  handle('judge-summary', async (owner: DesktopAccountScope) => {
+    await accountScope(owner)
+    const result = await authedRequest('/api/order-judge', { ...owner, ...largeRead, maxBytes: 64 * 1024 * 1024 })
+    if (result.status !== 200) await siteError(result.status, result.body, '读取接单评估失败')
+    const body = readJson(result.body)
+    if (!Array.isArray(body?.projects) || typeof body.seq !== 'number') throw new Error('接单评估数据不完整')
+    return { count: body.projects.length, seq: body.seq }
+  })
+  handle('backup', async (owner: DesktopAccountScope, sources: unknown, localImages: string[], webImages: string[], covers: [string, string][], selectedCovers: [string, string][]) => {
     await accountScope(owner)
     const dir = join(root(), 'migration-backups', scope(owner), new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID())
     await mkdir(dir, { recursive: true })
@@ -140,32 +171,49 @@ export function registerDesktopLibraryIpc(): void {
     for (const name of new Set(localImages)) {
       if (!DESKTOP_IMAGE_NAME.test(name)) throw new Error('妙语库图片文件名不正确')
       const bytes = await bytesIfPresent(join(imageDir(), name))
-      if (bytes) await save(join(dir, name), checkedImage(name, bytes), true)
+      if (!bytes) throw new Error(`本机妙语库截图缺失：${name}`)
+      await save(join(dir, name), checkedImage(name, bytes), true)
     }
-    if (includeWeb) {
-      const result = await authedRequest('/api/backup/export?format=zip', { ...owner, timeoutMs: 90_000, maxBytes: 230 * 1024 * 1024 })
+    for (const name of new Set(webImages)) {
+      if (!DESKTOP_IMAGE_NAME.test(name)) throw new Error('账号妙语库图片文件名不正确')
+      const result = await authedRequest('/api/tracks/desktop-image/' + name, { ...owner, ...largeRead, maxBytes: DESKTOP_IMAGE_MAX_BYTES })
+      if (result.status !== 200) await siteError(result.status, result.body, '备份账号妙语库截图失败')
+      await save(join(dir, name), checkedImage(name, result.body), true)
+    }
+    {
+      const result = await authedRequest('/api/backup/export?format=zip', { ...owner, ...largeRead, maxBytes: 230 * 1024 * 1024 })
       if (result.status !== 200 || result.body.subarray(0, 4).toString('hex') !== '504b0304') {
         await siteError(result.status, result.body, '网页版追番备份失败')
       }
+      const files = unzipSync(result.body, { filter: file => file.name === 'data.json' })
+      const data = files['data.json'] && readJson(Buffer.from(files['data.json']))
+      if (!data || data.format !== 'mapletools-backup' || data.version !== 1
+        || asLibraryRow(data.exportedBy)?.userId !== owner.accountId || !Array.isArray(data.tracks)
+        || !asLibraryRow(data.orderJudge)) throw new Error('网页版账号备份校验失败')
       await save(join(dir, 'web.zip'), result.body, true)
     }
-    const pending: Record<string, string> = {}
+    const archived = new Map<string, string>()
     for (const [id, reference] of covers) {
       if (!/^-?[1-9]\d*$/.test(id)) continue
       const bytes = await oldCover(reference)
       const type = bytes ? sniffCoverMime(bytes) : ''
       if (!bytes || !type) {
-        logError('desktop-library:cover-backup', new Error(`旧封面文件不可用，记录 ${id}`))
-        continue
+        throw new Error(`旧封面文件不可用，记录 ${id}`)
       }
       const name = createHash('sha1').update(bytes).digest('hex') + '.' + type.slice(6)
       if (!await bytesIfPresent(join(dir, name))) await save(join(dir, name), bytes, true)
-      if (bytes.length > COVER_IMAGE_MAX_BYTES) continue
+      if (!selectedCovers.some(pair => pair[0] === id && pair[1] === reference)) continue
+      if (bytes.length > COVER_IMAGE_MAX_BYTES) throw new Error(`旧封面超过 4 MB，记录 ${id}`)
       await mkdir(coverArchive(owner), { recursive: true })
       const path = join(coverArchive(owner), name)
       if (!await bytesIfPresent(path)) await save(path, bytes, true)
-      pending[id] ??= name
+      archived.set(reference, name)
     }
+    const pending = Object.fromEntries(selectedCovers.map(([id, reference]) => {
+      const name = archived.get(reference)
+      if (!name) throw new Error(`未找到已校验的迁移封面，记录 ${id}`)
+      return [id, name]
+    }))
     await accountScope(owner)
     await save(join(dir, 'complete'), '1', true)
     return pending
@@ -174,13 +222,18 @@ export function registerDesktopLibraryIpc(): void {
     await accountScope(owner)
     await mkdir(root(), { recursive: true })
     try { await writeFile(legacyOwnerPath(owner), scope(owner), { flag: 'wx', mode: 0o600, flush: true }) }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      if ((await bytesIfPresent(legacyOwnerPath(owner)))?.toString() !== scope(owner)) throw new Error('本机旧记录已由另一个账号迁移')
+    }
   })
   handle('snapshot', async (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => {
     const { token } = await readWebAccount()
     const { accountId, origin } = owner
     const query = version ? `&rev=${Number(version.rev)}&viewRev=${Number(version.viewRev)}` : ''
-    const result = await authedRequest('/api/tracks/sync?desktop=1' + query, { origin, accountId: accountId || undefined, maxBytes: 64 * 1024 * 1024 })
+    const result = await authedRequest('/api/tracks/sync?desktop=1' + query, {
+      origin, accountId: accountId || undefined, ...largeRead, maxBytes: 64 * 1024 * 1024,
+    })
     if (result.status !== 200) await siteError(result.status, result.body, '读取追番同步失败')
     const body = readJson(result.body)
     if (!body || body.desktopSchema !== 1 || typeof body.accountId !== 'number' || typeof body.username !== 'string') {
@@ -201,48 +254,39 @@ export function registerDesktopLibraryIpc(): void {
     if (batch.accountId !== owner.accountId) throw new Error('同步账号已变化')
     const result = await authedRequest('/api/tracks/sync', {
       method: 'PATCH', ...owner, body: JSON.stringify({ ...batch, desktopSchema: 1 }),
-      maxBytes: 128 * 1024,
+      ...libraryWrite, maxBytes: 128 * 1024,
     })
-    const body = readJson(result.body)
+    const body = /^\s*\{/.test(result.body.subarray(0, 64).toString('utf8')) ? readJson(result.body) : undefined
     if (result.status === 409 && body?.conflict === true) return false
+    if (result.status === 413) return 'too-large'
     if (result.status !== 200) await siteError(result.status, result.body, '保存账号数据失败')
-    if (body?.desktopSchema !== 1 || body.batchId !== batch.batchId || body.accountId !== batch.accountId) {
+    if (body?.desktopSchema !== 1 || body.batchId !== batch.batchId || body.accountId !== batch.accountId
+      || typeof body.rev !== 'number' || !Number.isSafeInteger(body.rev) || body.rev <= batch.baseRev) {
       throw new Error('账号数据保存回执无效')
     }
-    return true
+    return body.rev
   })
-  handle('image', async (owner: DesktopAccountScope, name: string, action: 'put' | 'get', legacy?: string) => {
+  handle('image', async (owner: DesktopAccountScope, name: string, action: 'put' | 'get') => {
     await accountScope(owner)
     if (!DESKTOP_IMAGE_NAME.test(name)) throw new Error('妙语库图片文件名不正确')
     const path = join(imageDir(), name)
     const local = await bytesIfPresent(path)
-    if (action === 'get' && local) return true
+    if (action === 'get' && local) { checkedImage(name, local); return true }
     if (action === 'put') {
-      const bytes = local ?? (typeof legacy === 'string' ? Buffer.from(legacy, 'base64') : undefined)
+      const bytes = local
       if (!bytes) throw new Error(`妙语库图片缺失：${name}`)
       checkedImage(name, bytes)
-      if (!local) {
-        await mkdir(imageDir(), { recursive: true })
-        await save(path, bytes)
-      }
       const res = await authedRequest('/api/tracks/desktop-image/' + name, {
-        ...owner, method: 'PUT', body: bytes, contentType: 'application/octet-stream', timeoutMs: 60_000,
+        ...owner, method: 'PUT', body: bytes, contentType: 'application/octet-stream', timeoutMs: 10 * 60_000, idleTimeoutMs: 45_000,
       })
       if (res.status !== 200) await siteError(res.status, res.body, '保存妙语库图片失败')
       return true
     }
-    const res = await authedRequest('/api/tracks/desktop-image/' + name, { ...owner, maxBytes: DESKTOP_IMAGE_MAX_BYTES })
+    const res = await authedRequest('/api/tracks/desktop-image/' + name, { ...owner, ...largeRead, maxBytes: DESKTOP_IMAGE_MAX_BYTES })
     if (res.status !== 200) await siteError(res.status, res.body, '读取妙语库图片失败')
     await mkdir(imageDir(), { recursive: true })
     await save(path, checkedImage(name, res.body))
     return true
-  })
-  handle('cache-legacy-image', async (owner: DesktopAccountScope, name: string, legacy: string) => {
-    await accountScope(owner)
-    const bytes = checkedImage(name, Buffer.from(legacy, 'base64'))
-    await mkdir(imageDir(), { recursive: true })
-    const path = join(imageDir(), name)
-    if (!await bytesIfPresent(path)) await save(path, bytes)
   })
   handle('upload-legacy-cover', async (owner: DesktopAccountScope, id: string, name: string) => {
     await accountScope(owner)
@@ -257,7 +301,7 @@ export function registerDesktopLibraryIpc(): void {
       Buffer.from(`\r\n--${boundary}--\r\n`),
     ])
     const result = await authedRequest(`/api/tracks/${id}/cover?desktopMissingOnly=1`, {
-      ...owner, method: 'POST', body, contentType: `multipart/form-data; boundary=${boundary}`,
+      ...owner, ...libraryWrite, method: 'POST', body, contentType: `multipart/form-data; boundary=${boundary}`,
     })
     if (result.status !== 200 && result.status !== 404) await siteError(result.status, result.body, '迁移旧封面失败')
   })

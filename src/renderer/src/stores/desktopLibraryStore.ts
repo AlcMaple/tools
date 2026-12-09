@@ -7,8 +7,9 @@ import {
 import { animeTrackStore, normalizeTracks } from './animeTrackStore'
 import { recommendationStore, normalizeRecommendations } from './recommendationStore'
 import {
-  decodeLegacy, desktopRemote, getDesktopBatch, imagesIn, legacyCoverRefs, legacyKeys, pageRows, rowsOf, trackList, trackRows,
-  type PageCollection,
+  desktopBatchResult, desktopRemote, getDesktopBatch, imagesIn, legacyKeys, migrationPlan, pageRows, readMigrationSource,
+  rowsOf, sameContent, splitDesktopBatch, trackList, trackRows,
+  type MigrationChoices, type MigrationPreview, type MigrationResolutions, type PageCollection,
 } from './desktopLibraryData'
 import { backupCorrupt, reportError } from '../utils/reportError'
 
@@ -20,20 +21,20 @@ interface Status {
   origin?: string
   environment?: DesktopDataEnvironment
   detail?: string
-  legacyReadFailed?: boolean
-  legacyDeferred?: boolean
-  migration?: { local: number; web: number; legacy: number }
+  migration?: MigrationPreview
   conflicts: LibraryConflict[]
 }
 
-type OldFiles = Awaited<ReturnType<Window['desktopLibraryApi']['legacy']>>
+type PendingBatch = NonNullable<DesktopLibraryJournal['batch']>
 interface Migration {
-  source: { local: Record<string, string>; legacy: OldFiles }
-  local: Library
-  legacy: Library
-  legacyImages: LibraryRow
-  covers: [string, string][]
-  digest?: string
+  installed: Record<string, string>
+  current: Record<string, string>
+  sources: ReturnType<typeof readMigrationSource>[]
+  draft: Library
+  rev: number
+  viewRev: number
+  judgeSeq: number
+  plan: MigrationPreview
 }
 interface Profile extends DesktopAccountScope {
   username: string
@@ -41,10 +42,7 @@ interface Profile extends DesktopAccountScope {
   owner: boolean | null
   remote?: DesktopLibrarySnapshot
   migration?: Migration
-  confirmedMigration: boolean
-  reviewLegacy?: boolean
-  skipLegacy?: boolean
-  legacyReadFailed?: boolean
+  approval?: { choices: MigrationChoices; resolutions: MigrationResolutions }
   pendingSave?: Promise<void>
 }
 
@@ -67,12 +65,18 @@ class DesktopLibraryStore {
   private paused = false
   private networkPaused = false
   private changeTimer?: number
+  private reconnectTimer?: number
+  private resumedTransport = false
   private foregroundTimer?: number
   private published?: Library
   private readonly localPages = new Map<string, Record<string, LibraryRow>>()
   private readonly listeners = new Set<() => void>()
   private readonly verifiedImages = new Set<string>()
   private applying = false
+
+  private pendingMigration(profile = this.profile): MigrationPreview | undefined {
+    return profile?.approval === undefined ? profile?.migration?.plan : undefined
+  }
 
   getStatus = (): Status => this.status
   subscribe = (listener: () => void): (() => void) => {
@@ -84,11 +88,11 @@ class DesktopLibraryStore {
 
   private show(mode: Mode, detail?: string, migration?: Status['migration']): void {
     const p = this.profile
+    if (mode === 'synced') this.resumedTransport = false
     this.status = {
       mode, detail, migration, conflicts: p?.current.conflicts ?? [],
       username: this.account?.username, origin: this.account?.origin, environment: this.account?.environment,
       scope: p ? `${p.origin}:${p.accountId}` : mode === 'local' ? `local:${this.account?.origin ?? ''}` : 'starting',
-      legacyReadFailed: p?.legacyReadFailed, legacyDeferred: p?.current.legacyDeferred,
     }
     this.emit()
   }
@@ -104,7 +108,9 @@ class DesktopLibraryStore {
     const stops = [animeTrackStore.subscribe(localChanged), recommendationStore.subscribe(localChanged)]
     const focus = () => { if (!document.hidden && !this.paused) void this.sync() }
     const online = () => { if (this.networkPaused || this.status.mode === 'offline' || !this.paused) this.resume() }
-    const offline = () => { if (this.profile && this.account?.loggedIn) this.show('offline') }
+    const offline = () => {
+      if (this.profile && this.account?.loggedIn && !this.pendingMigration()) this.show('offline')
+    }
     window.addEventListener('focus', focus)
     window.addEventListener('online', online)
     window.addEventListener('offline', offline)
@@ -113,6 +119,7 @@ class DesktopLibraryStore {
     return () => {
       this.generation++
       window.clearTimeout(this.changeTimer)
+      window.clearTimeout(this.reconnectTimer)
       window.clearInterval(this.foregroundTimer)
       stop()
       stops.forEach(unsubscribe => unsubscribe())
@@ -157,8 +164,10 @@ class DesktopLibraryStore {
     const generation = ++this.generation
     this.running = undefined
     window.clearTimeout(this.changeTimer)
+    window.clearTimeout(this.reconnectTimer)
     this.paused = false
     this.networkPaused = false
+    this.resumedTransport = false
     try {
       const account = await window.webAccountApi.status()
       if (generation !== this.generation) return
@@ -191,7 +200,7 @@ class DesktopLibraryStore {
       if (generation !== this.generation) return
       const profile: Profile = {
         ...owner, username: opened?.username ?? account.username, current: saved.journal ?? emptyJournal(),
-        owner: saved.legacyOwned, remote: opened ?? undefined, confirmedMigration: false,
+        owner: saved.legacyOwned, remote: opened ?? undefined,
       }
       this.profile = profile
       this.publish(profile, true)
@@ -204,10 +213,19 @@ class DesktopLibraryStore {
 
   private fail(error: unknown): void {
     reportError('desktop-library', error)
-    const detail = String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+    const message = String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+    const timeout = /^(?:timeout|net::ERR_TIMED_OUT)$/i.test(message)
+    const interrupted = timeout || /^net::ERR_(CONNECTION_RESET|CONNECTION_CLOSED|NETWORK_CHANGED)$/.test(message)
+    const detail = timeout ? '网页服务器连接超时，未确认的改动已保存在本机' : message
     this.paused = true
-    const disconnected = !navigator.onLine || /ERR_(INTERNET_DISCONNECTED|NETWORK_CHANGED)/.test(detail)
+    const disconnected = !navigator.onLine || detail === 'net::ERR_INTERNET_DISCONNECTED'
     this.networkPaused = disconnected
+    if (interrupted && !disconnected && this.profile && this.account?.loggedIn && !this.resumedTransport) {
+      this.resumedTransport = true
+      this.show('offline', '连接中断，稍后自动继续')
+      this.reconnectTimer = window.setTimeout(() => this.resume(), 2000 + Math.random() * 1000)
+      return
+    }
     this.show(this.account?.expired ? 'expired' : disconnected ? 'offline' : 'error', detail)
   }
 
@@ -225,6 +243,7 @@ class DesktopLibraryStore {
     void this.persist(profile).then(() => {
       if (this.profile !== profile) return
       if (this.account?.expired) this.show('expired')
+      else if (this.pendingMigration(profile)) return
       else if (!navigator.onLine || this.networkPaused) this.show('offline')
       else if (!this.paused) {
         this.show('syncing')
@@ -263,8 +282,15 @@ class DesktopLibraryStore {
   pageChange<T extends object>(collection: PageCollection, action: SetStateAction<T[]>, normalize: (raw: unknown) => T[], scope: string): void {
     if (scope !== this.status.scope) return
     try {
-      const existing = normalize(Object.values(this.pageSnapshot(collection)))
+      const before = this.pageSnapshot(collection)
+      const existing = normalize(Object.values(before))
       const rows = pageRows(collection, typeof action === 'function' ? action(existing) : action)
+      const normalized = pageRows(collection, existing)
+      const now = Date.now()
+      for (const [id, row] of Object.entries(rows)) {
+        rows[id] = sameContent(row, normalized[id]) ? before[id] ?? row
+          : { ...row, updatedAt: collection === 'miaoyu' || collection === 'log' ? now : new Date(now).toISOString() }
+      }
       if (this.profile) this.change({ [collection]: rows })
       else {
         const key = this.localKey(legacyKeys[collection])
@@ -276,9 +302,12 @@ class DesktopLibraryStore {
   }
 
   resume = (): void => {
+    window.clearTimeout(this.reconnectTimer)
     this.paused = false
     this.networkPaused = false
     if (!this.profile) { void this.switchAccount(); return }
+    const preview = this.pendingMigration()
+    if (preview && this.account?.loggedIn) { this.show('migration', undefined, preview); return }
     void this.sync()
   }
 
@@ -297,32 +326,11 @@ class DesktopLibraryStore {
     return window.webAccountApi.logout()
   }
 
-  confirm = (): void => {
-    if (this.profile) this.profile.confirmedMigration = true
-    this.resume()
-  }
-
-  retryLegacy = (): void => {
+  confirm = (choices: MigrationChoices, resolutions: MigrationResolutions): void => {
     const profile = this.profile
-    if (!profile || !this.account?.loggedIn || this.running) return
-    if (profile.current.initialized && !libraryEqual(profile.current.base, profile.current.working)) {
-      this.show('error', '请先完成本机改动的同步，再检查旧记录')
-      return
-    }
-    profile.reviewLegacy = true
-    profile.skipLegacy = false
-    profile.migration = undefined
-    profile.confirmedMigration = false
-    this.resume()
-  }
-
-  deferLegacy = (): void => {
-    const profile = this.profile
-    if (!profile?.legacyReadFailed) return
-    profile.legacyReadFailed = false
-    profile.skipLegacy = true
-    profile.reviewLegacy = false
-    profile.migration = undefined
+    const preview = this.pendingMigration(profile)
+    if (!profile || !preview || migrationPlan(preview, choices, resolutions).unresolved.length) return
+    profile.approval = { choices, resolutions }
     this.resume()
   }
 
@@ -355,79 +363,71 @@ class DesktopLibraryStore {
   }
 
   private async migration(profile: Profile, snapshot: DesktopLibrarySnapshot, check: () => void): Promise<boolean> {
-    if (!profile.migration) {
-      let legacy: OldFiles = {}
-      let digest: string | undefined
-      let old: ReturnType<typeof decodeLegacy>
-      try {
-        if (!profile.skipLegacy && (profile.owner !== false || profile.reviewLegacy)) {
-          legacy = await window.desktopLibraryApi.legacy(ownerOf(profile))
-          check()
-        }
-        if (Object.keys(legacy).length) {
-          const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(legacy)))
-          digest = Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('')
-          if (snapshot.privateData.imports?.[digest]) legacy = {}
-        }
-        old = decodeLegacy(legacy)
-        check()
-        profile.legacyReadFailed = false
-      } catch (error) {
-        check()
-        profile.legacyReadFailed = true
-        this.fail(error)
-        return false
-      }
-      const local: Record<string, string> = {}
-      if (profile.owner !== false && !profile.current.initialized) {
-        for (const key of Object.values(legacyKeys)) {
-          const value = localStorage.getItem(this.localKey(key))
-          if (value !== null) local[key] = value
-        }
-      }
-      const parsed = (key: string): unknown => local[key] === undefined ? [] : JSON.parse(local[key])
-      const tracks = normalizeTracks(parsed(legacyKeys.tracks))
-      const data = trackRows(tracks) as Library
-      data.recommendations = rowsOf(normalizeRecommendations(parsed(legacyKeys.recommendations)))
-      for (const collection of ['homework', 'jjc', 'pjjc', 'classic', 'log', 'miaoyu'] as const) {
-        data[collection] = pageRows(collection, parsed(legacyKeys[collection]))
-      }
-      profile.migration = { source: { local, legacy }, local: data, legacy: old.data, legacyImages: old.images,
-        covers: [...legacyCoverRefs(tracks), ...old.covers], digest }
-    }
-    const migration = profile.migration
-    const localCount = count(migration.local) + (profile.current.initialized ? 0 : count(profile.current.working))
-    const legacyCount = count(migration.legacy)
+    const api = window.desktopLibraryApi
+    const owner = ownerOf(profile)
     const web = desktopRemote(snapshot)
-    if ((localCount || legacyCount) && !profile.confirmedMigration) {
-      this.show('migration', undefined, { local: localCount, web: count(web), legacy: legacyCount })
-      return false
-    }
-    let covers = profile.current.legacyCovers
-    if (localCount || legacyCount) {
-      this.show('syncing')
-      const archived = await window.desktopLibraryApi.backup(ownerOf(profile), { ...migration.source, web: snapshot, draft: profile.current.working },
-        [...imagesIn(migration.local), ...imagesIn(profile.current.working)], true, migration.covers)
-      check()
-      covers = { ...covers, ...archived }
-      await window.desktopLibraryApi.claim(ownerOf(profile))
-      check()
-      const cached = new Set(snapshot.images)
-      for (const name of imagesIn(migration.legacy)) {
-        const image = migration.legacyImages[name]
-        if (typeof image !== 'string' || cached.has(name)) continue
-        await window.desktopLibraryApi.cacheLegacyImage(ownerOf(profile), name, image)
-        check()
+    const current: Record<string, string> = {}
+    if (profile.owner !== false) {
+      for (const key of Object.values(legacyKeys)) {
+        const value = localStorage.getItem(this.localKey(key))
+        if (value !== null) current[key] = value
       }
     }
-    const fromDevice = mergeLibrary({}, profile.current.initialized ? {} : profile.current.working, migration.local, {}, true)
-    const oldAndDevice = mergeLibrary({}, migration.legacy, fromDevice.view, {}, true)
-    const merged = mergeLibrary({}, oldAndDevice.view, web, snapshot.tombstones, true)
-    if (legacyCount && migration.digest) (merged.view.imports ??= {})[migration.digest] = { imported: true }
-    profile.reviewLegacy = false
-    profile.current = { ...profile.current, initialized: true, base: web, working: merged.view, legacyCovers: covers,
-      legacyDeferred: profile.skipLegacy || undefined,
-      conflicts: joinConflicts(profile.current.conflicts, joinConflicts(fromDevice.conflicts, joinConflicts(oldAndDevice.conflicts, merged.conflicts))) }
+    const installed = profile.owner === false || window.location.protocol === 'file:'
+      ? {} : profile.migration?.installed ?? await api.installedSource(owner)
+    check()
+    const currentSource = readMigrationSource(current)
+    const installedData = readMigrationSource(installed)
+    const useInstalled = count(installedData.data) > 0
+    const source = useInstalled ? installedData : currentSource
+    const draft = profile.current.working
+    if (!count(source.data) && !count(draft)) {
+      profile.current = { ...profile.current, initialized: true, base: web, working: web }
+      await this.persist(profile)
+      return true
+    }
+    const judge = await api.judgeSummary(owner)
+    check()
+    let migration = profile.migration
+    if (!migration || migration.rev !== snapshot.rev || migration.viewRev !== snapshot.viewRev
+      || migration.judgeSeq !== judge.seq || !libraryEqual(current, migration.current) || !libraryEqual(draft, migration.draft)) {
+      const local = mergeLibrary({}, draft, source.data, {}, true).view
+      const plan: MigrationPreview = {
+        local, web, legacyCovers: Object.fromEntries(source.covers), tombstones: snapshot.tombstones,
+        judgeCount: judge.count, source: useInstalled ? 'installed' : 'current', refreshed: !!migration,
+        defaults: profile.approval?.choices ?? {
+          anime: Object.values(web.tracks ?? {}).some(row => row.subjectType !== 'manga' && row.subjectType !== 'novel')
+            || snapshot.tombstones.tracks?.length ? 'web' : 'merge',
+          manga: 'merge', novel: 'merge', recommendations: 'merge', judge: 'web',
+          homework: count({ ...local, tracks: {}, recommendations: {}, miaoyu: {} }) && !count({ ...web, tracks: {}, recommendations: {}, miaoyu: {} }) ? 'desktop' : 'merge',
+          miaoyu: Object.keys(local.miaoyu ?? {}).length && !Object.keys(web.miaoyu ?? {}).length ? 'desktop' : 'merge',
+        },
+      }
+      profile.migration = migration = { current, installed, sources: [currentSource, installedData], draft,
+        rev: snapshot.rev, viewRev: snapshot.viewRev, judgeSeq: judge.seq, plan }
+      profile.approval = undefined
+    }
+    if (!profile.approval) { this.show('migration', undefined, migration.plan); return false }
+
+    const { choices, resolutions } = profile.approval
+    const result = migrationPlan(migration.plan, choices, resolutions)
+    getDesktopBatch(snapshot, web, result.view)
+    this.show('syncing', '正在备份并校验两端记录…')
+    const localImages = [...migration.sources.flatMap(source => imagesIn(source.data)), ...imagesIn(draft)]
+    const covers = await api.backup(owner, { installed, local: current, web: snapshot, draft, choices, resolutions },
+      localImages, imagesIn(web), migration.sources.flatMap(source => source.covers), result.covers)
+    check()
+    const fresh = await api.snapshot(owner, snapshot)
+    check()
+    if (fresh || !libraryEqual(profile.current.working, draft)) {
+      profile.approval = undefined
+      return this.migration(profile, fresh ?? snapshot, check)
+    }
+    await api.claim(owner)
+    check()
+    profile.current = { ...profile.current, initialized: true, base: web, working: result.view, legacyCovers: covers }
+    profile.migration = undefined
+    profile.approval = undefined
     await this.persist(profile)
     check()
     return true
@@ -436,7 +436,7 @@ class DesktopLibraryStore {
   private sync(): Promise<void> {
     if (this.running) return this.running
     const profile = this.profile
-    if (!profile || !this.account?.loggedIn || this.paused) return Promise.resolve()
+    if (!profile || !this.account?.loggedIn || this.paused || this.pendingMigration(profile)) return Promise.resolve()
     if (!navigator.onLine) { this.show('offline'); return Promise.resolve() }
     const generation = this.generation
     const active = () => generation === this.generation && this.profile === profile
@@ -448,24 +448,34 @@ class DesktopLibraryStore {
     return task
   }
 
-  private async reconcile(profile: Profile, check: () => void): Promise<void> {
+  private async sendBatch(profile: Profile, batch: PendingBatch, check: () => void): Promise<number | false> {
+    const saved = await window.desktopLibraryApi.write(ownerOf(profile), batch.request)
+    check()
+    profile.current = {
+      ...profile.current, base: typeof saved === 'number' ? batch.expected : batch.before, batch: undefined,
+    }
+    await this.persist(profile)
+    check()
+    if (saved === 'too-large') throw new Error('服务器拒收了过大的同步数据（HTTP 413），改动已保存在本机')
+    return saved
+  }
+
+  private async reconcile(profile: Profile, check: () => void, rebase = true): Promise<void> {
     const api = window.desktopLibraryApi
     const owner = ownerOf(profile)
     const outbox = profile.current.batch
     if (outbox) {
-      const saved = await api.write(owner, outbox.request)
-      check()
-      profile.current = { ...profile.current, base: saved ? outbox.expected : outbox.before, batch: undefined }
-      await this.persist(profile)
-      check()
+      this.show('syncing', '正在确认上一次的同步进度…')
+      await this.sendBatch(profile, outbox, check)
     }
     const changed = !libraryEqual(profile.current.base, profile.current.working)
-    const ready = !outbox && !changed && profile.current.initialized && !profile.reviewLegacy && !Object.keys(profile.current.legacyCovers ?? {}).length
+    const ready = !outbox && !changed && profile.current.initialized && !Object.keys(profile.current.legacyCovers ?? {}).length
+    if (!ready) this.show('syncing', '正在读取账号记录…')
     const next = await api.snapshot(owner, ready ? profile.remote : undefined)
     check()
     if (!next) { if (this.status.mode !== 'synced') this.show('synced'); return }
     profile.remote = next
-    if ((!profile.current.initialized || profile.reviewLegacy) && !await this.migration(profile, next, check)) return
+    if (!profile.current.initialized && !await this.migration(profile, next, check)) return
     check()
     const web = desktopRemote(next)
     const known = new Set(next.images)
@@ -484,36 +494,36 @@ class DesktopLibraryStore {
     check()
     this.publish(profile)
     const batch = getDesktopBatch(next, web, merged.view)
+    const chunks = splitDesktopBatch(batch)
+    if (!next.enabled && !chunks.length) chunks.push(batch)
     for (const name of imagesIn(merged.view)) {
       if (known.has(name)) continue
-      const legacy = profile.migration?.legacyImages[name]
-      await api.image(owner, name, 'put', typeof legacy === 'string' ? legacy : undefined)
+      this.show('syncing', '正在同步妙语截图…')
+      await api.image(owner, name, 'put')
       check()
       this.verifiedImages.add(`${profile.origin}:${profile.accountId}:${name}`)
     }
-    if (!next.enabled || batch.data.length || batch.deletedIds.length || batch.playbackChanges.length || batch.privateChanges.length) {
-      profile.current = { ...profile.current, batch: { request: batch, expected: merged.view, before: web } }
+    let rev = next.rev
+    for (const [index, chunk] of chunks.entries()) {
+      this.show('syncing', chunks.length > 1 ? `正在同步记录 · ${index + 1}/${chunks.length} 批` : '正在同步记录…')
+      const before = profile.current.base
+      const pending = { request: { ...chunk, baseRev: rev }, expected: desktopBatchResult(before, merged.view, chunk), before }
+      profile.current = { ...profile.current, batch: pending }
       await this.persist(profile)
       check()
-      const saved = await api.write(owner, batch)
-      check()
-      profile.current = { ...profile.current, base: saved ? merged.view : web, batch: undefined }
-      await this.persist(profile)
-      check()
+      const saved = await this.sendBatch(profile, pending, check)
       profile.remote = undefined
-      this.publish(profile)
       if (!saved) {
-        this.show('syncing')
-        return
+        // 旧版本被拒绝后需要从网页的新版本重新合并，不能再次发送同一批旧数据
+        if (rebase) return this.reconcile(profile, check, false)
+        throw new Error('网页版刚有新的改动，继续同步即可重新合并')
       }
-    } else {
-      await this.persist(profile)
-      check()
-      this.publish(profile)
+      rev = saved
     }
     const covers = { ...profile.current.legacyCovers }
     for (const [id, name] of Object.entries(covers)) {
       if (profile.current.base.tracks?.[id]) {
+        this.show('syncing', '正在同步旧封面…')
         await api.uploadLegacyCover(owner, id, name)
         check()
       }
@@ -523,7 +533,18 @@ class DesktopLibraryStore {
       check()
     }
     profile.migration = undefined
-    this.show(libraryEqual(profile.current.base, profile.current.working) ? 'synced' : 'syncing')
+    const settled = profile.current.working === merged.view
+    if (settled && !libraryEqual(profile.current.base, profile.current.working)) {
+      profile.current = { ...profile.current, working: profile.current.base }
+      await this.persist(profile)
+      check()
+      this.publish(profile)
+    }
+    this.show(settled ? 'synced' : 'syncing')
+    if (!settled) {
+      window.clearTimeout(this.changeTimer)
+      this.changeTimer = window.setTimeout(() => { void this.sync() }, 350)
+    }
   }
 }
 

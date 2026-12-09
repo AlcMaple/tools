@@ -4,7 +4,7 @@ import {
   Highlight, ModalShell, ModalButton, FormField, ModalInput,
   NoteChip, NoteChipList, NoteTagInput, useNoteTagState, copyTeamText, notesEqual,
   createTeamPasteHandler,
-  commonPrefixLen, matchesDefense, todayStr, cleanCharName, teamDedupKey,
+  commonPrefixLen, matchesDefense, formatHomeworkDay, cleanCharName, teamDedupKey,
   GroupMoreMenu,
 } from './shared'
 import { ImportModal } from './ImportModal'
@@ -339,7 +339,7 @@ function DeleteModal({
             </div>
             <div>
               <p className="font-label text-[9px] uppercase tracking-widest text-on-surface-variant/50 mb-0.5">最后更新</p>
-              <p className="text-xs font-mono">{group.updatedAt}</p>
+              <p className="text-xs font-mono">{formatHomeworkDay(group.updatedAt)}</p>
             </div>
           </div>
         </div>
@@ -571,7 +571,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
     // 保留用户输入的角色顺序 —— 原样拆分存下,不排序。
     const defense = defenseRaw
     const defKey = defense.join('、')
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => {
       const existing = prev.find(d => d.defense.join('、') === defKey)
       if (existing) {
@@ -612,7 +612,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
     if (!editDefenseGroup) return
     setData(prev => prev.map(d =>
       d.id === editDefenseGroup.id
-        ? { ...d, defense: newDefense, notes: attackOptional ? newNotes : (d.notes ?? []), updatedAt: todayStr() }
+        ? { ...d, defense: newDefense, notes: attackOptional ? newNotes : (d.notes ?? []), updatedAt: new Date().toISOString() }
         : d
     ))
     setEditDefenseGroup(null)
@@ -620,7 +620,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
 
   const handleEditAttack = (team: string[], notes: string[]) => {
     if (!editAttackTarget) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => prev.map(d =>
       d.id === editAttackTarget.groupId
         ? { ...d, updatedAt: now, attacks: d.attacks.map(a => a.id === editAttackTarget.atk.id ? { ...a, team, notes, updatedAt: now } : a) }
@@ -652,7 +652,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
 
   const handleAddAttack = (team: string[], notes: string[]) => {
     if (!addAttackTarget) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => prev.map(d => {
       if (d.id !== addAttackTarget.id) return d
       // 兜底去重：同一支进攻队（大小写/顺序无关）已在该组就不再追加。
@@ -786,7 +786,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
                     )}
                     {/* 窄手机档：日期从右侧操作区挪到备注后面，把整行宽度让给防守方角色名 */}
                     {isPhone && (
-                      <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline">{item.updatedAt}</div>
+                      <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline">{formatHomeworkDay(item.updatedAt)}</div>
                     )}
                   </div>
                   {isPhone ? (
@@ -798,7 +798,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
                     ]} />
                   ) : (
                     <div className="header-actions flex items-center gap-1 shrink-0 mt-0.5">
-                      <span className="font-label text-[10px] uppercase tracking-widest text-outline mr-2">{item.updatedAt}</span>
+                      <span className="font-label text-[10px] uppercase tracking-widest text-outline mr-2">{formatHomeworkDay(item.updatedAt)}</span>
                       <button className="p-1.5 rounded-md hover:bg-surface-container-high transition-colors text-on-surface-variant hover:text-secondary" title="新增进攻阵容" onClick={() => setAddAttackTarget(item)}>
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add</span>
                       </button>
@@ -833,7 +833,7 @@ const HomeworkView = forwardRef<HomeworkViewHandle, {
                             {i < atk.team.length - 1 && <span className="sep">、</span>}
                           </span>
                         ))
-                        const meta = <>{atk.updatedAt}<span className="text-outline-variant/40 mx-1.5">·</span>{atk.team.length}/5</>
+                        const meta = <>{formatHomeworkDay(atk.updatedAt)}<span className="text-outline-variant/40 mx-1.5">·</span>{atk.team.length}/5</>
                         const menuItems = [
                           { icon: 'content_copy', label: '复制', tone: 'primary' as const, onClick: () => copyWithFeedback(`atk-${atk.id}`, copyTeamText(atk.team, atk.notes)) },
                           { icon: 'edit', label: '编辑', tone: 'secondary' as const, onClick: () => setEditAttackTarget({ groupId: item.id, atk, group: item }) },

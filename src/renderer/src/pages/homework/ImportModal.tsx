@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import {
   Attack, DefenseGroup,
   ModalShell,
-  cleanCharName, coerceNotes, todayStr,
+  cleanCharName, coerceNotes,
 } from './shared'
 
 // ── Import payload schema (homework-only) ─────────────────────────────────────
@@ -62,7 +62,7 @@ function computeImportMerge(items: ImportItem[], current: DefenseGroup[]): Impor
   let newDefenseCount = 0
   let newAttackCount = 0
   let skippedCount = 0
-  const now = todayStr()
+  const now = new Date().toISOString()
   let idCounter = Date.now()
   const nextId = (): number => idCounter++
 

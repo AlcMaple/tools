@@ -403,13 +403,13 @@ declare global {
       onAccountChanged: (listener: () => void) => () => void
       load: (owner: DesktopAccountScope) => Promise<{ journal: DesktopLibraryJournal | null; legacyOwned: boolean | null }>
       save: (owner: DesktopAccountScope, journal: DesktopLibraryJournal) => Promise<void>
-      legacy: (owner: DesktopAccountScope) => Promise<Partial<Record<'anime' | 'homework' | 'miaoyu', string>>>
+      installedSource: (owner: DesktopAccountScope) => Promise<Record<string, string>>
+      judgeSummary: (owner: DesktopAccountScope) => Promise<{ count: number; seq: number }>
       claim: (owner: DesktopAccountScope) => Promise<void>
-      backup: (owner: DesktopAccountScope, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) => Promise<Record<string, string>>
+      backup: (owner: DesktopAccountScope, sources: unknown, localImages: string[], webImages: string[], covers: [string, string][], selectedCovers: [string, string][]) => Promise<Record<string, string>>
       snapshot: (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => Promise<DesktopLibrarySnapshot | null>
-      write: (owner: DesktopAccountScope, batch: DesktopLibraryBatch) => Promise<boolean>
-      image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get', legacy?: string) => Promise<boolean>
-      cacheLegacyImage: (owner: DesktopAccountScope, name: string, data: string) => Promise<void>
+      write: (owner: DesktopAccountScope, batch: DesktopLibraryBatch) => Promise<number | false | 'too-large'>
+      image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get') => Promise<boolean>
       uploadLegacyCover: (owner: DesktopAccountScope, trackId: string, name: string) => Promise<void>
     }
     webAccountApi: {

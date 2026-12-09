@@ -224,7 +224,7 @@ function changedValues(next: Record<string, unknown>, base: Record<string, unkno
     JSON.stringify(value) !== JSON.stringify(base[key]) && (allowEmpty || populated(value))))
 }
 
-export function webTrackChanges(local: AnimeTrack[], remote: AnimeTrack[], snapshot: string, canDelete: boolean): WebTrackChanges {
+export function webTrackChanges(local: AnimeTrack[], remote: AnimeTrack[], snapshot: string, canDelete: boolean, desktop = false): WebTrackChanges {
   const stored: unknown = snapshot ? JSON.parse(snapshot) : []
   const baseline = normalizeTracks(stored)
   if (!Array.isArray(stored) || baseline.length !== stored.length) throw new Error('上次同步记录不完整，请先拉取网页版追番')
@@ -250,10 +250,10 @@ export function webTrackChanges(local: AnimeTrack[], remote: AnimeTrack[], snaps
       continue
     }
     const base = before ?? currentRemote
-    const { appOrder: _order, startedAt: _startedAt, subjectType: _type, ...extraFields } = extra
+    const { appOrder: _order, startedAt, subjectType, ...extraFields } = extra
     const changes = changedValues(fields, { ...base }, !!before)
     // 初次同步无法区分默认空值与手动清除。保留网页已有值，等到本机有基线后才同步清空操作。
-    const extraChanges = changedValues(extraFields, base.extra, !!before)
+    const extraChanges = changedValues(desktop ? { ...extraFields, startedAt, subjectType } : extraFields, base.extra, !!before)
     if (Object.keys(changes).length || Object.keys(extraChanges).length) {
       data.push({ bgmId, updatedAt, ...changes, ...(Object.keys(extraChanges).length ? { extra: extraChanges } : {}) })
     }

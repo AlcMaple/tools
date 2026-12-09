@@ -134,7 +134,7 @@ export function legacyDataOrigin(): string {
   return accountStore.current().legacyOrigin
 }
 
-export function canReadLegacyWebDav(origin: string): boolean {
+export function isProductionAccountOrigin(origin: string): boolean {
   return origin === productionOrigin
 }
 

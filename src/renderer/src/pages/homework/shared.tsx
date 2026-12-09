@@ -165,6 +165,7 @@ export interface LogEntry {
   title: string
   note?: string
   types?: string[]
+  updatedAt?: number
 }
 
 export function normalizeLog(entries: unknown): LogEntry[] {
@@ -173,7 +174,7 @@ export function normalizeLog(entries: unknown): LogEntry[] {
   return entries
     .map((raw, i) => {
       if (!raw || typeof raw !== 'object') return null
-      const e = raw as { id?: unknown; text?: unknown; title?: unknown; note?: unknown; types?: unknown }
+      const e = raw as { id?: unknown; text?: unknown; title?: unknown; note?: unknown; types?: unknown; updatedAt?: unknown }
       // 兼容旧数据：早期记录只有 text，整段迁到 title（类型/备注留空）。
       const title = (typeof e.title === 'string' ? e.title : typeof e.text === 'string' ? e.text : '').trim()
       if (!title) return null
@@ -184,7 +185,8 @@ export function normalizeLog(entries: unknown): LogEntry[] {
       const types = Array.isArray(e.types)
         ? e.types.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map(t => t.trim())
         : []
-      return { id, title, ...(note ? { note } : {}), ...(types.length ? { types } : {}) }
+      return { id, title, ...(note ? { note } : {}), ...(types.length ? { types } : {}),
+        ...(typeof e.updatedAt === 'number' && Number.isFinite(e.updatedAt) ? { updatedAt: e.updatedAt } : {}) }
     })
     .filter((e): e is LogEntry => e !== null)
 }
@@ -294,11 +296,16 @@ export function matchesClassic(item: ClassicGroup, q: string): boolean {
   return terms.every(t => hay.includes(t))
 }
 
-export function todayStr(): string {
+export function todayStr(d = new Date()): string {
   // 必须用本地日期:toISOString() 给的是 UTC,UTC+8 的用户在早上 8 点前会拿到昨天。
-  const d = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+export function formatHomeworkDay(value: string): string {
+  if (typeof value !== 'string') return ''
+  const timestamp = value.includes('T') ? Date.parse(value) : NaN
+  return Number.isFinite(timestamp) ? todayStr(new Date(timestamp)) : value
 }
 
 export function Highlight({ text, query }: { text: string; query: string }): JSX.Element {
@@ -322,7 +329,9 @@ export function Highlight({ text, query }: { text: string; query: string }): JSX
   )
 }
 
-export function ModalShell({ onBackdrop, children }: { onBackdrop: () => void; children: React.ReactNode }): JSX.Element {
+export function ModalShell({ onBackdrop, children, widthClass = 'w-[520px]' }: {
+  onBackdrop: () => void; children: React.ReactNode; widthClass?: string
+}): JSX.Element {
   // portal 到 document.body —— 弹窗若挂在带 content-visibility/contain 的祖先里
   // (如 MyAnime 的 TrackRow),`position: fixed` 会以该祖先为定位基准,遮罩被困在那一行内。
   // text-on-surface / font-body 要显式写:portal 之后脱离了 App 根 div 的继承链
@@ -330,7 +339,7 @@ export function ModalShell({ onBackdrop, children }: { onBackdrop: () => void; c
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center text-on-surface font-body">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onBackdrop} />
-      <div className="relative bg-surface-container-high backdrop-blur rounded-xl border border-outline-variant/25 shadow-2xl w-[520px] max-w-[92vw]">
+      <div className={`relative bg-surface-container-high backdrop-blur rounded-xl border border-outline-variant/25 shadow-2xl max-w-[92vw] ${widthClass}`}>
         {children}
       </div>
     </div>,

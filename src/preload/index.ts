@@ -386,16 +386,15 @@ contextBridge.exposeInMainWorld('desktopLibraryApi', {
   },
   load: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:load', owner),
   save: (owner: DesktopAccountScope, journal: unknown) => ipcRenderer.invoke('desktop-library:save', owner, journal),
-  legacy: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:legacy', owner),
+  installedSource: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:installed-source', owner),
+  judgeSummary: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:judge-summary', owner),
   claim: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:claim', owner),
-  backup: (owner: DesktopAccountScope, sources: unknown, images: string[], includeWeb: boolean, covers: [string, string][]) =>
-    ipcRenderer.invoke('desktop-library:backup', owner, sources, images, includeWeb, covers),
+  backup: (owner: DesktopAccountScope, sources: unknown, localImages: string[], webImages: string[], covers: [string, string][], selectedCovers: [string, string][]) =>
+    ipcRenderer.invoke('desktop-library:backup', owner, sources, localImages, webImages, covers, selectedCovers),
   snapshot: (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => ipcRenderer.invoke('desktop-library:snapshot', owner, version),
   write: (owner: DesktopAccountScope, batch: unknown) => ipcRenderer.invoke('desktop-library:write', owner, batch),
-  image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get', legacy?: string) =>
-    ipcRenderer.invoke('desktop-library:image', owner, name, action, legacy),
-  cacheLegacyImage: (owner: DesktopAccountScope, name: string, data: string) =>
-    ipcRenderer.invoke('desktop-library:cache-legacy-image', owner, name, data),
+  image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get') =>
+    ipcRenderer.invoke('desktop-library:image', owner, name, action),
   uploadLegacyCover: (owner: DesktopAccountScope, trackId: string, name: string) =>
     ipcRenderer.invoke('desktop-library:upload-legacy-cover', owner, trackId, name),
 })
