@@ -79,6 +79,19 @@ const archiveAssets: Plugin = {
   },
 }
 
+const localDevelopmentAccount: Plugin = {
+  name: 'maple-local-development-account',
+  apply: 'serve',
+  async configureServer(server) {
+    const { mode, server: { host } } = server.config
+    if (mode !== 'development' || process.env.NODE_ENV !== 'development' || process.env.VERCEL) return
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return
+
+    const { seedLocalDevelopmentAccount } = await server.ssrLoadModule('/server/auth.ts') as typeof import('./server/auth')
+    await seedLocalDevelopmentAccount()
+  },
+}
+
 export default defineConfig(({ command }) => ({
   define: {__AGENT_CLIENT_RELEASE__: JSON.stringify(agentRelease.codeHash)},
   // dev 默认只监听 `[::1]`，把 localhost 解析成 127.0.0.1 的外部程序（NDM 之类下载管理器）连不上。
@@ -90,6 +103,7 @@ export default defineConfig(({ command }) => ({
   },
   plugins: [
     react(),
+    localDevelopmentAccount,
     pdfCmaps,
     archiveAssets,
     {

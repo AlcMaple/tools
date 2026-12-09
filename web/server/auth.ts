@@ -7,12 +7,13 @@ import { sign, verify } from 'hono/jwt'
 import { createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { domainToASCII } from 'node:url'
+import { AUTH_SECRET, IS_PRODUCTION } from './secrets'
 import { db } from './db'
 import { canSeeRestrictedCatalog, configuredAdminIds, isAdminUid, listAdminAccounts, updateAdminAccounts } from './admin'
 import type { AdminChange } from '../shared/admin'
 import { emailDeliveryConfigured, sendEmailCode, sendResetLinkMail } from './email-delivery'
 import { applyInvite, awardDailyLogin } from './rewards'
-import { AUTH_SECRET, IS_PRODUCTION } from './secrets'
+import { DEVELOPMENT_LOGIN } from '../shared/development-account'
 import { usernameError } from './username'
 
 const scryptAsync = promisify(scrypt)
@@ -108,8 +109,13 @@ export const findById = db.prepare<[number]>(
   'SELECT id, username, pass_hash, password_enabled, email, email_verified_at, bgm_uid, tracks_public, token_version, security_question, security_answer_hash, created_at, ai_config FROM users WHERE id = ?',
 )
 const insertUser = db.prepare<[string, string, string]>(
-  'INSERT INTO users (username, pass_hash, password_enabled, created_at) VALUES (?, ?, 1, ?)',
+  'INSERT INTO users (username, pass_hash, password_enabled, created_at) VALUES (?, ?, 1, ?) ON CONFLICT(username) DO NOTHING',
 )
+
+export async function seedLocalDevelopmentAccount(): Promise<void> {
+  if (process.env.NODE_ENV !== 'development' || process.env.VERCEL || findByName.get(DEVELOPMENT_LOGIN)) return
+  insertUser.run(DEVELOPMENT_LOGIN, await hashSecret(DEVELOPMENT_LOGIN), new Date().toISOString())
+}
 const bumpPassword = db.prepare<[string, number]>(
   'UPDATE users SET pass_hash = ?, token_version = token_version + 1 WHERE id = ? AND password_enabled = 1',
 )
@@ -458,10 +464,11 @@ auth.post('/register', async (c) => {
   if (findByName.get(username)) return c.json({ error: '用户名已被占用' }, 409)
 
   const info = insertUser.run(username, await hashSecret(password), new Date().toISOString())
+  if (!info.changes) return c.json({ error: '用户名已被占用' }, 409)
   const uid = Number(info.lastInsertRowid)
   applyInvite(uid, inviteCode)
   await issueSession(c, { uid, username, tv: 0 })
-  return c.json({ username, hasSecurity: false, hasEmail: false, hasPassword: true })
+  return c.json({ id: uid, username, hasSecurity: false, hasEmail: false, hasPassword: true })
 })
 
 auth.post('/login', async (c) => {
