@@ -17,6 +17,7 @@ import { lookup } from 'node:dns/promises'
 import { lookup as lookupAddress } from 'node:dns'
 import { join } from 'node:path'
 import { Agent, fetch as undiciFetch } from 'undici'
+import '../secrets'
 import { db } from '../db'
 import { isAdminUid } from '../admin'
 import { dataDir } from '../data-dir'
@@ -37,8 +38,12 @@ const COVER_PATH_RE = /^\/pic\//
 // 不够人数的照样列出，只是排在够人数的后面
 const MIN_VOTES = 50
 const DAY = 86_400_000
-const COVER_DAILY_LIMIT = 31
+const COVER_DAILY_LIMIT = Number(process.env.CATALOG_COVER_DAILY_LIMIT ?? 0)
 const BEIJING_OFFSET = 8 * 60 * 60 * 1000
+
+if (!Number.isSafeInteger(COVER_DAILY_LIMIT) || COVER_DAILY_LIMIT < 0) {
+  throw new Error('CATALOG_COVER_DAILY_LIMIT 必须是非负整数，0 表示不限制')
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS anime_cover (
@@ -458,7 +463,11 @@ const upsertCoverOverride = db.prepare(`
 function checkCoverQuota(adminId: number, id: number): number {
   if (!isAdminUid(adminId)) throw new CatalogEditError('只有管理员能编辑', 403)
   const day = Math.floor((Date.now() + BEIJING_OFFSET) / DAY)
-  if (!priorCoverUpdate.get(day, adminId, id) && (coverUpdateCount.get(day, adminId)?.n ?? 0) >= COVER_DAILY_LIMIT) {
+  if (
+    COVER_DAILY_LIMIT > 0 &&
+    !priorCoverUpdate.get(day, adminId, id) &&
+    (coverUpdateCount.get(day, adminId)?.n ?? 0) >= COVER_DAILY_LIMIT
+  ) {
     throw new CatalogEditError(`今天已更新 ${COVER_DAILY_LIMIT} 部番剧的封面，北京时间零点恢复额度`, 429, 'CATALOG_COVER_DAILY_LIMIT')
   }
   return day

@@ -8,6 +8,8 @@ import { createAgentUiFixture } from './agent-ui-fixture'
 
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
+const limitCoverUpdates = process.argv.includes('--limit-cover-updates')
+process.env.CATALOG_COVER_DAILY_LIMIT = limitCoverUpdates ? '31' : ''
 const webRoot = fileURLToPath(new URL('../', import.meta.url))
 const fixture = await createAgentUiFixture()
 // 用户明确加番后的既有元数据补全也只读合成响应，浏览简介本身不应走到这里
@@ -157,24 +159,34 @@ if (process.argv.includes('--serve')) {
     assert.equal((await upload(8200, member)).status, 403)
     for (const { id } of coverFixtures.slice(0, 30)) assert.equal((await upload(id, otherAdmin)).status, 200)
     const lastTwo = await Promise.all([8230, 8231].map(id => upload(id, otherAdmin)))
-    assert.deepEqual(lastTwo.map(r => r.status).sort(), [200, 429])
-    const refused = lastTwo.find(r => r.status === 429)!
-    assert.equal((await refused.json()).code, 'CATALOG_COVER_DAILY_LIMIT')
-    const nextId = 8230 + lastTwo.indexOf(refused)
-    assert.equal((await requestCover(`/api/catalog/${nextId}/cover-file`, otherAdmin)).status, 404)
+    assert.deepEqual(lastTwo.map(r => r.status).sort(), limitCoverUpdates ? [200, 429] : [200, 200])
     assert.equal((await upload(8200, otherAdmin)).status, 200)
-    const urlDenied = await browse(`/api/catalog/${nextId}/cover`, otherAdmin, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.test/cover.png' }),
-    })
-    assert.equal(urlDenied.status, 429)
-    assert.equal((await upload(nextId, cookie)).status, 200)
-    assert.equal((await browse(`/api/catalog/${nextId}/cover`, otherAdmin, { method: 'DELETE' })).status, 429)
-    assert.equal((await requestCover(`/api/catalog/${nextId}/cover-file`, cookie)).status, 200)
     assert.equal((await browse('/api/catalog/8200/cover', otherAdmin, { method: 'DELETE' })).status, 200)
     assert((await ids(missingPath, cookie)).includes(8200))
-    fixture.db.prepare('UPDATE catalog_cover_updates SET day=day-1').run()
-    assert.equal((await upload(nextId, otherAdmin)).status, 200)
-    console.log('PASS independent daily cover quotas, concurrent 31st/32nd writes, failed uploads, repeats, restore and new day')
+    if (limitCoverUpdates) {
+      const refused = lastTwo.find(r => r.status === 429)!
+      assert.equal((await refused.json()).code, 'CATALOG_COVER_DAILY_LIMIT')
+      const nextId = 8230 + lastTwo.indexOf(refused)
+      assert.equal((await requestCover(`/api/catalog/${nextId}/cover-file`, otherAdmin)).status, 404)
+      const urlDenied = await browse(`/api/catalog/${nextId}/cover`, otherAdmin, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.test/cover.png' }),
+      })
+      assert.equal(urlDenied.status, 429)
+      assert.equal((await upload(nextId, cookie)).status, 200)
+      assert.equal((await browse(`/api/catalog/${nextId}/cover`, otherAdmin, { method: 'DELETE' })).status, 429)
+      assert.equal((await requestCover(`/api/catalog/${nextId}/cover-file`, cookie)).status, 200)
+      fixture.db.prepare('UPDATE catalog_cover_updates SET day=day-1').run()
+      assert.equal((await upload(nextId, otherAdmin)).status, 200)
+      console.log('PASS configured limit of 31, concurrent updates, independent quotas and Beijing-day rollover')
+    } else {
+      const saved = await requestCover('/api/catalog/8231/cover-file', otherAdmin)
+      assert.equal(saved.status, 200)
+      assert.deepEqual(Buffer.from(await saved.arrayBuffer()), image)
+      assert.equal((await upload(8102, cookie)).status, 200)
+      assert.equal((await browse('/api/catalog/8102/cover', otherAdmin, { method: 'DELETE' })).status, 200)
+      assert.equal((await requestCover('/api/catalog/8102/cover-file')).status, 404)
+      console.log('PASS unlimited cover updates, including concurrent 31st and 32nd uploads')
+    }
     const index = new Database(join(data, 'bgm_index.db'))
     index.exec('ALTER TABLE anime DROP COLUMN summary'); index.close()
     assert.equal(JSON.parse((await request('8101')).text).summaryStatus, 'unavailable', 'LEGACY_SCHEMA_MUST_NOT_PRETEND_EMPTY')
