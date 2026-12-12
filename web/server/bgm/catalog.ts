@@ -153,8 +153,7 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
   const tags = ov?.tags != null ? parseTags(ov.tags, MAX_TAGS) : row.adult ? [] : parseTags(row.tags, 6)
   const legacyUrl = ov ? legacyCoverUrl(ov.cover_url) : ''
   // 受限封面的旧地址可能还在浏览器缓存里。
-  const cover = ov?.cover_mime ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
-    : legacyUrl ? legacyUrl
+  const cover = ov && (ov.cover_mime || legacyUrl) ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
     : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
   const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
   const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps, tags, cover }
@@ -621,9 +620,39 @@ export async function clearCatalogCover(id: number, adminId: number): Promise<vo
   await storeCover(adminId, id, null)
 }
 
-export async function readCatalogCover(id: number): Promise<{ bytes: Buffer; mime: string } | null> {
+// 历史外链也必须先经过条目鉴权，浏览器不再需要直连第三方图床
+type LegacyImage = Awaited<ReturnType<typeof downloadCover>>
+const legacyJobs = new Map<string, Promise<LegacyImage>>()
+const legacyImages = new Map<string, LegacyImage>()
+const legacyFailures = new Map<string, number>()
+
+async function readLegacyCover(id: number, ov: OverrideRow): Promise<LegacyImage> {
+  const key = id + ':' + ov.updated_at
+  const hit = legacyImages.get(key)
+  if (hit) return hit
+  const pending = legacyJobs.get(key)
+  if (pending) return pending
+  if (legacyJobs.size >= 4 || (legacyFailures.get(key) ?? 0) > Date.now()) throw new Error('legacy cover unavailable')
+  const job = downloadCover(ov.cover_url.replace(/^http:/i, 'https:')).then(image => {
+    // 最多保留 8 × 4 MiB，不写入公共 BGM 缓存，也不在 GET 时改用户数据
+    if (legacyImages.size >= 8) legacyImages.delete(legacyImages.keys().next().value!)
+    legacyImages.set(key, image)
+    return image
+  }).catch((error: unknown) => {
+    if (legacyFailures.size >= 256) legacyFailures.delete(legacyFailures.keys().next().value!)
+    legacyFailures.set(key, Date.now() + 15 * 60_000)
+    const reason = error instanceof CatalogEditError ? error.message : error instanceof Error ? error.name : 'unknown'
+    console.warn('[catalog:legacy-cover]', id, reason)
+    throw error
+  }).finally(() => { legacyJobs.delete(key) })
+  legacyJobs.set(key, job)
+  return job
+}
+
+export async function readCatalogCover(id: number): Promise<LegacyImage | null> {
   const ov = overrideRow.get(id) as OverrideRow | undefined
-  if (!ov?.cover_mime) return null
+  if (!ov) return null
+  if (!ov.cover_mime) return legacyCoverUrl(ov.cover_url) ? readLegacyCover(id, ov) : null
   try {
     return { bytes: await readFile(coverFile(id)), mime: ov.cover_mime }
   } catch (error) {

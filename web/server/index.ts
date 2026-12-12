@@ -161,7 +161,17 @@ app.route('/api/player', player)
 // 全部番剧：只读离线索引和已补好的封面，浏览不会触发任何 BGM 请求
 app.post('/api/catalog/performance', bodyLimit({ maxSize: 3072, onError: c => c.body(null, 413) }), async c => {
   if (rateLimited(`catalog-performance:${clientIp(c)}`, 6, 60_000)) return c.body(null, 429)
-  const report = parseCatalogPerformance(await c.req.json().catch(() => null))
+  const body: unknown = await c.req.json().catch(() => null)
+  if (body && typeof body === 'object' && 'cover' in body) {
+    const event = body.cover
+    if (typeof event !== 'string' || !/^(bgm|file):-?\d{1,12}:(card|fan|preview|edit):(transport|http|decode|decoded|offline):([1-5]\d\d|0):(unknown|sw|network|reload|http|memory):[01]$/.test(event)) return c.body(null, 400)
+    if (!rateLimited('catalog-cover:' + event, 1, 60_000)) {
+      const [source, id, role, stage, status, cache, recovered] = event.split(':')
+      console.info('[catalog:cover]', { source, id, role, stage, status, cache, recovered: recovered === '1' })
+    }
+    return c.body(null, 204)
+  }
+  const report = parseCatalogPerformance(body)
   if (!report) return c.body(null, 400)
   const ua = c.req.header('user-agent')?.slice(0, 200)
   console.info('[catalog:performance] ' + JSON.stringify({ ...report, ua }))
@@ -458,9 +468,20 @@ app.get('/api/catalog/:id/cover-file', async (c) => {
   const publicCover = isPublicIndexedAnime(id)
   if (!publicCover) {
     c.header('Cache-Control', 'private, no-store')
-    if (!canSeeRestrictedCatalog((await getSession(c))?.uid)) return c.json({ error: '没有封面' }, 404)
+    const session = await getSession(c)
+    if (!canSeeRestrictedCatalog(session?.uid)) {
+      const reason = session ? 'denied' : 'no-session'
+      if (!rateLimited('cover-access', 12, 60_000) && !rateLimited('cover-access:' + reason + ':' + id, 1, 60_000)) {
+        console.info('[catalog:cover]', { source: 'file', id, stage: reason, status: 404 })
+      }
+      return c.json({ error: '没有封面' }, 404)
+    }
   }
-  const cover = await readCatalogCover(id)
+  let cover
+  try { cover = await readCatalogCover(id) } catch {
+    c.header('Cache-Control', 'private, no-store')
+    return c.json({ error: '封面来源暂时不可用' }, 502)
+  }
   if (!cover) return c.json({ error: '没有封面' }, 404)
   c.header('Content-Type', cover.mime)
   if (publicCover) c.header('Cache-Control', 'private, max-age=604800')
@@ -672,7 +693,7 @@ app.get('/api/cover/*', async (c) => {
     console.warn(`[cover] 代取失败 ${path}:`, error instanceof Error ? error.message : error)
     c.header('Cache-Control', 'no-store')
     const status = error instanceof CoverError ? error.status : 502
-    return c.text(error instanceof CoverError ? error.message : 'fetch failed', status as 502 | 503)
+    return c.text(error instanceof CoverError ? error.message : 'fetch failed', status as 404 | 502 | 503)
   }
 })
 

@@ -1,7 +1,8 @@
 // 全部番剧：管理员手改一张卡的中文名、标签和封面。改动全站共用，不是某个用户自己的追番
 import { useRef, useState } from 'react'
 import type { CatalogItem } from './api'
-import { clearCatalogCover, coverUrl, saveCatalogCoverUrl, saveCatalogText, uploadCatalogCover } from './api'
+import { clearCatalogCover, saveCatalogCoverUrl, saveCatalogText, uploadCatalogCover } from './api'
+import { CatalogCover } from './CatalogCover'
 import { Ic, Spinner } from './SketchIcon'
 import { CatalogExternalWatch, EXTERNAL_WATCH_EDIT_LABEL } from './CatalogExternalWatch'
 
@@ -26,7 +27,8 @@ async function fetchCoverInBrowser(raw: string): Promise<File | null> {
   }
 }
 
-export function CatalogEditDialog({ item, onSaved, onClose }: {
+export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
+  scope: string
   item: CatalogItem
   onSaved: (item: CatalogItem) => void
   onClose: () => void
@@ -67,6 +69,14 @@ export function CatalogEditDialog({ item, onSaved, onClose }: {
     }, false)
   }
 
+  const editTrigger = (content: JSX.Element) => (
+    <button type="button" className="dlg-cover-btn" title={item.cover ? '更换封面' : '添加封面'} disabled={!!busy}
+      onClick={() => {
+        setCoverUrlDraft(item.cover.startsWith('/api/catalog/') ? '' : item.cover)
+        setCoverEditing(v => !v)
+      }}>{content}</button>
+  )
+
   const save = (): void => {
     const nameChanged = !resetName && nameCn.trim() !== item.nameCn
     const tagList = splitTags(tags)
@@ -89,18 +99,8 @@ export function CatalogEditDialog({ item, onSaved, onClose }: {
         <div className="catalog-edit-body">
           <div className="catalog-edit-cover">
             <div className="dlg-cover-edit">
-              <button
-                type="button"
-                className="dlg-cover-btn"
-                title="点击编辑封面"
-                disabled={!!busy}
-                onClick={() => {
-                  setCoverUrlDraft(item.cover.startsWith('/api/catalog/') ? '' : item.cover)
-                  setCoverEditing((v) => !v)
-                }}
-              >
-                {item.cover ? <img className="dlg-cover" src={coverUrl(item.cover, item.bgmId)} alt="" /> : <span className="dlg-cover dlg-cover-ph">＋ 封面</span>}
-              </button>
+              {item.cover ? <CatalogCover raw={item.cover} id={item.bgmId} scope={scope} role="edit" disabled={!!busy} trigger={editTrigger} />
+                : editTrigger(<span className="dlg-cover dlg-cover-ph">＋ 添加封面</span>)}
               {busy === 'cover' && <span className="catalog-edit-cover-busy"><Spinner /></span>}
               {coverEditing && (
                 <div className="dlg-cover-pop">

@@ -1,3 +1,4 @@
+import { CatalogCover } from './CatalogCover'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarItem, CalendarResult, SeasonSummary, CalendarWeekday, SourceBinding, SourceId, Track, WatchMode } from './api'
 import { SOURCES, coverUrl, fetchCalendar, fetchSeasons, sourceById } from './api'
@@ -847,6 +848,7 @@ export function Poster({
   onDetails,
   details,
   onRelated,
+  coverScope,
   onCoverPreview,
   located,
   deferCover,
@@ -863,20 +865,21 @@ export function Poster({
   onDetails?: () => void
   details?: React.ReactNode
   onRelated?: () => void
+  coverScope?: string
   onCoverPreview?: (trigger: HTMLButtonElement) => void
   located?: boolean
   deferCover?: boolean
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
-  const coverImage = deferCover ? <span className="cover-ph" aria-hidden="true">☆</span> : <img
-    className="cover-img"
-    data-catalog-cover={onCoverPreview ? item.cover : undefined}
-    src={coverUrl(item.cover)}
-    alt={`${displayTitle} 封面`}
-    loading="lazy"
-    decoding="async"
-    draggable={false}
-  />
+  const previewTrigger = (content: JSX.Element) => (
+    <button type="button" className="catalog-cover-trigger" aria-label={`预览 ${displayTitle} 的封面`} aria-haspopup="dialog" onClick={event => onCoverPreview?.(event.currentTarget)}>
+      {content}
+    </button>
+  )
+  const coverImage = !item.cover ? <div className="cover-ph">☆</div> : coverScope && onCoverPreview
+    ? deferCover ? previewTrigger(<span className="catalog-art" data-state="loading" />)
+      : <CatalogCover scope={coverScope} raw={item.cover} id={item.id} role="card" trigger={previewTrigger} />
+    : <img className="cover-img" src={coverUrl(item.cover)} alt={`${displayTitle} 封面`} loading="lazy" decoding="async" draggable={false} />
   const download = <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
   const on = tracked
   const watchTrack = watch?.tracksById.get(item.id) ?? trialTrack(item)
@@ -891,13 +894,7 @@ export function Poster({
   return (
     <article className={`poster${on ? ' tracked' : ''}${located ? ' is-located' : ''}`}>
       <div className="cover">
-        {item.cover ? (onCoverPreview ? (
-          <button type="button" className="catalog-cover-trigger" aria-label={`预览 ${displayTitle} 的封面`} aria-haspopup="dialog" onClick={event => onCoverPreview(event.currentTarget)}>
-            {coverImage}
-          </button>
-        ) : coverImage) : (
-          <div className="cover-ph">☆</div>
-        )}
+        {coverImage}
         {coverExtra}
         {canTrack && (
           <button

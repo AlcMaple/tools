@@ -25,6 +25,10 @@ function saveCover(cache, request, response) {
   // 多张封面可同时返回。串行记入磁盘才能按实际写入顺序逐张淘汰，重复请求不占第二个名额
   coverWrites = coverWrites.then(async () => {
     if (await cache.match(request)) return
+    // MIME 和 200 不能证明图像可解码，验证在返回响应之后串行执行
+    if (!self.createImageBitmap) return
+    const bitmap = await createImageBitmap(await copy.clone().blob())
+    bitmap.close()
     await cache.put(request, copy)
     if (freeCoverSlots > 0) {
       freeCoverSlots--
@@ -43,7 +47,7 @@ function saveCover(cache, request, response) {
     oldestCovers = []
     if (!reportedCoverError) {
       reportedCoverError = true
-      swLog('cover cache save failed ' + (error?.stack || String(error)))
+      swLog('cover cache save failed ' + error?.name)
     }
   }).finally(() => { pendingCovers-- })
   return coverWrites
@@ -53,8 +57,17 @@ async function respondWithCachedCover(event) {
   let cache
   try {
     cache = await caches.open(CACHE_NAME)
-    const cached = await cache.match(event.request)
-    if (cached) return cached
+    if (event.request.headers.has('X-Cover-Repair')) {
+      await coverWrites
+      await cache.delete(event.request)
+    } else {
+      const cached = await cache.match(event.request)
+      if (cached) {
+        const headers = new Headers(cached.headers)
+        headers.set('X-Cover-Cache', 'hit')
+        return new Response(cached.body, { headers, status: cached.status })
+      }
+    }
   } catch {
     // 配额耗尽、隐私模式禁用 Cache Storage 等情况不能让图片请求失败；直接退回原代理。
     return fetch(event.request)
@@ -62,7 +75,9 @@ async function respondWithCachedCover(event) {
 
   const response = await fetch(event.request)
   const contentType = response.headers.get('content-type') || ''
-  if (response.ok && /^image\/(?:png|jpe?g|gif|webp)(?:;|$)/i.test(contentType)) {
+  if (response.status === 200 && !response.redirected &&
+      /\bpublic\b/i.test(response.headers.get('cache-control') || '') &&
+      !/private|no-store/i.test(response.headers.get('cache-control') || '') && /^image\/(?:png|jpe?g|gif|webp)(?:;|$)/i.test(contentType)) {
     // 不阻塞首张图展示；waitUntil 保证缓存写完前 worker 不会被浏览器过早回收。
     const save = saveCover(cache, event.request, response)
     if (save) {

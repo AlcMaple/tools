@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
+import { Agent, MockAgent } from 'undici'
 import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
@@ -31,6 +34,8 @@ const rows = [
   { id: 8102, name: 'Frieren Two', name_cn: '葬送的芙莉莲 第二季', summary: '第二段合成旅程，仅用于区分作品，不能串到第一季' },
   { id: 8103, name: 'Frieren Short', name_cn: '葬送的芙莉莲 短篇', summary: '' },
   { id: 8104, name: 'Long Text', name_cn: '长简介夹具', summary: '甲'.repeat(24000) },
+  { id: 321215, name: 'Glass the movie', summary: '', nsfw: true },
+  { id: 360361, name: 'New Glass the movie', summary: '', nsfw: true },
   { id: 8105, name: 'Restricted', name_cn: '受限夹具', summary: 'restricted-summary', nsfw: true },
   { id: 8106, name: 'Tag Restricted', name_cn: '标签受限夹具', summary: 'tag-restricted', tags: ['R18'] },
 ]
@@ -110,6 +115,66 @@ if (process.argv.includes('--serve')) {
     console.log('PASS visibility, invalid IDs, authenticated/guest separation, overrides and lean list payload')
 
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhioAAAAASUVORK5CYII=', 'base64')
+    const proxyPath = '/r/400/pic/cover/l/cache-integrity.png'
+    const diskPath = join(data, 'bgm-cover-cache', createHash('sha1').update(proxyPath).digest('hex') + '.png')
+    writeFileSync(diskPath, image.subarray(0, 12))
+    const priorFetch = globalThis.fetch
+    let upstreamReads = 0
+    globalThis.fetch = async (input, init) => {
+      if (String(input) !== 'https://lain.bgm.tv' + proxyPath) return priorFetch(input, init)
+      upstreamReads++
+      return new Response(image, { headers: { 'Content-Type': 'image/png' } })
+    }
+    try {
+      const proxy = () => requestCover('/api/cover' + proxyPath)
+      for (const response of await Promise.all([proxy(), proxy()])) {
+        assert.equal(response.status, 200)
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), image)
+      }
+      assert.deepEqual(readFileSync(diskPath), image)
+      assert.equal((await proxy()).status, 200)
+      assert.equal(upstreamReads, 1)
+      console.log('PASS truncated proxy file, concurrent repair and subsequent disk hit')
+    } finally { globalThis.fetch = priorFetch }
+    // 旧外链的域名解析和下载全部隔离，真实账号权限仍走整条 Hono 链路
+    const upstream = new MockAgent()
+    upstream.disableNetConnect()
+    const pool = upstream.get('https://93.184.216.34')
+    const original = Agent.prototype.dispatch
+    let downloads = 0
+    const dispatch = mock.method(Agent.prototype, 'dispatch', function (this: Agent, ...args: Parameters<Agent['dispatch']>) {
+      if (String(args[0].origin) !== 'https://93.184.216.34') return original.apply(this, args)
+      downloads++
+      return pool.dispatch(...args)
+    })
+    const glassPaths: string[] = []
+    try {
+      for (const id of [321215, 360361]) {
+        const url = 'https://93.184.216.34/poster/' + id + '.png'
+        pool.intercept({ path: '/poster/' + id + '.png' }).reply(200, image)
+        fixture.db.prepare('INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(?,?,?)').run(id, url, Date.now())
+        const path = JSON.parse((await request(String(id), member)).text).item.cover as string
+        assert(path.startsWith('/api/catalog/' + id + '/cover-file?v='))
+        glassPaths.push(path)
+        assert.equal((await requestCover(path)).status, 404)
+        for (const response of await Promise.all([requestCover(path, member), requestCover(path, cookie)])) {
+          assert.equal(response.status, 200)
+          assert.match(response.headers.get('cache-control') ?? '', /no-store/)
+          assert.deepEqual(Buffer.from(await response.arrayBuffer()), image)
+        }
+      }
+      assert.equal(downloads, 2)
+      console.log('PASS Glass the movie + New Glass the movie: legacy URLs, private proxy, grant/admin, anonymous denial')
+    } finally {
+      dispatch.mock.restore()
+      await upstream.close()
+    }
+    const diagnostic = (cover: string) => browse('/api/catalog/performance', member, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cover }),
+    })
+    assert.equal((await diagnostic('file:321215:card:decode:200:http:0')).status, 204)
+    assert.equal((await diagnostic('file:321215:card:decode:200:http:0')).status, 204)
+    assert.equal((await diagnostic('https://example.test/?secret=invalid')).status, 400)
     const cover = new File([image], 'cover.png', { type: 'image/png' })
     const upload = (id: number, viewer: string, bytes = image) => {
       const boundary = 'catalog-fixture-cover'
@@ -152,6 +217,7 @@ if (process.argv.includes('--serve')) {
     assert.equal((await request('8105', member)).status, 404)
     assert(!(await ids(restrictedSearch, member, 'data')).includes(8105))
     assert.equal((await requestCover(restrictedCovers[0], member)).status, 404)
+    for (const path of glassPaths) assert.equal((await requestCover(path, member)).status, 404)
     assert.equal((await request('8105', cookie)).status, 200)
 
     const invalid = Buffer.from('not a picture')

@@ -1,10 +1,11 @@
+import { CatalogCover } from './CatalogCover'
 // 全部番剧 —— 离线索引里的整张动画表，皮肤沿用周历的拍立得海报墙（纵向排布）。
 // 封面由服务端后台慢慢补，没补到的就是纸片占位；打开预览时才按需读取原图。
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { isCatalogBookmark, type CatalogBookmark, type CatalogFilters } from '../shared/catalog-position'
 import type { CatalogItem, CalendarItem, Track } from './api'
-import { coverImageProps, coverUrl, fetchCatalog, sourceById, SOURCES } from './api'
+import { fetchCatalog, sourceById, SOURCES } from './api'
 import { Poster, type PosterWatch } from './CalendarPage'
 import { CatalogEditDialog } from './CatalogEditDialog'
 import { CatalogDetailsDialog } from './CatalogDetailsDialog'
@@ -32,8 +33,9 @@ const DEFAULT_FILTERS: CatalogFilters = { year: 0, sort: 'score', include: [], e
 // 手动选择与搜索仍在本次打开网站时沿用，从书签带回的条件不变成下次进页的默认值
 const lastFilters = new Map<number, CatalogFilters>()
 const lastQueries = new Map<number, string>()
+const viewerKey = (owner: number, restricted: boolean, admin: boolean) => owner + ':' + Number(restricted) + ':' + Number(admin) + ':'
 const filterKey = (owner: number, restricted: boolean, admin: boolean, missingCovers: boolean, q: string, filters: CatalogFilters): string =>
-  JSON.stringify([owner, restricted, admin, missingCovers, q, filters.year, filters.sort, filters.include, filters.exclude, filters.maxEps, filters.finished])
+  viewerKey(owner, restricted, admin) + JSON.stringify([missingCovers, q, filters.year, filters.sort, filters.include, filters.exclude, filters.maxEps, filters.finished])
 
 function readBookmark(key: string): CatalogBookmark | null {
   try {
@@ -93,11 +95,8 @@ function CatalogPagination({ direction, busy, disabled, failure, onLoad }: {
   </div>
 }
 
-function CatalogCoverPreview({ item, trigger, onClose }: { item: CatalogItem; trigger: HTMLButtonElement; onClose: () => void }): JSX.Element {
+function CatalogCoverPreview({ item, trigger, onClose, scope }: { scope: string; item: CatalogItem; trigger: HTMLButtonElement; onClose: () => void }): JSX.Element {
   const dialog = useRef<HTMLDialogElement>(null)
-  const { src, referrerPolicy } = coverImageProps(item.cover)
-  const original = src.replace(/^\/api\/cover\/r\/\d{2,4}\/(?=pic\/cover\/l\/)/, '/api/cover/')
-  const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>(original ? 'loading' : 'error')
   // 以当前封面的比例固定预览框，原图的像素尺寸不会重新撑大弹窗
   const [aspect] = useState(() => {
     const image = trigger.querySelector('img')
@@ -124,14 +123,7 @@ function CatalogCoverPreview({ item, trigger, onClose }: { item: CatalogItem; tr
         if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose()
       }}>
       <div className="catalog-cover-frame" style={{ aspectRatio: aspect, width: `min(900px, calc(100vw - 52px), calc(${aspect * 100}svh - ${aspect * 52}px))` }}>
-        {original && <img src={original} referrerPolicy={referrerPolicy} alt={`${title} 封面`} hidden={imageState !== 'ready'}
-          onLoad={event => {
-            const image = event.currentTarget
-            if (typeof image.decode !== 'function') { setImageState('ready'); return }
-            void image.decode().then(() => setImageState('ready'), () => setImageState('error'))
-          }} onError={() => setImageState('error')} />}
-        {imageState === 'loading' && <div className="catalog-cover-message" role="status"><Spinner size={24} />正在加载封面…</div>}
-        {imageState === 'error' && <p className="catalog-cover-message" role="alert">封面加载失败</p>}
+        <CatalogCover scope={scope} raw={item.cover} id={item.bgmId} role="preview" title={title + ' 封面'} />
       </div>
       <button type="button" className="catalog-cover-close" onClick={onClose} aria-label="关闭封面预览" autoFocus><Ic name="x" cls="ic" /></button>
     </dialog>, document.body,
@@ -151,6 +143,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const owner = user?.id ?? 0
   const restricted = user?.restrictedCatalog === true
   const adminRole = user?.admin === true
+  const coverScope = viewerKey(owner, restricted, adminRole)
   const [missingCovers, setMissingCovers] = useState(false)
   const bookmarkKey = authReady && !authError ? `mapletools-catalog-position-v1:${user?.id ?? 'guest'}` : null
   const [offer, setOffer] = useState<{ key: string; bookmark: CatalogBookmark | null } | null>(null)
@@ -175,7 +168,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   useEffect(() => { setLocator(current => current?.key === viewKey ? current : null) }, [viewKey])
   const [admin, setAdmin] = useState(false)
   const [details, setDetails] = useState<{ id: number; owner: number } | null>(null)
-  const [coverPreview, setCoverPreview] = useState<{ item: CatalogItem; owner: number; trigger: HTMLButtonElement } | null>(null)
+  const [coverPreview, setCoverPreview] = useState<{ item: CatalogItem; scope: string; trigger: HTMLButtonElement } | null>(null)
   useEffect(() => { setDetails(null); setCoverPreview(null) }, [user?.id])
   const [editing, setEditing] = useState<CatalogItem | null>(null)
   const [relatedId, setRelatedId] = useState<number | null>(null)
@@ -188,7 +181,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const [failures, setFailures] = useState<PageFailures>({ key: '' })
   const stale = range.key !== viewKey
   const currentFailures: Partial<PageFailures> = failures.key === viewKey ? failures : {}
-  const items = stale && (missingCovers || currentFailures.first) ? EMPTY_WINDOW.items : range.items
+  const items = stale && (!range.key.startsWith(coverScope) || missingCovers || currentFailures.first) ? EMPTY_WINDOW.items : range.items
   const controller = useRef<AbortController | null>(null)
   const resumedView = useRef<string | null>(null)
   const beforeRef = useRef<HTMLDivElement>(null)
@@ -450,7 +443,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
       {locator?.key === viewKey && <CatalogLocateDialog filters={filters} missingCovers={missingCovers} query={q} trigger={locator.trigger}
         onLocate={locate} onClose={() => setLocator(null)} failureReason={catalogFailureReason} />}
-      {coverPreview && coverPreview.owner === owner && <CatalogCoverPreview item={coverPreview.item} trigger={coverPreview.trigger} onClose={() => setCoverPreview(null)} />}
+      {coverPreview && coverPreview.scope === coverScope && <CatalogCoverPreview scope={coverScope} item={coverPreview.item} trigger={coverPreview.trigger} onClose={() => setCoverPreview(null)} />}
       {details && details.owner === (user?.id ?? 0) && <CatalogDetailsDialog
         key={`${details.owner}:${details.id}`} id={details.id} onClose={() => setDetails(null)}
         canTrack={track.canTrack} tracked={track.tracked.has(details.id)} trackError={track.error ? `追番 · ${track.error}` : null}
@@ -495,7 +488,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
         </div>
         {fan.length > 0 && (
           <div className="catalog-fan" aria-hidden="true">
-            {fan.map((item) => <img key={item.bgmId} src={coverUrl(item.cover, item.bgmId)} alt="" decoding="async" fetchPriority="low" draggable={false} />)}
+            {fan.map((item) => <CatalogCover key={item.bgmId} scope={coverScope} raw={item.cover} id={item.bgmId} role="fan" />)}
           </div>
         )}
       </header>
@@ -524,6 +517,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
         onAdd={item => { if (!track.tracked.has(item.bgmId)) track.toggle(asCalendarItem(item), 0, 'plan') }} onClose={() => setRelatedId(null)} />}
       {editing && (
         <CatalogEditDialog
+          scope={coverScope}
           item={editing}
           onSaved={(next) => {
             // 只有手改过的标签是完整列表（索引标签回给前端时截了前 6 个），据此判断；改了标签可能不再符合题材条件：原地拿掉这一张，不重读目录，免得丢滚动位置
@@ -569,6 +563,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
           <Poster
             key={item.bgmId}
             item={asCalendarItem(item)}
+            coverScope={coverScope}
             deferCover={deferCover}
             weekday={0}
             canTrack={track.canTrack}
@@ -576,7 +571,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
             onToggle={(i, w) => track.toggle(i, w, 'plan')}
             watch={item.shared ? undefined : posterWatch}
             meta={metaOf(item)}
-            onCoverPreview={trigger => setCoverPreview({ item, owner, trigger })}
+            onCoverPreview={trigger => setCoverPreview({ item, scope: coverScope, trigger })}
             onDetails={() => setDetails({ id: item.bgmId, owner: user?.id ?? 0 })}
             located={!stale && range.jump?.locate && range.jump.id === item.bgmId}
             details={item.tags.length > 0 ? <div className="catalog-tags">{[...new Set(item.tags)].map(tag => <span key={tag}>{tag}</span>)}</div> : undefined}

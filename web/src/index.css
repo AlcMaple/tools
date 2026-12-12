@@ -696,3 +696,27 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
   .download-actions .btn, .download-choices button, .download-text { min-height: 40px; display: inline-flex; align-items: center; }
   .download-choices button { padding-inline: 9px; }
 }
+
+.catalog-art {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 8px;
+  font-size: 12px; line-height: 1.35; color: var(--teal);
+}
+.dlg-cover-btn .catalog-art { position: relative; overflow: hidden; gap: 4px; }
+.catalog-art[data-state="loading"] {
+  background: linear-gradient(115deg, #ebeae7 24%, #f6f5f2 48%, #ebeae7 72%);
+}
+.catalog-art[data-state="recovering"] { background: #eaf3f1; }
+.catalog-art[data-state="failed"] { color: #945049; background: #f8edeb; padding-bottom: 40px; }
+.catalog-art-retry {
+  position: absolute; z-index: 2; left: 50%; top: calc(50% + 10px);
+  transform: translateX(-50%); width: max-content; min-width: 64px; height: 40px;
+  background: transparent; border: 0; color: var(--teal); font-size: 13px;
+  text-decoration: underline; text-underline-offset: 4px; cursor: pointer;
+}
+.catalog-art-retry:focus-visible { outline: 2px solid var(--teal); border-radius: 8px; }
+.catalog-art-retry:active { opacity: .65; }
+.catalog-art[data-state="loading"]::after {
+  content: ''; width: 5px; height: 5px; border-radius: 50%;
+  background: #b6b4b0; box-shadow: -11px 0 #cac8c4, 11px 0 #cac8c4;
+}
