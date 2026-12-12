@@ -3,6 +3,7 @@ import { cloudDownload, cloudDownloadKey, completeEpisodeFiles, coverageLabel, D
   MAX_DOWNLOAD_EPISODES, type DownloadGroup, type DownloadLink, type DownloadPanelData, type DownloadResults, type DownloadSearch, type ManualDownloads, type Release } from '../shared/catalog-downloads'
 import { DownloadConflict, fetchDownloadReleases, fetchManualDownloads, saveManualDownloads } from './api'
 import { EpisodeArchiveAction, EpisodeLinksEditor } from './CatalogEpisodeDownloads'
+import { useDownloadDraft, type DownloadExit } from './DownloadExit'
 import { Ic, Spinner } from './SketchIcon'
 
 const GROUPS: Record<DownloadGroup, { label: string; description?: string }> = {
@@ -47,13 +48,17 @@ function DownloadRow({ release, onEdit }: { release: Release; onEdit?: () => voi
   </li>
 }
 
-function LinkEditor({ initial, eps, exists, onCancel, onSave }: {
-  initial: DownloadLink; eps: number; exists: boolean; onCancel: () => void; onSave: (link: DownloadLink | null) => Promise<void>
+function LinkEditor({ exit, initial, eps, exists, onCancel, onSave }: {
+  exit: DownloadExit; initial: DownloadLink; eps: number; exists: boolean; onCancel: () => void; onSave: (link: DownloadLink | null) => Promise<void>
 }): JSX.Element {
   const [draft, setDraft] = useState(initial)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
+  useDownloadDraft(exit, Object.keys({ ...initial, ...draft }).some(key => {
+    const field = key as keyof DownloadLink
+    return (draft[field] ?? '') !== (initial[field] ?? '')
+  }), busy)
   const coverageHintId = useId()
   async function submit(link: DownloadLink | null): Promise<void> {
     setBusy(true)
@@ -165,7 +170,7 @@ function DownloadKeywordSearch({ id, search, onSearch }: { id: number; search?: 
   </div>
 }
 
-export function CatalogDownloads({ id, season }: { id: number; season?: string }): JSX.Element {
+export function CatalogDownloads({ id, season, exit }: { exit: DownloadExit; id: number; season?: string }): JSX.Element {
   const [manual, setManual] = useState<DownloadPanelData | null>(null)
   const [manualError, setManualError] = useState('')
   const [garden, setGarden] = useState<DownloadResults | null>(null)
@@ -242,7 +247,7 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
     } catch (e) {
       if (e instanceof DownloadConflict) {
         try { setManual(await fetchManualDownloads(id, controller.current!.signal, season)) }
-        catch (readError) { setManual(null); setManualError((readError as Error).message) }
+        catch (readError) { setManualError((readError as Error).message) }
       }
       throw e
     }
@@ -269,13 +274,13 @@ export function CatalogDownloads({ id, season }: { id: number; season?: string }
     }
     return releases
   }, [manual?.episodePlan])
-  if (editing && manual) return <LinkEditor initial={editing} eps={manual.episodePlan?.total ?? manual.episodes} exists={manual.links.some(l => l.id === editing.id)} onCancel={() => setEditing(null)} onSave={async link => {
+  if (editing && manual) return <LinkEditor exit={exit} initial={editing} eps={manual.episodePlan?.total ?? manual.episodes} exists={manual.links.some(l => l.id === editing.id)} onCancel={() => exit.request(() => setEditing(null))} onSave={async link => {
     const links = !link ? manual.links.filter(l => l.id !== editing.id) : manual.links.some(l => l.id === editing.id)
       ? manual.links.map(l => l.id === editing.id ? link : l) : [...manual.links, link]
     await save({ revision: manual.revision, links })
   }} />
-  if (editingPlan && manual) return <EpisodeLinksEditor initial={manual.episodePlan ?? { total: Math.max(1, Math.min(MAX_DOWNLOAD_EPISODES, manual.episodes || 12)), links: {}, infer: true }}
-    onCancel={() => setEditingPlan(false)} onSave={episodePlan => save({ revision: manual.revision, links: manual.links, episodePlan })} />
+  if (editingPlan && manual) return <EpisodeLinksEditor exit={exit} initial={manual.episodePlan ?? { total: Math.max(1, Math.min(MAX_DOWNLOAD_EPISODES, manual.episodes || 12)), links: {}, infer: true }}
+    onCancel={() => exit.request(() => setEditingPlan(false))} onSave={episodePlan => save({ revision: manual.revision, links: manual.links, episodePlan })} />
   const discovered = new Map(mergePages([...(ani?.items ?? []), ...(garden?.items ?? [])], mikan?.items ?? []).map(r => [r.id, r]))
   const supplied = manual?.links.map(link => {
     const share = cloudDownload(link.url, link.code)

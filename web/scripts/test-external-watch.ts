@@ -5,17 +5,51 @@ import { createRequire } from 'node:module'
 import { randomBytes, scryptSync } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { externalWatchResolver, externalWatchUrl } from '../shared/external-watch'
+import { createWatchPreview, externalWatchResolver, externalWatchUrl } from '../shared/external-watch'
 import type { CalendarWeekday } from '../server/bgm/calendar'
 import { createAgentUiFixture, fixtureBrowserEnv } from './agent-ui-fixture'
 import type { CatalogDetails, CatalogResult } from '../src/api'
 
 const infer = (links: Record<string, string>, episode: number): string | null => externalWatchResolver(links)(episode)?.url ?? null
+const watch = (id: number) => `https://v2.example.test:8080/watch?v=${id}`
+const split = { 1: watch(25337), 2: watch(25336), 6: watch(90534) }
+assert.deepEqual([3, 4, 5, 7].map(n => infer(split, n)), [25335, 25334, 25333, 90535].map(watch))
+assert.equal(infer({ 1: watch(25337) }, 2), watch(25338))
+assert.equal(infer({ 1: 'https://example.test/watch?ep=1' }, 2), 'https://example.test/watch?ep=2')
+assert.equal(infer({ 1: 'https://example.test/play/123?candidate=4' }, 2), null)
+assert.equal(infer({ 1: 'https://example.test/%23/009?ts=1700000000' }, 2), 'https://example.test/%23/010?ts=1700000000')
+assert.equal(infer({ 1: 'https://example.test/watch?note=x?ep=1' }, 2), null)
+assert.equal(infer({ 1: watch(100), 5: watch(108) }, 3), watch(104))
+assert.equal(infer({ 1: watch(100), 2: watch(97) }, 3), watch(94))
+const batches = { 1: watch(100), 2: watch(101), 6: watch(800), 7: watch(798), 11: watch(3000), 12: watch(3005) }
+const previewEdits = createWatchPreview()
+let draft: Record<string, string> = {}
+for (const key of [11, 2, 12, 6, 1, 7] as const) {
+  draft = { ...draft, [key]: batches[key] }
+  previewEdits(draft)
+}
+for (const edit of [draft, { ...draft, 6: 'https://' }, { ...draft, 6: watch(820) }, { ...draft, 6: '' }, {}, split]) {
+  const edited = previewEdits(edit)
+  const fresh = externalWatchResolver(edit)
+  for (let n = 1; n <= 14; n++) assert.deepEqual(edited(n), fresh(n))
+}
+for (const samples of [batches, Object.fromEntries(Object.entries(batches).reverse())]) {
+  assert.deepEqual([5, 8, 10, 13].map(n => infer(samples, n)), [104, 796, 792, 3010].map(watch))
+}
+for (const middle of [watch(500), 'https://', 'https://other.test/009']) {
+  const changed = { ...batches, 6: middle }
+  assert.equal(infer(changed, 5), watch(104))
+  assert.equal(infer(changed, 13), watch(3010))
+}
+assert.equal(infer({ ...split, 6: 'https://other.test/009' }, 7), 'https://other.test/010')
+for (const tail of ['?token=123', '?timestamp=1700000000', '/123?sig=abc', '/%23', '/1700000000', '/token/123', '?year=2026', '/1080p']) {
+  assert.equal(infer({ 1: 'https://v2.example.test:8080' + tail }, 2), null, tail)
+}
 assert.equal(infer({ 1: 'https://example.test/play/001' }, 12), 'https://example.test/play/012')
 assert.equal(infer({ 1: 'https://example.test/1/1' }, 2), null, 'AMBIGUOUS_SINGLE_SAMPLE_MUST_NOT_GUESS')
 assert.equal(infer({ 1: 'https://example.test/1/1', 2: 'https://example.test/1/2', 3: 'https://example.test/1/3' }, 12), 'https://example.test/1/12')
 assert.equal(infer({ 1: 'https://example.test/ep101', 2: 'https://example.test/ep104', 3: 'https://example.test/ep107' }, 4), 'https://example.test/ep110')
-assert.equal(infer({ 1: 'https://example.test/1', 2: 'https://example.test/2', 3: 'https://example.test/6' }, 4), null, 'INCONSISTENT_SAMPLES_MUST_STOP_INFERENCE')
+assert.equal(infer({ 1: 'https://example.test/1', 2: 'https://example.test/2', 3: 'https://example.test/6' }, 4), 'https://example.test/7', 'NEW_SEGMENT_STARTS_AT_CONFLICT')
 assert.equal(infer({ 1: 'https://example.test/a', 2: 'https://example.test/b' }, 3), null)
 assert.equal(infer({ 1: 'https://example.test/01', 2: 'https://example.test/02', 3: '' }, 3), null, 'INTENTIONALLY_EMPTY_EPISODE_MUST_STAY_EMPTY')
 assert.equal(infer({ 1: 'https://example.test/01', 2: 'https://example.test/02', 3: 'https://other.test/special' }, 3), 'https://other.test/special')
@@ -157,7 +191,16 @@ try {
   assert.equal((await request('/api/catalog/101/external-watch/4', bob)).status, 404)
   assert.equal((await request('/api/catalog/101/external-watch/7', bob)).headers.get('location'), 'https://example.test/show/113', 'SAVED_EXAMPLES_MUST_RECALCULATE_LATER_EPISODES')
   const after = await revised.json() as typeof config
-  const overridden = await put(alice, { ...after, links: { ...after.links, 4: 'https://example.test/special' } })
+  const segmented = await put(alice, { ...after, links: { ...split, 4: '' } })
+  assert.equal(segmented.status, 200)
+  const reopened = await (await request(get, alice)).json() as typeof initial
+  assert.deepEqual(reopened.links, { ...split, 4: '' })
+  const preview = externalWatchResolver(reopened.links)
+  for (const n of [1, 3, 4, 6, 7]) {
+    assert.equal(preview(n)?.kind, n === 4 ? undefined : n === 1 || n === 6 ? 'manual' : 'inferred')
+    assert.equal((await request('/api/catalog/101/external-watch/' + n, bob)).headers.get('location'), preview(n)?.url ?? null)
+  }
+  const overridden = await put(alice, { ...reopened, links: { ...after.links, 4: 'https://example.test/special' } })
   assert.equal(overridden.status, 200)
   assert.equal((await request('/api/catalog/101/external-watch/4', bob)).headers.get('location'), 'https://example.test/special')
   assert.equal((await request('/api/catalog/101/external-watch/7', bob)).status, 404, 'IRREGULAR_OVERRIDE_MUST_NOT_CREATE_WRONG_GUESSES')

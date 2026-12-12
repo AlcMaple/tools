@@ -172,6 +172,8 @@ if (process.argv.includes('--serve')) {
       assert.deepEqual(lookups.slice(start).map(u => [u.pathname, u.searchParams.get('source') ?? 'manual', u.searchParams.get('season')]).sort(),
         ['ani', 'garden', 'manual', 'mikan'].map(source => [`/api/catalog/${id}/downloads`, source, options.seasonKey ?? null]))
       await page.keyboard.press('Escape')
+      assert(await panel.isVisible())
+      await panel.getByRole('button', { name: '关闭下载资源' }).click()
       await panel.waitFor({ state: 'detached' })
       assert(await (options.returnTo ?? button).evaluate(el => el === document.activeElement), '关闭后焦点应回到卡片上的触发入口')
     }
@@ -323,6 +325,8 @@ if (process.argv.includes('--serve')) {
     assert.deepEqual(lookups.slice(beforeKeywords).map(url => [url.searchParams.get('source'), url.searchParams.get('page'), url.searchParams.getAll('keyword')]),
       [['garden', '1', customTerms], ['garden', '2', customTerms], ['garden', '1', []]])
     await page.keyboard.press('Escape')
+    assert(await dialog.isVisible())
+    await dialog.getByRole('button', { name: '关闭下载资源' }).click()
     await dialog.waitFor({ state: 'detached' })
     console.log('PASS browser keyword display, edit, explicit search, pagination and reset on mobile')
 
@@ -401,6 +405,23 @@ if (process.argv.includes('--serve')) {
     await page.setViewportSize({ width: 360, height: 740 })
     await dialog.getByLabel('发布名称').fill('手工合集')
     await dialog.getByLabel('链接地址').fill('https://example.org/season.zip')
+    const address = dialog.getByLabel('链接地址')
+    await address.scrollIntoViewIfNeeded()
+    const rect = await address.boundingBox()
+    assert(rect)
+    await page.mouse.move(rect.x + 10, rect.y + rect.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(1, 1, { steps: 10 })
+    await page.mouse.up()
+    await page.mouse.click(1, 1)
+    await page.keyboard.press('Escape')
+    assert.equal(await address.inputValue(), 'https://example.org/season.zip')
+    for (const name of ['返回简介', '关闭下载资源', '取消']) {
+      await dialog.getByRole('button', { name, exact: true }).click()
+      await page.getByText('有未保存的修改，要放弃吗？').waitFor()
+      await page.getByRole('button', { name: '继续编辑' }).click()
+      assert.equal(await address.inputValue(), 'https://example.org/season.zip')
+    }
     await dialog.getByRole('button', { name: '整季合集' }).click()
     if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'downloads-mobile.png') })
     await dialog.getByRole('button', { name: '保存链接' }).click()
@@ -428,6 +449,14 @@ if (process.argv.includes('--serve')) {
     assert.equal(await dialog.getByText('手工修订版', { exact: true }).count(), 0)
     assert.equal(await season.getByRole('listitem').count(), 1)
     await dialog.getByRole('button', { name: '逐集设置下载' }).click()
+    await dialog.locator('#download-episode-1').fill(fileUrl(1))
+    await dialog.getByRole('button', { name: '返回', exact: true }).click()
+    await page.getByRole('button', { name: '放弃修改' }).click()
+    await dialog.waitFor({ state: 'detached' })
+    await more.click()
+    await menuDownload.click()
+    await dialog.getByRole('button', { name: '逐集设置下载' }).click()
+    assert.equal(await dialog.locator('#download-episode-1').inputValue(), '')
     await dialog.getByLabel('总集数').fill('250')
     await dialog.locator('#download-episode-1').fill(fileUrl(1))
     await dialog.locator('#download-episode-2').fill(fileUrl(2))
@@ -648,6 +677,8 @@ if (process.argv.includes('--serve')) {
 
     const episodePlan = { total: 12, links: { 2: fileUrl(2), 3: fileUrl(3) }, infer: true }
     assert.equal(episodeDownloadResolver(episodePlan)(1)?.url, fileUrl(1))
+    assert.equal(episodeDownloadResolver({ ...episodePlan, links: { 1: fileUrl(1) } })(2), null)
+    assert.equal(episodeDownloadResolver({ ...episodePlan, infer: false })(1), null)
     assert.equal(episodeDownloadResolver({ ...episodePlan, links: { 1: `${fileUrl(1)}?signature=one`, 2: `${fileUrl(2)}?signature=two` } })(3), null)
     assert.equal(episodeDownloadResolver({ ...episodePlan, links: { ...episodePlan.links, 4: '' } })(4), null)
     assert.equal(completeEpisodeFiles({ ...empty, episodePlan: { ...episodePlan, links: { ...episodePlan.links, 4: fileUrl(1) } } }, 3), null)

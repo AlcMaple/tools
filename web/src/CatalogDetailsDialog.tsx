@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { coverImageProps, fetchCatalogDetails, type CatalogDetails, type CatalogItem } from './api'
 import { Ic, Spinner } from './SketchIcon'
+import { useDownloadExit } from './DownloadExit'
 import { CatalogDownloads } from './CatalogDownloads'
 import { CatalogDialog } from './CatalogDialog'
 import { SharedAnimeEditor } from './SharedAnimeEditor'
@@ -21,6 +22,7 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
   const { user } = useAuth()
   const [detail, setDetail] = useState<CatalogDetails | null>(null)
   const [error, setError] = useState('')
+  const exit = useDownloadExit()
   const [downloads, setDownloads] = useState(false)
   const [editingShared, setEditingShared] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -45,16 +47,17 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
   return (
     <CatalogDialog section={downloads ? '下载资源' : '作品简介'} title={item ? item.nameCn || item.name : '作品资料'}
       meta={item && [item.date, item.eps > 0 ? `${item.eps} 集` : '', item.score > 0 ? `★ ${item.score.toFixed(1)}` : '', item.shared ? '用户补充' : ''].filter(Boolean).join(' · ')}
-      busy={!detail && !error} onClose={onClose} actions={<>
+      busy={!detail && !error} onClose={downloads ? () => exit.request(onClose) : onClose} actions={<>
         {trackError && <p className="catalog-details-status" role="alert">{trackError}</p>}
         {item && !downloads && <>
           {onWatch && !item.shared && <button type="button" className="btn btn-primary" onClick={() => onWatch(item)}><Ic name="play" cls="ic ic-sm" />{canTrack ? '观看' : '登录后观看'}</button>}
           {canTrack && onTrack && <button type="button" className="btn" disabled={tracked} onClick={() => onTrack(item)}>{tracked ? '已在追番' : '加入想看'}</button>}
           {item.shared?.canEdit && <button type="button" className="btn" onClick={() => setEditingShared(true)}><Ic name="pencil" cls="ic ic-sm" />编辑公开资料</button>}
         </>}
-        {item && <button type="button" className="btn" onClick={() => setDownloads(open => !open)}><Ic name={downloads ? 'back' : 'download'} cls="ic ic-sm" />{downloads ? '返回简介' : '下载资源'}</button>}
+        {item && <button type="button" className="btn" onClick={() => downloads ? exit.request(() => setDownloads(false)) : setDownloads(true)}><Ic name={downloads ? 'back' : 'download'} cls="ic ic-sm" />{downloads ? '返回简介' : '下载资源'}</button>}
       </>}>
-        {downloads && item ? <CatalogDownloads id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <div className={cover ? 'shared-anime-cover' : undefined}>
+        {exit.confirmation}
+        {downloads && item ? <CatalogDownloads exit={exit} id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <div className={cover ? 'shared-anime-cover' : undefined}>
           {cover && <img className="dlg-cover shared-anime-cover-thumb" alt="公开封面" {...cover} />}
           <div>
             {(originalTitle || detail.aliases.length > 0) && <dl className="catalog-details-names">

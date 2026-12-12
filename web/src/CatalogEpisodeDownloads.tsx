@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { episodeDownloadResolver, MAX_DOWNLOAD_EPISODES, type EpisodeDownloadPlan } from '../shared/catalog-downloads'
 import { DownloadConflict, requestEpisodeArchiveUrl } from './api'
+import { useDownloadDraft, type DownloadExit } from './DownloadExit'
 import { Ic } from './SketchIcon'
 
 const PAGE_SIZE = 20
 
-export function EpisodeLinksEditor({ initial, onSave, onCancel }: {
+export function EpisodeLinksEditor({ exit, initial, onSave, onCancel }: {
+  exit: DownloadExit
   initial: EpisodeDownloadPlan
   onSave: (plan: EpisodeDownloadPlan | null) => Promise<void>
   onCancel: () => void
@@ -16,6 +18,9 @@ export function EpisodeLinksEditor({ initial, onSave, onCancel }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
+  const original = useRef(initial).current
+  useDownloadDraft(exit, plan.total !== original.total || plan.infer !== original.infer
+    || JSON.stringify(plan.links) !== JSON.stringify(original.links), busy)
   const count = Math.max(1, Math.min(Math.trunc(plan.total) || 1, MAX_DOWNLOAD_EPISODES))
   const lastPage = Math.floor((count - 1) / PAGE_SIZE)
   const shownPage = Math.min(page, lastPage)

@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, ty
 import { createPortal } from 'react-dom'
 import { useAuth } from './auth'
 import { isCatalogAnimeId } from '../shared/shared-anime'
+import { useDownloadExit } from './DownloadExit'
 import { CatalogDownloads } from './CatalogDownloads'
 import { Ic } from './SketchIcon'
 
@@ -41,9 +42,9 @@ export function CatalogDialog({ section, title, meta, busy, children, actions, t
   return createPortal(
     <dialog ref={dialog} className={`dlg catalog-details${className ? ` ${className}` : ''}`} aria-labelledby={titleId}
       onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}
-      onCancel={e => { e.preventDefault(); onClose() }}
+      onCancel={e => { e.preventDefault(); if (section !== '下载资源') onClose() }}
       onClick={e => {
-        if (e.target !== e.currentTarget) return
+        if (section === '下载资源' || e.target !== e.currentTarget) return
         const r = e.currentTarget.getBoundingClientRect()
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) onClose()
       }}>
@@ -70,8 +71,10 @@ export function CatalogDownloadDialog({ id, title, season, trigger, onClose }: D
   trigger: HTMLButtonElement
   onClose: () => void
 }): JSX.Element {
-  return <CatalogDialog section="下载资源" title={title} trigger={trigger} onClose={onClose}>
-    <CatalogDownloads key={`${id}:${season ?? ''}`} id={id} season={season} />
+  const exit = useDownloadExit()
+  return <CatalogDialog section="下载资源" title={title} trigger={trigger} onClose={() => exit.request(onClose)}>
+    {exit.confirmation}
+    <CatalogDownloads exit={exit} key={`${id}:${season ?? ''}`} id={id} season={season} />
   </CatalogDialog>
 }
 

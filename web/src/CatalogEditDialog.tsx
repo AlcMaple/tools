@@ -42,6 +42,7 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
   const [error, setError] = useState('')
   const [coverEditing, setCoverEditing] = useState(false)
   const [coverUrlDraft, setCoverUrlDraft] = useState('')
+  const externalTrigger = useRef<HTMLButtonElement>(null)
   const [externalEditing, setExternalEditing] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const edited = item.edited ?? { nameCn: false, tags: false, cover: false }
@@ -154,12 +155,12 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
           </div>
         </div>
 
-        <button type="button" className="btn btn-sm btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>{EXTERNAL_WATCH_EDIT_LABEL}</button>
+        <button ref={externalTrigger} type="button" className="btn btn-sm btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>{EXTERNAL_WATCH_EDIT_LABEL}</button>
         <p className={`form-note err catalog-edit-err${error ? '' : ' is-empty'}`} aria-live="polite">{error || ' '}</p>
         <button type="button" className="btn btn-primary btn-block" disabled={!!busy} onClick={save}>{busy === 'text' ? '保存中…' : '保存'}</button>
       </div>
     </div>
-    {externalEditing && <CatalogExternalWatch bgmId={item.bgmId} title={item.nameCn || item.name} onClose={() => setExternalEditing(false)} />}
+    {externalEditing && <CatalogExternalWatch bgmId={item.bgmId} title={item.nameCn || item.name} onClose={() => { setExternalEditing(false); externalTrigger.current?.focus({ preventScroll: true }) }} />}
     </>
   )
 }

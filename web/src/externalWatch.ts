@@ -76,10 +76,13 @@ export function publishCatalogEpisodes(id: number, eps: number): void {
   window.dispatchEvent(new CustomEvent(CATALOG_EPISODES_EVENT, { detail: { id, eps } }))
 }
 
+export class ExternalWatchConflict extends Error {}
+
 async function configRequest(id: number, init: RequestInit, season?: string): Promise<ExternalWatchResult> {
   const query = season ? `?season=${encodeURIComponent(season)}` : ''
   const response = await fetchApi(`/api/catalog/${id}/external-watch${query}`, init, 15_000)
   const body = await response.json().catch(() => null) as (ExternalWatchResult & { error?: string }) | null
+  if (response.status === 409) throw new ExternalWatchConflict(body?.error || '链接已被其他管理员修改')
   if (!response.ok) throw new Error(body?.error || `观看链接请求失败（HTTP ${response.status}）`)
   if (!body || typeof body.revision !== 'string' || !Number.isSafeInteger(body.total) || !body.links || typeof body.links !== 'object' || Array.isArray(body.links)) throw new Error('观看链接数据格式不正确')
   if (typeof body.catalogEpisodes === 'number') publishCatalogEpisodes(id, body.catalogEpisodes)

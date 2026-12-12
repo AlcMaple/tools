@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { EXTERNAL_WATCH_MAX_EPISODES, EXTERNAL_WATCH_MAX_URL_LENGTH, externalWatchResolver, externalWatchUrl, type ExternalWatchConfig } from '../shared/external-watch'
-import { fetchExternalWatch, saveExternalWatch } from './externalWatch'
+import { EXTERNAL_WATCH_MAX_EPISODES, EXTERNAL_WATCH_MAX_URL_LENGTH, createWatchPreview, externalWatchUrl, type ExternalWatchConfig } from '../shared/external-watch'
+import { ExternalWatchConflict, fetchExternalWatch, saveExternalWatch } from './externalWatch'
 import { Ic, Spinner } from './SketchIcon'
 import { toast } from './Toast'
 
@@ -35,6 +35,7 @@ export function ExternalWatchEditButton({ bgmId, title, season, onCover = false 
 }
 
 export function CatalogExternalWatch({ bgmId, title, season, onClose }: ExternalWatchTarget & { onClose: () => void }): JSX.Element {
+  const baseline = useRef<ExternalWatchConfig | null>(null)
   const [config, setConfig] = useState<ExternalWatchConfig | null>(null)
   const [total, setTotal] = useState('')
   const [page, setPage] = useState(0)
@@ -42,11 +43,13 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const links = config?.links
-  const resolve = useMemo(() => externalWatchResolver(links ?? {}), [links])
+  const preview = useMemo(createWatchPreview, [])
+  const resolve = useMemo(() => preview(links ?? {}), [preview, links])
 
   useEffect(() => {
     const controller = new AbortController()
     fetchExternalWatch(bgmId, controller.signal, season).then(value => {
+      baseline.current = value
       setConfig(value)
       setTotal(String(value.total))
       setError(value.episodeWarning ?? '')
@@ -72,12 +75,36 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
     setBusy(true); setError('')
     try {
       const saved = await saveExternalWatch(bgmId, { ...config, total: value }, season)
-      setConfig(saved)
-      setError(saved.episodeWarning ?? '')
       const keptIndex = !saved.episodeWarning && saved.catalogEpisodes !== undefined && saved.catalogEpisodes !== value
-      toast(keptIndex ? '在线观看设置已保存，作品详情沿用 Bangumi 集数' : '在线观看设置已保存')
+      onClose()
+      toast(saved.episodeWarning ? `在线观看设置已保存，${saved.episodeWarning}` : keptIndex ? '在线观看设置已保存，作品详情沿用 Bangumi 集数' : '在线观看设置已保存')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '保存失败')
+      const base = baseline.current
+      if (!(reason instanceof ExternalWatchConflict) || !base) {
+        setError(reason instanceof Error ? reason.message : '保存失败')
+        return
+      }
+      try {
+        const latest = await fetchExternalWatch(bgmId, new AbortController().signal, season)
+        const merged = { ...latest.links }
+        const conflicts: string[] = []
+        // 只重放本地相对打开时的改动，不能把他人刚补的集数整包覆盖
+        for (const key of new Set([...Object.keys(base.links), ...Object.keys(config.links)])) {
+          const local = config.links[key]
+          if (local === base.links[key]) continue
+          if (merged[key] !== base.links[key] && merged[key] !== local) conflicts.push(`第 ${key} 集`)
+          if (local === undefined) delete merged[key]
+          else merged[key] = local
+        }
+        if (value === base.total) setTotal(String(latest.total))
+        else if (latest.total !== base.total && latest.total !== value) conflicts.push('总集数')
+        baseline.current = latest
+        setConfig({ ...latest, links: merged })
+        const detail = conflicts.length ? `，${conflicts.slice(0, 3).join('、')}${conflicts.length > 3 ? '等' : ''}有冲突，保留了你的输入` : ''
+        setError(`其他管理员已修改链接，已合并最新内容${detail}，请核对后再保存`)
+      } catch (readError) {
+        setError(`链接版本冲突，读取最新内容失败：${readError instanceof Error ? readError.message : String(readError)}`)
+      }
     } finally { setBusy(false) }
   }
 
