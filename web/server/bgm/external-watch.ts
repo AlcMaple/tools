@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EXTERNAL_WATCH_MAX_EPISODES, externalWatchResolver, externalWatchUrl, type ExternalWatchConfig, type ExternalWatchResult } from '../../shared/external-watch'
 import { db } from '../db'
+import { changedEpisodes, recordAdminAction } from '../admin-audit'
 import { checkPublicSubjectPage } from './subject-page'
 
 db.exec(`
@@ -78,7 +79,7 @@ export function resolveExternalWatch(id: number, episode: number): string | null
   return externalWatchResolver(JSON.parse(row.links) as Record<string, string>)(episode)?.url ?? null
 }
 
-export function saveExternalWatch(id: number, input: unknown): ExternalWatchConfig {
+export function saveExternalWatch(id: number, input: unknown, actor: number, title: string, defaultTotal: number): ExternalWatchConfig {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ExternalWatchError('链接格式不正确')
   const value = input as Record<string, unknown>
   if (typeof value.revision !== 'string' || value.revision.length > 64 || typeof value.total !== 'number'
@@ -97,11 +98,17 @@ export function saveExternalWatch(id: number, input: unknown): ExternalWatchConf
     links[key] = url
   }
   return db.transaction(() => {
-    const previous = read.get(id) as Row | undefined
-    if ((previous?.revision ?? '') !== value.revision) throw new ExternalWatchError('链接已被其他管理员修改，请重新打开编辑', 409)
+    const previous = readExternalWatch(id, defaultTotal)
+    if (previous.revision !== value.revision) throw new ExternalWatchError('链接已被其他管理员修改，请重新打开编辑', 409)
     const revision = randomUUID()
     write.run(id, revision, total, JSON.stringify(links), Object.values(links).some(Boolean) ? 1 : 0)
-    if (previous?.total !== total) {
+    const episodes = changedEpisodes(previous.links, links)
+    if (episodes || previous.total !== total) {
+      const cleared = !Object.values(links).some(Boolean) && Object.values(previous.links).some(Boolean)
+      const detail = [episodes, previous.total !== total && `总集数：${previous.total} → ${total}`].filter(Boolean).join('；')
+      recordAdminAction(actor, cleared ? 'watch.clear' : 'watch.set', id, title, detail)
+    }
+    if (!previous.revision || previous.total !== total) {
       // 新的外链集数要等本次核验完成才能对目录可见
       db.prepare('DELETE FROM catalog_watch_page_check WHERE bgm_id = ? AND missing = 1').run(id)
       if (totals?.has(id)) totals = undefined

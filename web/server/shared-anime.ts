@@ -5,6 +5,7 @@ import { exactDate } from '../shared/catalog-planning'
 import { sniffCoverMime } from '../shared/cover-image'
 import { SHARED_ANIME_COVER_MAX_BYTES, SHARED_ANIME_COVER_MAX_MB, isSharedAnimeId, type SharedAnime, type SharedAnimeFields } from '../shared/shared-anime'
 import { db } from './db'
+import { recordAdminAction } from './admin-audit'
 import { searchAnimeTable, type AnimeHit } from './bgm/anime-search'
 
 db.exec(`
@@ -196,8 +197,26 @@ export const updateSharedAnime = db.transaction((id: number, uid: number, admin:
   if (revision !== row.revision) throw new SharedAnimeError('资料已更新，请重新打开编辑', 409)
   const values = valuesFor(id, fields)
   update.run(values)
-  if (cover === null) removeCover.run(id)
-  else if (cover) upsertCover.run(id, values.revision, cover.mime, cover.bytes)
+  // 发布者编辑自己的投稿是用户功能，只有代他人管理公开条目时才进管理日志
+  const moderating = admin && row.author_id !== uid
+  const title = fields.title || fields.originalTitle
+  if (moderating) {
+    const changed = [
+      row.name_cn !== fields.title && '中文名', row.name !== fields.originalTitle && '作品原名',
+      row.aliases !== values.aliases && '别名', row.summary !== fields.summary && '简介',
+      row.date !== fields.date && '首播日期', row.end_date !== fields.endDate && '完结日期',
+      row.eps !== fields.episodes && '总集数', row.tags !== values.tags && '公开标签',
+    ].filter(Boolean)
+    if (changed.length) recordAdminAction(uid, 'anime.edit', id, title, changed.join('、'))
+  }
+  if (cover === null) {
+    const removed = removeCover.run(id)
+    if (moderating && removed.changes) recordAdminAction(uid, 'cover.remove', id, title, '公开条目封面')
+  } else if (cover) {
+    const hadCover = moderating && !!coverRevision.get(id)
+    upsertCover.run(id, values.revision, cover.mime, cover.bytes)
+    if (moderating) recordAdminAction(uid, hadCover ? 'cover.update' : 'cover.upload', id, title, '公开条目封面')
+  }
   bumpReaders.run(id)
   version++
   return sharedAnimeData(findSharedAnime(id)!)

@@ -515,6 +515,12 @@ if (process.argv.includes('--serve')) {
     assert.deepEqual((await (await get(104, '?source=ani', { headers: { cookie: member } })).json()).items, [])
     assert.deepEqual(calls.slice(start).map(u => [u.searchParams.get('subject'), u.searchParams.has('include')]), [['104', false]])
     console.log('PASS local calendar, archived season and verified online additions before indexing, hidden works and account-only ID matching')
+    assert.equal((await get(7104, '', { headers: { cookie: member } })).status, 404)
+    const grant = await fixture.originalFetch(fixture.origin + '/api/auth/admins', {
+      method: 'POST', headers: { cookie: admin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedOwner: fixture.alice, changes: [{ id: fixture.bob, restrictedCatalog: true }] }),
+    })
+    assert.equal(grant.status, 200)
     assert.equal((await get(7104, '', { headers: { cookie: member } })).status, 200)
     const add = { ...empty, links: [link] }
     const historySave = await put(7111, add, admin, '?season=2023-07')

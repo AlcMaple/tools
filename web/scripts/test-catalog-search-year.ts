@@ -13,6 +13,7 @@ type Reply = { ready: boolean; total: number; items: CatalogItem[]; locate?: str
 process.env.NODE_ENV = 'test'
 process.env.AGENT_UI_FIXTURE = '1'
 const fixture = await createAgentUiFixture()
+process.env.FEEDBACK_ADMIN_USER_IDS = String(fixture.bob)
 const indexPath = join(process.cwd(), 'data/bgm_index.db')
 const index = new Database(indexPath)
 index.exec('CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY, name TEXT, name_cn TEXT, aliases TEXT, date TEXT, score REAL, tags TEXT, nsfw INTEGER, eps INTEGER, votes INTEGER); CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)')
@@ -137,9 +138,9 @@ if (process.argv.includes('--serve')) {
     const around = await request('', 0, 0, 48, 'date', { around: '[9301]' })
     assert(around.total > firstChoice.total && ids(around).includes(9301) && ids(around).some(id => id !== 9301 && id !== 9302), 'the jump returns neighbors from the original list')
     const { saveCatalogText } = await import('../server/bgm/catalog')
-    saveCatalogText(9301, { nameCn: '茶会秘录', tags: null })
+    saveCatalogText(9301, { nameCn: '茶会秘录', tags: null }, fixture.bob)
     assert.deepEqual(ids(await request('', 0, 0, 48, 'score', { locate: '茶会秘录' })), [9301])
-    saveCatalogText(9301, { nameCn: null, tags: null })
+    saveCatalogText(9301, { nameCn: null, tags: null }, fixture.bob)
     assert.equal((await request('', 0, 0, 48, 'score', { locate: '茶会秘录' })).total, 0)
     console.log('PASS locate: common names, original filters, aliases, renamed titles, guest visibility and surrounding unfiltered cards')
     const reset = new Database(indexPath)

@@ -10,7 +10,7 @@ import { isSharedAnimeId } from '../../shared/shared-anime'
 // - 遇到 429 / 队列冷却当天就停，第二天再接着补，不在惩罚窗口里探测
 // - 结果存 web.db：索引每周整库重建，封面不跟着丢；新入库的番自然排进队尾
 import { randomUUID } from 'node:crypto'
-import { linkSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
@@ -20,6 +20,8 @@ import { Agent, fetch as undiciFetch } from 'undici'
 import '../secrets'
 import { db } from '../db'
 import { isAdminUid } from '../admin'
+import { recordAdminAction } from '../admin-audit'
+import { commitCatalogFile } from '../catalog-file'
 import { dataDir } from '../data-dir'
 import { getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
@@ -200,6 +202,11 @@ export function getCatalogItem(id: number): CatalogItem | null {
   return row ? toItem(row, true) : null
 }
 
+function catalogTitle(id: number): string {
+  const item = getCatalogItem(id)
+  return item?.nameCn || item?.name || '番剧'
+}
+
 // 详情沿用目录可见性和管理员覆写，只按需读取公开归档文本，不经过私人鉴赏材料或在线详情
 export function getCatalogDetails(id: number, restricted: boolean, viewerId?: number, admin = false): { ready: boolean; indexedEpisodes?: number; detail: { item: CatalogItem; aliases: string[]; endDate: string; summary: string; summaryStatus: 'available' | 'empty' | 'unavailable' } | null } {
   if (isSharedAnimeId(id)) {
@@ -245,9 +252,10 @@ db.exec(`
   );
 `)
 let genreRules: Map<string, boolean> | null = null
+const defaultGenreVisible = (tag: string): boolean => !/^\d{4}$/.test(tag)
 function genreVisible(tag: string): boolean {
   genreRules ??= new Map((db.prepare('SELECT tag, visible FROM catalog_genre').all() as { tag: string; visible: number }[]).map((r) => [r.tag, !!r.visible]))
-  return genreRules.get(tag) ?? !/^\d{4}$/.test(tag)
+  return genreRules.get(tag) ?? defaultGenreVisible(tag)
 }
 
 type TagCount = [tag: string, count: number]
@@ -265,12 +273,22 @@ export function listGenresForAdmin(): GenreRow[] {
   return catalogSnapshot(h).genres.restricted.map(([tag, count]) => ({ tag, count, visible: genreVisible(tag) }))
 }
 
-export function saveGenreVisibility(input: unknown): void {
+export function saveGenreVisibility(input: unknown, actor: number): void {
   if (!Array.isArray(input) || input.length > 1000) throw new CatalogEditError('题材列表格式不对')
   const rows = input.map((r: unknown) => r as { tag?: unknown; visible?: unknown })
-  if (rows.some((r) => typeof r.tag !== 'string' || !r.tag.trim() || r.tag.length > 40 || typeof r.visible !== 'boolean')) throw new CatalogEditError('题材列表格式不对')
+  if (rows.some((r) => !r || typeof r.tag !== 'string' || !r.tag.trim() || r.tag.length > 40 || typeof r.visible !== 'boolean')) throw new CatalogEditError('题材列表格式不对')
   const upsert = db.prepare('INSERT INTO catalog_genre (tag, visible) VALUES (?, ?) ON CONFLICT(tag) DO UPDATE SET visible = excluded.visible')
-  db.transaction(() => { for (const r of rows) upsert.run(r.tag as string, r.visible ? 1 : 0) })()
+  const previous = db.prepare<[string], { visible: number }>('SELECT visible FROM catalog_genre WHERE tag = ?')
+  const changes = new Map(rows.map(r => [r.tag as string, r.visible as boolean]))
+  db.transaction(() => {
+    for (const [tag, visible] of changes) {
+      const old = previous.get(tag)
+      upsert.run(tag, Number(visible))
+      if ((old ? !!old.visible : defaultGenreVisible(tag)) !== visible) {
+        recordAdminAction(actor, visible ? 'genre.show' : 'genre.hide', '', tag)
+      }
+    }
+  }).immediate()
   genreRules = null
 }
 
@@ -430,7 +448,7 @@ const upsertText = db.prepare(`
 const dropEmpty = db.prepare("DELETE FROM catalog_override WHERE bgm_id = ? AND name_cn IS NULL AND tags IS NULL AND cover_mime = '' AND cover_url = ''")
 
 // null = 恢复成索引里的；标签按顺序去重，空数组也是一种手改（明确不要任何标签）
-export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unknown }): void {
+export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unknown }, actor: number): void {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   let nameCn: string | null = null
   if (input.nameCn != null) {
@@ -445,9 +463,17 @@ export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unkn
     tags = JSON.stringify(list)
   }
   db.transaction(() => {
+    const old = overrideRow.get(id) as OverrideRow | undefined
+    const nameChanged = (old?.name_cn ?? null) !== nameCn
+    const tagsChanged = (old?.tags ?? null) !== tags
+    if (!nameChanged && !tagsChanged) return
+    const previousName = nameChanged ? catalogTitle(id) : ''
     upsertText.run({ id, name_cn: nameCn, tags, now: Date.now() })
     dropEmpty.run(id)
-  })()
+    const title = catalogTitle(id)
+    const detail = [nameChanged && `中文名：${previousName} → ${title}`, tagsChanged && (tags === null ? '恢复默认标签' : '修改标签')].filter(Boolean).join('；')
+    recordAdminAction(actor, 'anime.edit', id, title, detail)
+  }).immediate()
   overrideVersion++
 }
 
@@ -475,45 +501,25 @@ function checkCoverQuota(adminId: number, id: number): number {
 
 async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null): Promise<void> {
   const file = coverFile(id)
-  const suffix = randomUUID()
-  const tmp = `${file}.${suffix}.tmp`
-  const previous = `${file}.${suffix}.bak`
-  let replaced = false
-  let keepBackup = false
-  let hadFile = false
-  const commit = db.transaction(() => {
-    const current = overrideRow.get(id) as OverrideRow | undefined
-    if (!image && !current?.cover_mime && !current?.cover_url) return
-    const day = checkCoverQuota(adminId, id)
-    pruneCoverUpdates.run(day)
-    recordCoverUpdate.run(day, adminId, id)
-    upsertCoverOverride.run(id, image?.mime ?? '', Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
-    if (!image) dropEmpty.run(id)
-    // 持有同一个写事务直到改名，额度拒绝和并发换图不能碰到其他请求的封面。
-    try {
-      linkSync(file, previous)
-      hadFile = true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    if (image) renameSync(tmp, file)
-    else if (hadFile) rmSync(file)
-    replaced = true
-  })
+  const tmp = `${file}.${randomUUID()}.tmp`
   try {
     if (image) await writeFile(tmp, image.bytes, { flag: 'wx' })
-    commit.immediate()
-  } catch (error) {
-    if (replaced) {
-      keepBackup = hadFile
-      if (hadFile) renameSync(previous, file)
-      else rmSync(file, { force: true })
-      keepBackup = false
-    }
-    throw error
+    commitCatalogFile(file, image ? tmp : null, () => {
+      const current = overrideRow.get(id) as OverrideRow | undefined
+      const hadCover = !!(current?.cover_mime || current?.cover_url)
+      if (!image && !hadCover) return false
+      const day = checkCoverQuota(adminId, id)
+      pruneCoverUpdates.run(day)
+      recordCoverUpdate.run(day, adminId, id)
+      upsertCoverOverride.run(id, image?.mime ?? '', Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
+      if (!image) dropEmpty.run(id)
+      recordAdminAction(adminId, !image ? 'cover.remove' : hadCover ? 'cover.update' : 'cover.upload', id, catalogTitle(id),
+        image ? '目录封面' : '恢复默认封面')
+      return true
+    })
   } finally {
-    for (const path of keepBackup ? [tmp] : [tmp, previous]) {
-      try { rmSync(path, { force: true }) } catch (error) { console.warn('[catalog] 封面临时文件清理失败', error) }
+    if (image) {
+      try { rmSync(tmp, { force: true }) } catch (error) { console.warn('[catalog] 封面临时文件清理失败', error) }
     }
   }
 }

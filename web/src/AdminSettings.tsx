@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { AdminAccount, AdminChange } from '../shared/admin'
+import { AdminAuditLog } from './AdminAuditLog'
 import { auth } from './auth'
 import { toast } from './Toast'
 
@@ -9,7 +10,7 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   const [loadError, setLoadError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
-  const [role, setRole] = useState<'admin' | 'restrictedCatalog'>('admin')
+  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs'>('admin')
   const [changes, setChanges] = useState(new Map<number, AdminChange>())
   const [saving, setSaving] = useState(false)
 
@@ -28,6 +29,7 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   }, [attempt])
 
   function changeRole(user: AdminAccount, checked: boolean): void {
+    if (role === 'logs') return
     setChanges(current => {
       const next = new Map(current)
       const change = { ...next.get(user.id), id: user.id, [role]: user[role] === checked ? undefined : checked }
@@ -51,42 +53,43 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
     }
   }
 
-  if (loading) return <p className="small muted" role="status">正在读取用户列表…</p>
-  if (loadError) return <div className="row mt12">
-    <span role="alert" className="small">{loadError}</span>
-    <button className="btn btn-sm" type="button" onClick={() => setAttempt(attempt + 1)}>重新读取</button>
-  </div>
-
   const search = query.trim().toLowerCase()
   const matches = users.filter(user => user.username.toLowerCase().includes(search) || String(user.id) === search)
   const editingAdmins = role === 'admin'
   return <div className="admin-settings">
     <div className="row">
-      <div className="seg" role="group" aria-label="权限类型">
+      <div className="seg" role="group" aria-label="管理员设置">
         <button type="button" className={editingAdmins ? 'on' : ''} aria-pressed={editingAdmins} onClick={() => setRole('admin')}>管理员</button>
-        <button type="button" className={editingAdmins ? '' : 'on'} aria-pressed={!editingAdmins} onClick={() => setRole('restrictedCatalog')}>受限番剧</button>
+        <button type="button" className={role === 'restrictedCatalog' ? 'on' : ''} aria-pressed={role === 'restrictedCatalog'} onClick={() => setRole('restrictedCatalog')}>受限番剧</button>
+        <button type="button" className={role === 'logs' ? 'on' : ''} aria-pressed={role === 'logs'} onClick={() => setRole('logs')}>操作日志</button>
       </div>
     </div>
-    <p className="small muted">{editingAdmins ? '勾选的用户可管理全站内容、重置账号和设置其他管理员' : '勾选的用户可查看受限番剧，管理员已拥有查看权限'}</p>
-    <div className="field-row">
-      <input type="search" aria-label="搜索用户名或用户 ID" placeholder="搜索用户名或用户 ID" value={query} onChange={e => setQuery(e.target.value)} />
-    </div>
-    <div className="admin-settings-list" role="group" aria-label={editingAdmins ? '管理员名单' : '受限番剧授权名单'}>
-      {matches.map(user => {
-        const pending = changes.get(user.id)
-        const admin = pending?.admin ?? user.admin
-        const checked = editingAdmins ? admin : admin || (pending?.restrictedCatalog ?? user.restrictedCatalog)
-        return <label className="admin-settings-user" key={user.id}>
-          <input type="checkbox" checked={checked} disabled={saving || (editingAdmins ? user.configured || user.id === owner : admin)}
-            onChange={e => changeRole(user, e.target.checked)} />
-          <span>{user.username} <small className="faint">#{user.id}</small></span>
-          <small className="muted">{[user.id === owner && '我', user.configured ? '固定管理员' : !editingAdmins && admin && '管理员'].filter(Boolean).join(' · ')}</small>
-        </label>
-      })}
-      {!matches.length && <p className="small muted">没有匹配的用户</p>}
-    </div>
-    <button type="button" className="btn btn-sm btn-primary" disabled={saving || !changes.size} onClick={() => void save()}>
-      {saving ? '保存中…' : '保存权限'}
-    </button>
+    {role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
+      : loadError ? <div className="row mt12">
+        <span role="alert" className="small">{loadError}</span>
+        <button className="btn btn-sm" type="button" onClick={() => setAttempt(attempt + 1)}>重新读取</button>
+      </div> : <>
+        <p className="small muted">{editingAdmins ? '勾选的用户可管理全站内容、重置账号和设置其他管理员' : '勾选的用户可查看受限番剧，管理员已拥有查看权限'}</p>
+        <div className="field-row">
+          <input type="search" aria-label="搜索用户名或用户 ID" placeholder="搜索用户名或用户 ID" value={query} onChange={e => setQuery(e.target.value)} />
+        </div>
+        <div className="admin-settings-list" role="group" aria-label={editingAdmins ? '管理员名单' : '受限番剧授权名单'}>
+          {matches.map(user => {
+            const pending = changes.get(user.id)
+            const admin = pending?.admin ?? user.admin
+            const checked = editingAdmins ? admin : admin || (pending?.restrictedCatalog ?? user.restrictedCatalog)
+            return <label className="admin-settings-user" key={user.id}>
+              <input type="checkbox" checked={checked} disabled={saving || (editingAdmins ? user.configured || user.id === owner : admin)}
+                onChange={e => changeRole(user, e.target.checked)} />
+              <span>{user.username} <small className="faint">#{user.id}</small></span>
+              <small className="muted">{[user.id === owner && '我', user.configured ? '固定管理员' : !editingAdmins && admin && '管理员'].filter(Boolean).join(' · ')}</small>
+            </label>
+          })}
+          {!matches.length && <p className="small muted">没有匹配的用户</p>}
+        </div>
+        <button type="button" className="btn btn-sm btn-primary" disabled={saving || !changes.size} onClick={() => void save()}>
+          {saving ? '保存中…' : '保存权限'}
+        </button>
+    </>}
   </div>
 }

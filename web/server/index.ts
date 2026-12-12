@@ -360,7 +360,9 @@ app.put('/api/catalog/:id/external-watch', bodyLimit({ maxSize: 1024 * 1024, onE
   if (target instanceof Response) return target
   const body: unknown = await c.req.json().catch(() => null)
   try {
-    const saved = saveExternalWatch(target.id, body)
+    if (!target.session || !isAdminUid(target.session.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
+    const { item } = target.subject
+    const saved = saveExternalWatch(target.id, body, target.session.uid, item.nameCn || item.name || '番剧', target.panel.episodes)
     return c.json({ ...saved, ...await reconcileWatchEpisodes(target.id, target.indexedEpisodes, true) })
   }
   catch (error) {
@@ -373,7 +375,9 @@ app.put('/api/catalog/:id/downloads', bodyLimit({ maxSize: 1024 * 1024, onError:
   const target = await catalogSubjectTarget(c, true)
   if (target instanceof Response) return target
   const body: unknown = await c.req.json().catch(() => null)
-  try { return c.json({ ...saveManual(target.id, target.panel.episodes, body), ...target.panel }) }
+  if (!target.session || !isAdminUid(target.session.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
+  const { item } = target.subject
+  try { return c.json({ ...saveManual(target.id, target.panel.episodes, body, target.session.uid, item.nameCn || item.name || '番剧'), ...target.panel }) }
   catch (error) {
     if (error instanceof DownloadEditError) return c.json({ error: error.message }, error.status)
     throw error
@@ -381,21 +385,22 @@ app.put('/api/catalog/:id/downloads', bodyLimit({ maxSize: 1024 * 1024, onError:
 })
 
 // 快捷题材的显示 / 隐藏：要注册在 /api/catalog/:id 之前，否则 genres 会被当成 bgmId
-const genreAdmin = async (c: Context): Promise<Response | null> => {
+const genreAdmin = async (c: Context): Promise<number | Response> => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
-  return isAdminUid(session.uid) ? null : c.json({ error: '只有管理员能编辑' }, 403)
+  return isAdminUid(session.uid) ? session.uid : c.json({ error: '只有管理员能编辑' }, 403)
 }
 app.get('/api/catalog/genres', async (c) => {
-  const denied = await genreAdmin(c)
-  if (denied) return denied
+  const actor = await genreAdmin(c)
+  if (actor instanceof Response) return actor
   return c.json({ genres: listGenresForAdmin() })
 })
 app.put('/api/catalog/genres', async (c) => {
-  const denied = await genreAdmin(c)
-  if (denied) return denied
+  const actor = await genreAdmin(c)
+  if (actor instanceof Response) return actor
   const body = await c.req.json().catch(() => null) as { genres?: unknown } | null
-  try { saveGenreVisibility(body?.genres) } catch (error) { return catalogEditFailed(c, error) }
+  if (!isAdminUid(actor)) return c.json({ error: '只有管理员能编辑' }, 403)
+  try { saveGenreVisibility(body?.genres, actor) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ genres: listGenresForAdmin() })
 })
 
@@ -405,7 +410,8 @@ app.put('/api/catalog/:id', async (c) => {
   const { id } = target
   const body = await c.req.json().catch(() => null) as { nameCn?: unknown; tags?: unknown } | null
   if (!body) return c.json({ error: '请求格式不对' }, 400)
-  try { saveCatalogText(id, { nameCn: body.nameCn, tags: body.tags }) } catch (error) { return catalogEditFailed(c, error) }
+  if (!isAdminUid(target.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
+  try { saveCatalogText(id, { nameCn: body.nameCn, tags: body.tags }, target.uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 

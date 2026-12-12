@@ -95,6 +95,31 @@
 .admin-settings-user > span { flex: 1; overflow-wrap: anywhere; }
 .admin-settings-user > small { flex: none; }
 .admin-settings > button { justify-self: start; }
+.admin-audit, .admin-audit-form { display: grid; gap: 12px; min-width: 0; }
+.admin-audit-line { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.admin-audit-line .field { min-width: 0; margin: 0; }
+.audit-calendar.dd { padding: 8px; overflow-y: auto; }
+.audit-month { display: flex; align-items: center; justify-content: space-between; }
+.audit-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; align-items: center; margin: 6px 0; }
+.audit-days span { color: var(--ink-sub); font-size: 12px; }
+.audit-calendar button { min-height: 34px; padding: 0; border: 0; border-radius: 7px; color: inherit; background: transparent; cursor: pointer; }
+.audit-month button { min-width: 38px; color: var(--teal); }
+.audit-month:first-child button[aria-label] { font-size: 24px; }
+.audit-calendar button[aria-pressed="true"], .audit-calendar button:active { background: var(--teal); color: white; }
+.audit-calendar button:disabled { opacity: .45; cursor: default; }
+.audit-time { display: flex; gap: 4px; }
+.audit-time button { min-width: 48px; background: var(--paper-2); border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.audit-time button[aria-expanded="true"] { border-color: var(--teal); }
+.audit-time-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 6px 0; font-variant-numeric: tabular-nums; }
+.admin-audit-validation { min-height: 1.4em; }
+.admin-audit-list { list-style: none; margin: 0; padding: 0; }
+.admin-audit-list li { display: grid; gap: 3px; padding: 10px 0; border-top: 1px dashed var(--line); overflow-wrap: anywhere; }
+.admin-audit-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.admin-audit-head strong { color: var(--teal); }
+.admin-audit-head time { color: var(--ink-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .admin-audit-line { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* AI 设置 */
 .ai-settings { display: grid; gap: 16px; max-width: 36rem; padding-top: 12px; }

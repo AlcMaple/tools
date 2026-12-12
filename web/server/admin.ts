@@ -1,4 +1,5 @@
 import { db } from './db'
+import { recordAdminAction } from './admin-audit'
 import type { AdminAccount, AdminChange } from '../shared/admin'
 
 const verifiedEmail = "lower(email) = ? AND email_verified_at IS NOT NULL AND email_verified_at <> ''"
@@ -14,7 +15,18 @@ const setCatalogGrant = db.prepare('UPDATE users SET restricted_catalog_granted 
 const hasCatalogGrant = db.prepare<[number]>('SELECT 1 FROM users WHERE id = ? AND restricted_catalog_granted = 1')
 
 const configuredEmail = () => process.env.FEEDBACK_ADMIN_EMAIL?.trim().toLowerCase() || null
-const configuredIds = () => new Set((process.env.FEEDBACK_ADMIN_USER_IDS ?? '').split(',').map(v => Number(v.trim())).filter(v => Number.isSafeInteger(v) && v > 0))
+// 只在本地开发账号初始化后生效，避免把测试权限写进可迁移的数据库
+let localAdminId: number | undefined
+
+export function setLocalDevelopmentAdmin(id: number) {
+  localAdminId = id
+}
+
+function configuredIds() {
+  const ids = new Set((process.env.FEEDBACK_ADMIN_USER_IDS ?? '').split(',').map(v => Number(v.trim())).filter(v => Number.isSafeInteger(v) && v > 0))
+  if (localAdminId !== undefined && process.env.NODE_ENV === 'development' && !process.env.VERCEL) ids.add(localAdminId)
+  return ids
+}
 
 export function configuredAdminIds(): Set<number> {
   const ids = configuredIds()
@@ -51,9 +63,14 @@ export const updateAdminAccounts = db.transaction((actor: number, changes: Admin
   }
   // 只写勾选发生变化的账号，同时编辑其他用户的管理员不会互相覆盖
   for (const { id, admin, restrictedCatalog } of changes) {
-    if (restrictedCatalog !== undefined && byId.get(id)?.restrictedCatalog !== restrictedCatalog) setCatalogGrant.run(Number(restrictedCatalog), id)
-    if (admin === undefined || byId.get(id)?.admin === admin) continue
+    const user = byId.get(id)!
+    if (restrictedCatalog !== undefined && user.restrictedCatalog !== restrictedCatalog) {
+      setCatalogGrant.run(Number(restrictedCatalog), id)
+      recordAdminAction(actor, restrictedCatalog ? 'restricted.grant' : 'restricted.revoke', id, user.username)
+    }
+    if (admin === undefined || user.admin === admin) continue
     setGrant.run(Number(admin), id)
+    recordAdminAction(actor, admin ? 'admin.grant' : 'admin.revoke', id, user.username)
     // 授权前给目标签的旧链接、撤权者此前签的链接都不能成为找回管理员权限的入口
     if (admin) db.prepare('DELETE FROM password_reset WHERE user_id = ? AND used_at IS NULL').run(id)
     else db.prepare('DELETE FROM password_reset WHERE issued_by = ? AND used_at IS NULL').run(id)

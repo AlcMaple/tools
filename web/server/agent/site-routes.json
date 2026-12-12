@@ -307,6 +307,11 @@
   {
     "file": "server/auth.ts",
     "method": "get",
+    "path": "/admins/logs"
+  },
+  {
+    "file": "server/auth.ts",
+    "method": "get",
     "path": "/me"
   },
   {

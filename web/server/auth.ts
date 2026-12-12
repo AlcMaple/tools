@@ -9,7 +9,8 @@ import { promisify } from 'node:util'
 import { domainToASCII } from 'node:url'
 import { AUTH_SECRET, IS_PRODUCTION } from './secrets'
 import { db } from './db'
-import { canSeeRestrictedCatalog, configuredAdminIds, isAdminUid, listAdminAccounts, updateAdminAccounts } from './admin'
+import { AuditFilterError, listAdminActions, recordAdminAction } from './admin-audit'
+import { canSeeRestrictedCatalog, configuredAdminIds, isAdminUid, listAdminAccounts, setLocalDevelopmentAdmin, updateAdminAccounts } from './admin'
 import type { AdminChange } from '../shared/admin'
 import { emailDeliveryConfigured, sendEmailCode, sendResetLinkMail } from './email-delivery'
 import { applyInvite, awardDailyLogin } from './rewards'
@@ -113,8 +114,12 @@ const insertUser = db.prepare<[string, string, string]>(
 )
 
 export async function seedLocalDevelopmentAccount(): Promise<void> {
-  if (process.env.NODE_ENV !== 'development' || process.env.VERCEL || findByName.get(DEVELOPMENT_LOGIN)) return
-  insertUser.run(DEVELOPMENT_LOGIN, await hashSecret(DEVELOPMENT_LOGIN), new Date().toISOString())
+  if (process.env.NODE_ENV !== 'development' || process.env.VERCEL) return
+  if (!findByName.get(DEVELOPMENT_LOGIN)) {
+    insertUser.run(DEVELOPMENT_LOGIN, await hashSecret(DEVELOPMENT_LOGIN), new Date().toISOString())
+  }
+  const account = findByName.get(DEVELOPMENT_LOGIN) as { id: number }
+  setLocalDevelopmentAdmin(account.id)
 }
 const bumpPassword = db.prepare<[string, number]>(
   'UPDATE users SET pass_hash = ?, token_version = token_version + 1 WHERE id = ? AND password_enabled = 1',
@@ -1080,6 +1085,16 @@ function maskEmail(email: string): string {
   return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`
 }
 
+auth.get('/admins/logs', async (c) => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  try { return c.json(listAdminActions(c.req.query())) }
+  catch (error) {
+    if (error instanceof AuditFilterError) return c.json({ error: error.message }, 400)
+    throw error
+  }
+})
+
 auth.get('/admins', async (c) => {
   const session = await getSession(c)
   if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
@@ -1147,6 +1162,7 @@ auth.post('/reset/issue', async (c) => {
     db.prepare('DELETE FROM password_reset WHERE user_id = ? AND used_at IS NULL').run(row.id)
     db.prepare('INSERT INTO password_reset (user_id, issued_by, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
       .run(row.id, s.uid, hashResetToken(token), now, expiresAt)
+    recordAdminAction(s.uid, 'reset.issue', row.id, row.username)
     return true
   }).immediate()
   if (!issued) return c.json({ error: '没有权限重置此账号' }, 403)

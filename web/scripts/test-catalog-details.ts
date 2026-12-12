@@ -102,11 +102,11 @@ if (process.argv.includes('--serve')) {
     assert(list.items.every(item => !('summary' in item) && !('aliases' in item)))
     assert.equal(syntheticSubjectReads, 0, 'DETAIL_READ_MUST_NOT_FETCH_SUBJECT')
     const { saveCatalogCover, saveCatalogText } = await import('../server/bgm/catalog')
-    saveCatalogText(8101, { nameCn: '管理员更正片名', tags: ['奇幻'] })
+    saveCatalogText(8101, { nameCn: '管理员更正片名', tags: ['奇幻'] }, fixture.bob)
     const edited = JSON.parse((await request('8101')).text)
     assert.equal(edited.item.nameCn, '管理员更正片名')
     assert.deepEqual(edited.item.tags, ['奇幻'])
-    saveCatalogText(8101, { nameCn: null, tags: null })
+    saveCatalogText(8101, { nameCn: null, tags: null }, fixture.bob)
     console.log('PASS visibility, invalid IDs, authenticated/guest separation, overrides and lean list payload')
 
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhioAAAAASUVORK5CYII=', 'base64')
