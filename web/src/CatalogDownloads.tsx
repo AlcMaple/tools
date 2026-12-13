@@ -4,7 +4,7 @@ import { cloudDownload, cloudDownloadKey, completeEpisodeFiles, coverageLabel, D
 import { DownloadConflict, fetchDownloadReleases, fetchManualDownloads, saveManualDownloads } from './api'
 import { EpisodeLinksEditor } from './CatalogEpisodeDownloads'
 import { useDownloadDraft, type DownloadExit } from './DownloadExit'
-import { OfficialDownload } from './OfficialDownload'
+import { ExtensionInstall, OfficialDownload } from './OfficialDownload'
 import { useAuth } from './auth'
 import { NamedDownload } from './NamedDownload'
 import { namedFile } from '../shared/named-download'
@@ -23,7 +23,12 @@ const SOURCES: Record<string, string> = { dmhy: '动漫花园', moe: '萌番组'
 
 const byCoverage = (a: Release, b: Release): number => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || (a.first ?? 0) - (b.first ?? 0)
 
-function DownloadRow({ release, onEdit, subjectTitle, scope }: { scope?: string; subjectTitle?: string; release: Release; onEdit?: () => void }): JSX.Element {
+function directName(url: string) {
+  const name = new URL(url).pathname.split('/').pop() || ''
+  try { return decodeURIComponent(name) } catch { return name }
+}
+
+function DownloadRow({ release, onEdit, subjectTitle, scope, original, onOriginal }: { original?: string; onOriginal?: (url: string, name: string) => void; scope?: string; subjectTitle?: string; release: Release; onEdit?: () => void }): JSX.Element {
   const [copy, setCopy] = useState<'idle' | 'ok' | 'manual'>('idle')
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => { if (copy === 'manual') { field.current?.focus(); field.current?.select() } }, [copy])
@@ -31,10 +36,16 @@ function DownloadRow({ release, onEdit, subjectTitle, scope }: { scope?: string;
   const metadata = [tag, ...release.sources.map(s => SOURCES[s] ?? s), release.quality, release.nameMatch ? '按片名匹配' : ''].filter(Boolean)
   const copyLabel = release.kind === 'magnet' ? '磁力' : '直链'
   const official = !!(subjectTitle && scope && release.kind === 'page' && release.first)
+  const sourceId = official ? new URL(release.url).searchParams.get('v') : null
+  const filename = official ? original : subjectTitle && release.kind === 'file' && release.group === 'episode' ? directName(release.url) : ''
   const share = release.kind === 'cloud' ? cloudDownload(release.url, release.code) : null
   const shares = share ? [share] : release.shares ?? []
   return <li className="download-row">
-    <strong>{release.title}</strong>
+    <div className="flex flex-wrap items-baseline gap-x-2">
+      <strong>{release.title}</strong>
+      {filename ? <span className="muted small select-text [overflow-wrap:anywhere]">原文件名：{filename}</span>
+        : sourceId && <span className="muted small select-text">资源编号：{sourceId}</span>}
+    </div>
     <p className="muted small">{metadata.join(' · ')}</p>
     <div className="download-actions">
       {shares.map(entry => <span className="download-share" key={cloudDownloadKey(entry)}>
@@ -42,7 +53,7 @@ function DownloadRow({ release, onEdit, subjectTitle, scope }: { scope?: string;
         {entry.code && <span className="muted small">提取码 <code>{entry.code}</code></span>}
       </span>)}
       {subjectTitle && scope && release.kind === 'page' && release.first &&
-        <OfficialDownload scope={scope} key={scope + release.url} title={subjectTitle} entries={[{ episode: release.first, url: release.url, page: true }]} />}
+        <OfficialDownload onOriginal={onOriginal} scope={scope} key={scope + release.url} title={subjectTitle} entries={[{ episode: release.first, url: release.url, page: true }]} />}
       {subjectTitle && release.kind === 'file' && release.group === 'episode' && release.first && <NamedDownload key={release.url} files={[namedFile(subjectTitle, release.first, release.url, release.quality)]} />}
       {!official && release.kind !== 'magnet' && release.kind !== 'cloud' && <a className="btn btn-sm" href={release.url} target="_blank" rel="noopener noreferrer" download={release.kind === 'file' || release.kind === 'torrent' || undefined}>{ACTION[release.kind]}</a>}
       {release.kind !== 'page' && release.kind !== 'cloud' && <button className="btn btn-ghost btn-sm download-copy" type="button" onClick={() => {
@@ -271,6 +282,19 @@ export function CatalogDownloads({ id, season, exit, title }: { title: string; e
   }
   const { user } = useAuth()
   const scope = useMemo(() => user ? 'user:' + user.id + ':subject:' + id : crypto.randomUUID(), [user?.id, id])
+  const [originals, setOriginals] = useState<Record<string, string>>({})
+  function onOriginal(url: string, name: string) {
+    const key = scope + ':' + url
+    setOriginals(prev => ({ ...prev, [key]: name }))
+    try { sessionStorage.setItem('episode-name:' + key, name) }
+    catch (error) { console.warn('原文件名暂存失败', error) }
+  }
+  function originalFor(url: string) {
+    const key = scope + ':' + url
+    if (originals[key]) return originals[key]
+    try { return sessionStorage.getItem('episode-name:' + key) ?? undefined }
+    catch (error) { console.warn('原文件名读取失败', error); return undefined }
+  }
   const files = useMemo(() => manual ? completeEpisodeFiles(manual, manual.episodes) : null, [manual])
   const episodeReleases = useMemo(() => {
     const plan = manual?.episodePlan
@@ -356,22 +380,13 @@ export function CatalogDownloads({ id, season, exit, title }: { title: string; e
     {garden?.loginForKeywordCandidates && <p className="muted small">登录后可查看关键词候选</p>}
     {!!(adminReleases.length || planReleases.length) && <section aria-label="管理员提供">
       <h3>管理员提供</h3>
-      {episodeReleases.some(r => r.kind === 'page') && <details className="small">
-        <summary className="download-text">安装分集下载扩展</summary>
-        <p><a className="btn btn-sm" href="/episode-helper.zip" download>下载扩展 ZIP</a></p>
-        <ol>
-          <li>在电脑上解压，保留解压后的文件夹</li>
-          <li>打开 <code>chrome://extensions</code> 或 <code>edge://extensions</code>，开启开发者模式</li>
-          <li>选择「加载已解压的扩展程序」，选中含 manifest.json 的文件夹，刷新本站</li>
-        </ol>
-        <p>下载时请允许本站打开下载窗口，取消只停止后续集数</p>
-      </details>}
-      {mixed && <div className="download-actions"><OfficialDownload scope={scope} key={scope + ':' + manual?.revision} title={title} entries={mixed} /></div>}
+      {episodeReleases.some(r => r.kind === 'page') && <ExtensionInstall />}
+      {mixed && <div className="download-actions"><OfficialDownload onOriginal={onOriginal} scope={scope} key={scope + ':' + manual?.revision} title={title} entries={mixed} /></div>}
       {files && manual && !episodeReleases.some(r => r.kind === 'page') && <div className="download-actions">
         <NamedDownload key={manual.revision} files={files.map(f => namedFile(title, f.episode, f.url, manual.links.find(l => l.first === f.episode && l.url === f.url)?.quality))} />
       </div>}
       <ul>{adminReleases.map(r => <DownloadRow subjectTitle={title} key={r.id} release={r} onEdit={manual?.canEdit ? () => edit(r) : undefined} />)}
-        {planReleases.slice(0, episodeLimit).map(r => <DownloadRow scope={scope} subjectTitle={title} key={r.id} release={r} />)}</ul>
+        {planReleases.slice(0, episodeLimit).map(r => <DownloadRow original={r.kind === 'page' ? originalFor(r.url) : undefined} onOriginal={onOriginal} scope={scope} subjectTitle={title} key={r.id} release={r} />)}</ul>
       {planReleases.length > episodeLimit && <button type="button" className="btn btn-sm" onClick={() => setEpisodeLimit(episodeLimit + 24)}>更多单集直链</button>}
     </section>}
     {!!direct.length && <section aria-label="直链与网盘"><h3>直链与网盘</h3><ul>

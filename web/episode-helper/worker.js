@@ -27,32 +27,36 @@ function expires(url) {
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : 0
 }
 
-async function resolvePage(id, signal) {
+async function ready(page, signal, label) {
+  await new Promise((resolve, reject) => {
+    function finish(message) {
+      clearTimeout(timer)
+      chrome.tabs.onUpdated.removeListener(updated)
+      chrome.tabs.onRemoved.removeListener(removed)
+      signal.removeEventListener('abort', abort)
+      if (message) reject(new Error(message))
+      else resolve()
+    }
+    function abort() { finish('已取消') }
+    function removed(tabId) { if (tabId === page.id) finish(label + '已关闭') }
+    function updated(tabId, change) {
+      if (tabId === page.id && change.status === 'complete') finish()
+    }
+    const timer = setTimeout(() => finish(label + '加载超时'), 30000)
+    chrome.tabs.onUpdated.addListener(updated)
+    chrome.tabs.onRemoved.addListener(removed)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) return abort()
+    chrome.tabs.get(page.id).then(tab => updated(tab.id, tab), () => removed(page.id))
+  })
+  signal.throwIfAborted()
+}
+
+async function resolvePage(id, signal, downloadName) {
   const page = await chrome.tabs.create({ url: 'https://hanime1.me/download?v=' + id, active: false })
   let keep = false
   try {
-    await new Promise((resolve, reject) => {
-      function finish(message) {
-        clearTimeout(timer)
-        chrome.tabs.onUpdated.removeListener(updated)
-        chrome.tabs.onRemoved.removeListener(removed)
-        signal.removeEventListener('abort', abort)
-        if (message) reject(new Error(message))
-        else resolve()
-      }
-      function abort() { finish('已取消') }
-      function removed(tabId) { if (tabId === page.id) finish('官方下载页已关闭') }
-      function updated(tabId, change) {
-        if (tabId === page.id && change.status === 'complete') finish()
-      }
-      const timer = setTimeout(() => finish('官方下载页加载超时'), 30000)
-      chrome.tabs.onUpdated.addListener(updated)
-      chrome.tabs.onRemoved.addListener(removed)
-      signal.addEventListener('abort', abort, { once: true })
-      if (signal.aborted) return abort()
-      chrome.tabs.get(page.id).then(tab => updated(tab.id, tab), () => removed(page.id))
-    })
-    signal.throwIfAborted()
+    await ready(page, signal, "官方下载页")
     const [frame] = await chrome.scripting.executeScript({ target: { tabId: page.id }, func: readOfficialLinks, args: [id] })
     signal.throwIfAborted()
     const best = frame.result.filter(item => validMedia(item, id) &&
@@ -61,6 +65,11 @@ async function resolvePage(id, signal) {
       keep = true
       await chrome.tabs.update(page.id, { active: true })
       throw new Error('未找到可用的 MP4，已停止，请查看官方下载页')
+    }
+    if (downloadName) {
+      const filename = new URL(best.url).pathname.split('/').pop()
+      await clickDownload(page, 'https://hanime1.me/download?v=' + id, best.url, filename, signal)
+      keep = true
     }
     return best
   } finally {
@@ -96,15 +105,16 @@ function cooldown(signal) {
   })
 }
 
-async function official(id, scope, signal) {
+async function official(id, scope, signal, downloadName) {
   const key = 'episode:' + scope + ':' + id
-  const hit = await cached(key, id)
+  // 下载需要当集的真实来源页，只有复制链接可以省去打开页面
+  const hit = !downloadName && await cached(key, id)
   signal.throwIfAborted()
   if (hit) return hit
   await cooldown(signal)
   signal.throwIfAborted()
   try {
-    const result = await resolvePage(id, signal)
+    const result = await resolvePage(id, signal, downloadName)
     if (expires(result.url) > Date.now()) {
       try { await cache.set({ [key]: result }) }
       catch (error) { console.warn('临时链接缓存写入失败', error.name) }
@@ -115,15 +125,65 @@ async function official(id, scope, signal) {
   }
 }
 
+async function clickDownload(page, source, url, filename, signal) {
+  const target = { tabId: page.id }
+  const [prepared] = await chrome.scripting.executeScript({
+    target, args: [source, filename],
+    func: (source, filename) => {
+      if (location.href !== source) return false
+      document.title = filename.replace(/\.[^.]+$/, '')
+      return true
+    },
+  })
+  if (!prepared?.result) throw new Error('下载页地址已变化')
+  await new Promise(resolve => setTimeout(resolve, 350))
+  signal.throwIfAborted()
+  const [frame] = await chrome.scripting.executeScript({
+    target: { tabId: page.id, documentIds: [prepared.documentId] },
+    args: [source, url, filename],
+    func: (source, url, filename) => {
+      if (location.href !== source) return false
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.textContent = filename
+      link.hidden = true
+      document.body.append(link)
+      try { link.click() } finally { link.remove() }
+      setTimeout(() => window.close(), 90000)
+      return true
+    },
+  })
+  if (!frame?.result) throw new Error('下载页地址已变化')
+}
+
+// 每集使用独立的 HTTPS 发起页，避免下次导航打断慢响应，也让下载管理器读到对应集名
+async function dispatch(url, filename, signal) {
+  const source = 'https://anime.alcmaple.cn/episode-download.html'
+  const page = await chrome.tabs.create({ url: source, active: false })
+  let sent = false
+  const close = () => chrome.tabs.remove(page.id).catch(error => console.warn('关闭分集页失败', error.name))
+  signal.addEventListener('abort', close, { once: true })
+  try {
+    await ready(page, signal, '分集下载页')
+    await clickDownload(page, source, url, filename, signal)
+    sent = true
+  } finally {
+    signal.removeEventListener('abort', close)
+    if (!sent && !signal.aborted) await close()
+  }
+}
+
 async function processBatch(port, request, signal) {
   const { entries, scope, copy } = request
   if (!Array.isArray(entries) || !entries.length || entries.length > 5000 || typeof copy !== 'boolean' ||
     typeof scope !== 'string' || scope.length > 64) throw new Error('无效的分集任务')
+  let lastDispatch = 0
   for (const { id, direct, name } of entries) {
     signal.throwIfAborted()
     if (typeof name !== 'string' || /[\\/:*?"<>|\x00-\x1f]/.test(name) ||
       !/\.(mp4|webm|mkv|mov|avi|m4v|flv|ts|zip|rar|7z)$/i.test(name)) throw new Error('文件名不正确')
-    let url, filename = name
+    let url
     if (direct) {
       if (!URL.canParse(direct)) throw new Error('直链格式不正确')
       const u = new URL(direct)
@@ -131,16 +191,21 @@ async function processBatch(port, request, signal) {
       url = u.href
     } else {
       if (typeof id !== 'string' || !/^[1-9]\d{0,15}$/.test(id) || !name.endsWith('.mp4')) throw new Error('分集编号或文件名不正确')
-      const result = await official(id, scope, signal)
+      const result = await official(id, scope, signal, request.dispatch === true ? name : undefined)
       url = result.url
-      filename = name.slice(0, -4) + ' [' + result.height + 'P].mp4'
     }
     signal.throwIfAborted()
-    if (!copy) {
-      try { await chrome.downloads.download({ url, filename, conflictAction: 'uniquify' }) }
-      catch { throw new Error('浏览器未接受下载') }
-    }
-    if (!signal.aborted) port.postMessage({ url: copy ? url : '' })
+    if (request.dispatch === true) {
+      // 命中缓存时也给下载管理器留出接管时间
+      const delay = lastDispatch + 2000 - performance.now()
+      if (direct && delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+      signal.throwIfAborted()
+      if (direct) await dispatch(url, name, signal)
+      lastDispatch = performance.now()
+      if (!signal.aborted) port.postMessage({ sent: true, original: new URL(url).pathname.split('/').pop() })
+    } else if (copy) {
+      port.postMessage({ url })
+    } else throw new Error('请刷新番外小站后再下载')
   }
 }
 
@@ -154,6 +219,10 @@ chrome.runtime.onConnectExternal.addListener(port => {
   port.onMessage.addListener(request => {
     if (used) return
     used = true
+    if (request?.checkVersion === true) {
+      port.postMessage({ version: chrome.runtime.getManifest().version })
+      return
+    }
     tail = tail.then(async () => {
       if (ctl.signal.aborted) return
       try {

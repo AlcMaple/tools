@@ -18,11 +18,11 @@ const app = buildSync({
   stdin: {
     contents: `
 import {createRoot} from 'react-dom/client'
-import {OfficialDownload} from './src/OfficialDownload'
+import {ExtensionInstall,OfficialDownload} from './src/OfficialDownload'
 import {ToastRoot} from './src/Toast'
 const entry=id=>({episode:id-100,url:'https://hanime1.me/download?v='+id,page:true})
-const ui=(ids,scope='fixture')=><OfficialDownload scope={scope} entries={ids.map(entry)} title="星/空"/>
-createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="one">{ui([101])}</section><section id="season">{ui([101,102])}</section><section id="cancel">{ui([103,104])}</section><section id="empty">{ui([105,106])}</section></>)
+const ui=(ids,scope='fixture')=><OfficialDownload onOriginal={(url,name)=>window.names.push([new URL(url).searchParams.get("v"),name])} scope={scope} entries={ids.map(entry)} title="星/空"/>
+createRoot(document.getElementById('root')).render(<><ToastRoot/><ExtensionInstall/><section id="one">{ui([101])}</section><section id="season">{ui([101,102])}</section><section id="cancel">{ui([103,104])}</section><section id="empty">{ui([105,106])}</section></>)
 `,
     resolveDir: web,
     loader: 'tsx',
@@ -66,6 +66,7 @@ createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="on
       res.setHeader('content-type', 'text/html; charset=utf-8')
       res.end(body)
     }
+    if (url.origin === origin && url.pathname === '/episode-download.html') return respond(fs.readFileSync(path.join(web, 'dist/episode-download.html')))
     if (url.origin === origin && url.pathname === '/')
       return respond('<!DOCTYPE html><meta charset="utf-8"><div id="root"></div>')
     if (url.hostname === 'vdownload-3.hembed.com') {
@@ -73,7 +74,7 @@ createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="on
       return setTimeout(() => {
       res.writeHead(200, { 'Content-Disposition': 'attachment', 'Content-Type': 'video/mp4', 'Access-Control-Allow-Origin': '*' })
       res.end('fixture video')
-      }, 300)
+      }, media.length === 2 ? 8500 : 300)
     }
     if (url.origin !== 'https://hanime1.me' || url.pathname !== '/download') return res.writeHead(404).end()
     const id = url.searchParams.get('v')
@@ -118,14 +119,12 @@ createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="on
   try {
     const worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker', { timeout: 10000 }))
     assert.equal(worker.url(), 'chrome-extension://pekfpndmbjdgedhdlekedlfjilmgjake/worker.js')
-    // 旧版会额外走 Chrome 下载 API，必须断言它没有被调用
-    await worker.evaluate(() => {
-      globalThis.calls = []
-      chrome.downloads.download = async (opt) => {
-        calls.push(opt)
-        return calls.length
-      }
-    })
+    assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().permissions.includes('downloads')), false)
+    const actions = []
+    await ctx.exposeBinding('recordClick', ({ page }, name, title) => actions.push({ page, name, title }))
+    await ctx.addInitScript(() => document.addEventListener('click', e => {
+      if (e.target instanceof HTMLAnchorElement) window.recordClick(e.target.download, document.title)
+    }))
     const downloads = []
     ctx.on('page', tab => tab.on('download', d => downloads.push(d)))
     const page = await ctx.newPage()
@@ -133,6 +132,7 @@ createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="on
     page.on('pageerror', (e) => console.error(e.message))
     await page.goto(origin)
     await page.evaluate(() => {
+      window.names = []
       window.copied = ''
       Object.defineProperty(navigator, 'clipboard', {
         value: { writeText: async (text) => (window.copied = text) },
@@ -144,6 +144,7 @@ createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="on
         .locator('#' + id)
         .getByRole('button', { name: text })
         .click()
+    await page.getByText('分集下载扩展 ' + JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'))).version, {exact:true}).first().waitFor()
     await click('one', '复制')
     await page.waitForFunction(() => window.copied.includes('101-sc-720p'))
     assert.deepEqual(requests, ['101'])
@@ -156,32 +157,32 @@ createRoot(document.getElementById('root')).render(<><ToastRoot/><section id="on
     assert.deepEqual(media, [])
     assert.deepEqual(await page.locator('#one button').allTextContents(), ['下载', '复制'])
     assert.deepEqual(await page.locator('#season button').allTextContents(), ['下载整季', '复制整季'])
-    await page.evaluate(() => {
-      window.actions = []
-      document.addEventListener('click', e => {
-        if (e.target instanceof HTMLAnchorElement) window.actions.push(e.target.download)
-      })
-    })
+    await worker.evaluate(() => { nextAt = 0 })
     await click('one', '下载')
-    await page.waitForFunction(() => window.actions.length === 1)
-    await page.waitForTimeout(800)
+    await page.waitForTimeout(1500)
     assert.deepEqual(media, ['/101-sc-720p.mp4'])
+    await worker.evaluate(() => { nextAt = 0 })
     await click('season', '下载整季')
-    await page.waitForFunction(() => window.actions.length === 3)
-    await page.waitForTimeout(800)
+    await page.waitForTimeout(10500)
     assert.deepEqual(media, ['/101-sc-720p.mp4', '/101-sc-720p.mp4', '/102-sc-720p.mp4'])
-    assert.deepEqual(await page.evaluate(() => window.actions), ['星 空 - 第01集 [720P].mp4','星 空 - 第01集 [720P].mp4','星 空 - 第02集 [720P].mp4'])
+    assert.deepEqual(actions.map(a => a.name), ['101-sc-720p.mp4','101-sc-720p.mp4','102-sc-720p.mp4'])
+    assert.equal(new Set(actions.map(a => a.page)).size, 3)
+    const names = ['101','101','102'].map(id => [id, id + '-sc-720p.mp4'])
+    assert.deepEqual(await page.evaluate(() => window.names), [...names, ...names])
+    for (const action of actions) assert.equal(action.title + '.mp4', action.name)
+    assert.deepEqual(actions.map(a => a.page.url()), ['101','101','102'].map(id => 'https://hanime1.me/download?v=' + id))
+    assert.deepEqual(requests.splice(2), ['101','101','102'])
     assert.equal(downloads.length, 3)
     for (const download of downloads) {
       const file = await download.path()
       assert.equal(fs.readFileSync(file, 'utf8'), 'fixture video')
     }
-    assert.equal(await worker.evaluate(() => calls.length), 0)
     console.log('PASS two actions, single and season ordinary downloads, copy did not download, no downloads API')
     const originalNow = await worker.evaluate(() => Date.now())
     await worker.evaluate(now => { Date.now = () => now + 6 * 60 * 1000 }, originalNow)
     await page.reload()
     await page.evaluate(() => {
+      window.names = []
       window.copied = ''
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text } } })
     })

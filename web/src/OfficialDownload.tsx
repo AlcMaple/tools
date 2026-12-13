@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { namedFile, type NamedFile } from '../shared/named-download'
+import { namedFile } from '../shared/named-download'
+import manifest from '../episode-helper/manifest.json'
 import { toast } from './Toast'
 
 interface Entry { episode: number; url: string; page: boolean; quality?: string }
-interface Result { url: string; error?: string }
+interface Result { version?: string; original?: string; sent?: boolean; url?: string; error?: string }
 interface Port {
   postMessage: (data: object) => void
   disconnect: () => void
@@ -12,8 +13,37 @@ interface Port {
 }
 type Browser = { chrome?: { runtime?: { connect: (id: string) => Port; lastError?: unknown } } }
 
+const extensionId = 'pekfpndmbjdgedhdlekedlfjilmgjake'
+
+export function ExtensionInstall(): JSX.Element {
+  const [installed, setInstalled] = useState('')
+  useEffect(() => {
+    const runtime = (window as Browser).chrome?.runtime
+    if (!runtime?.connect) return
+    const port = runtime.connect(extensionId)
+    const timer = setTimeout(() => port.disconnect(), 5000)
+    port.onDisconnect.addListener(() => { void runtime.lastError; clearTimeout(timer) })
+    port.onMessage.addListener(data => {
+      // 1.3.0 和 1.3.1 没有版本接口，会把查询当作无效任务
+      if (data.version) setInstalled(data.version)
+      else if (data.error === '无效的分集任务') setInstalled('旧版')
+      port.disconnect()
+    })
+    port.postMessage({ checkVersion: true })
+    return () => { clearTimeout(timer); port.disconnect() }
+  }, [])
+  const update = installed && (installed === '旧版' ||
+    installed.localeCompare(manifest.version, 'en', { numeric: true }) < 0)
+  return <details className="small">
+    <summary className="download-text">{update ? '分集下载扩展有新版 ' + manifest.version : installed ? '分集下载扩展 ' + installed : '安装分集下载扩展'}</summary>
+    <p><a className="btn btn-sm" href={'/episode-helper.zip?v=' + manifest.version} download>下载扩展 ZIP · {manifest.version}</a></p>
+    <p>更新：解压并覆盖原扩展文件夹里的文件，在扩展管理页点「重新加载」，再刷新本站，无需移除扩展</p>
+    <p>首次安装：解压并保留文件夹，打开 <code>chrome://extensions</code> 或 <code>edge://extensions</code>，开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的文件夹，刷新本站</p>
+  </details>
+}
+
 function request(scope: string, title: string, entries: Entry[], signal: AbortSignal,
-  onEntry: (url: string) => Promise<void>): Promise<void> {
+  copy: boolean, onEntry: (url: string, original?: string) => void): Promise<void> {
   const runtime = (window as Browser).chrome?.runtime
   const missing = '请安装或更新分集下载扩展，然后刷新本页'
   if (!runtime?.connect) throw new Error(missing)
@@ -23,9 +53,8 @@ function request(scope: string, title: string, entries: Entry[], signal: AbortSi
     name: namedFile(title, entry.episode, entry.url, entry.quality).name,
   }))
   return new Promise((resolve, reject) => {
-    const port = runtime.connect('pekfpndmbjdgedhdlekedlfjilmgjake')
+    const port = runtime.connect(extensionId)
     let done = false, count = 0
-    let queue = Promise.resolve()
     const abort = () => finish('已取消')
     // 排队期间也要保持 MV3 的任务端口存活，不向片源发送请求
     const timer = setInterval(() => {
@@ -45,75 +74,15 @@ function request(scope: string, title: string, entries: Entry[], signal: AbortSi
     port.onMessage.addListener(data => {
       if (done || signal.aborted) return
       if (data.error) return finish(data.error)
-      if (typeof data.url !== 'string' || !data.url) return finish(missing)
-      queue = queue.then(async () => {
-        if (done || signal.aborted) return
-        await onEntry(data.url)
-        if (++count === items.length) finish()
-      }).catch((error: Error) => finish(error.message))
+      if (copy ? !data.url : data.sent !== true) return finish(missing)
+      onEntry(data.url || '', data.original)
+      if (++count === items.length) finish()
     })
-    try { port.postMessage({ scope, entries: items, copy: true }) } catch { finish(missing) }
+    try { port.postMessage({ scope, entries: items, copy: true, dispatch: !copy }) } catch { finish(missing) }
   })
 }
 
-function resolvedFile(title: string, entry: Entry, url: string): NamedFile {
-  const source = new URL(url)
-  if (source.protocol !== 'https:' || source.username || source.password) throw new Error('下载链接格式不正确')
-  const height = entry.page && source.pathname.match(/-(\d{3,4})p\.mp4$/i)?.[1]
-  return namedFile(title, entry.episode, source.href, height ? height + 'P' : entry.quality)
-}
-
-// 取址可能比浏览器的点击授权持续更久，整季共用用户这一次点击打开的目标页
-function downloadTarget() {
-  const target = 'episode-' + crypto.randomUUID()
-  const tab = window.open('', target)
-  if (!tab) throw new Error('请允许本站打开下载窗口')
-  tab.opener = null
-  tab.document.title = '正在准备下载'
-  tab.document.body.textContent = '正在准备下载…'
-  const initial = tab.document
-  let nextAt = 0
-  return {
-    async start(file: NamedFile, signal: AbortSignal) {
-      // 缓存命中会连续回传，过快复用同一导航目标会取消尚未收到响应头的上一集
-      const wait = nextAt - performance.now()
-      if (wait > 0) await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          signal.removeEventListener('abort', abort)
-          resolve()
-        }, wait)
-        function abort() { clearTimeout(timer); reject(signal.reason) }
-        signal.addEventListener('abort', abort, { once: true })
-      })
-      signal.throwIfAborted()
-      if (tab.closed) throw new Error('下载窗口已关闭')
-      initial.title = file.name
-      initial.body.textContent = file.name
-      const a = document.createElement('a')
-      a.href = file.url
-      a.download = file.name
-      a.target = target
-      a.referrerPolicy = 'no-referrer'
-      a.textContent = file.name
-      a.hidden = true
-      document.body.append(a)
-      try { a.click() } finally { a.remove() }
-      nextAt = performance.now() + 4000
-    },
-    close() {
-      // 跨域文件若由浏览器直接打开，保留已经导航过去的页面
-      setTimeout(() => {
-        if (!tab.closed && initial.defaultView) {
-          try { if (tab.document === initial) tab.close() } catch (error) {
-            if (!(error instanceof DOMException && error.name === 'SecurityError')) throw error
-          }
-        }
-      }, nextAt ? 10000 : 0)
-    },
-  }
-}
-
-export function OfficialDownload({ scope, title, entries }: { scope: string; title: string; entries: Entry[] }): JSX.Element {
+export function OfficialDownload({ scope, title, entries, onOriginal }: { onOriginal?: (url: string, name: string) => void; scope: string; title: string; entries: Entry[] }): JSX.Element {
   const current = useRef<AbortController | null>(null)
   const [progress, setProgress] = useState('')
   const [clipboard, setClipboard] = useState('')
@@ -123,16 +92,18 @@ export function OfficialDownload({ scope, title, entries }: { scope: string; tit
     if (current.current) return
     const ctl = current.current = new AbortController()
     const links: string[] = []
-    let target: ReturnType<typeof downloadTarget> | undefined
+    let processed = 0
     setClipboard('')
     try {
-      if (!copy) target = downloadTarget()
       setProgress('取消 0/' + entries.length)
-      await request(scope, title, entries, ctl.signal, async url => {
-        const file = resolvedFile(title, entries[links.length], url)
-        if (target) await target.start(file, ctl.signal)
-        links.push(url)
-        setProgress('取消 ' + links.length + '/' + entries.length)
+      await request(scope, title, entries, ctl.signal, copy, (url, original) => {
+        const entry = entries[processed]
+        if (entry.page) {
+          const name = copy ? new URL(url).pathname.split('/').pop() : original
+          if (name && /^\d+(-sc|-tc)?-\d{3,4}p\.mp4$/i.test(name)) onOriginal?.(entry.url, name)
+        }
+        if (copy) links.push(url)
+        setProgress('取消 ' + ++processed + '/' + entries.length)
       })
       ctl.signal.throwIfAborted()
       if (copy) {
@@ -141,9 +112,8 @@ export function OfficialDownload({ scope, title, entries }: { scope: string; tit
         catch { setClipboard(text) }
       }
     } catch (e) {
-      if (current.current) toast((batch ? '已处理 ' + links.length + ' 集，' : '') + (ctl.signal.aborted ? '已停止后续任务' : (e as Error).message), { err: !ctl.signal.aborted })
+      if (current.current) toast((batch ? '已处理 ' + processed + ' 集，' : '') + (ctl.signal.aborted ? '已停止后续任务' : (e as Error).message), { err: !ctl.signal.aborted })
     } finally {
-      target?.close()
       current.current = null
       setProgress('')
     }
