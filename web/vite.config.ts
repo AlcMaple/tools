@@ -1,3 +1,4 @@
+import { zipSync } from 'fflate'
 import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -31,6 +32,24 @@ const uploadSourceMaps = (command: string): boolean => command === 'build' && Bo
 // node_modules 出，构建时原样产出到 dist/pdfjs/cmaps/，版本永远跟着 pdfjs-dist 走。
 const resolvePackage = createRequire(import.meta.url).resolve
 const CMAP_DIR = join(dirname(resolvePackage('pdfjs-dist/package.json')), 'cmaps')
+function episodeHelperZip(): Uint8Array {
+  const read = (name: string) => readFileSync(new URL('./episode-helper/' + name, import.meta.url))
+  return zipSync({ 'manifest.json': read('manifest.json'), 'worker.js': read('worker.js') })
+}
+
+const episodeHelper: Plugin = {
+  name: 'maple-episode-helper',
+  configureServer(server) {
+    server.middlewares.use('/episode-helper.zip', (_req, res) => {
+      res.setHeader('Content-Type', 'application/zip')
+      res.end(episodeHelperZip())
+    })
+  },
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'episode-helper.zip', source: episodeHelperZip() })
+  },
+}
+
 const pdfCmaps: Plugin = {
   name: 'maple-pdfjs-cmaps',
   configureServer(server) {
@@ -105,6 +124,7 @@ export default defineConfig(({ command }) => ({
     react(),
     localDevelopmentAccount,
     pdfCmaps,
+    episodeHelper,
     archiveAssets,
     {
       name: 'maple-production-security-meta',

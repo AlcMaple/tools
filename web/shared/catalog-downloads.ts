@@ -33,7 +33,7 @@ export type DownloadSearch =
 export interface DownloadResults { items: Release[]; more?: boolean; warning?: string; search?: DownloadSearch; loginForKeywordCandidates?: boolean }
 export interface EpisodeDownloadPlan { total: number; links: Record<string, string>; infer: boolean }
 export interface ManualDownloads { revision: string; links: DownloadLink[]; episodePlan?: EpisodeDownloadPlan | null }
-export interface DownloadPanelData extends ManualDownloads { canEdit: boolean; episodes: number }
+export interface DownloadPanelData extends ManualDownloads { canEdit: boolean; episodes: number; downloadPages?: Record<string, string>; watchTotal?: number }
 export interface CloudDownload { url: string; provider: string; code?: string }
 export interface EpisodeDownload { episode: number; url: string; inferred: boolean }
 export const MAX_DOWNLOAD_EPISODES = EXTERNAL_WATCH_MAX_EPISODES
@@ -76,7 +76,7 @@ export function cloudDownloadKey(share: CloudDownload): string {
 }
 
 const episodeParameter = /^(?:episode|ep|episode_id|epid|part)$/i
-const signedParameter = /^(?:x-amz-|x-oss-|x-goog-|sig(?:nature)?$|token$|auth(?:_key|key)?$|expir|key-pair-id|policy$)/i
+const signedParameter = /^(?:x-amz-|x-oss-|x-goog-|sig(?:nature)?$|secure$|token$|auth(?:_key|key)?$|expir|key-pair-id|policy$)/i
 
 export function episodeDownloadResolver(plan: EpisodeDownloadPlan): (episode: number) => EpisodeDownload | null {
   const supplied = Object.values(plan.links).filter(value => value.trim()).map(fileDownloadUrl)

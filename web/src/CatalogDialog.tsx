@@ -74,7 +74,7 @@ export function CatalogDownloadDialog({ id, title, season, trigger, onClose }: D
   const exit = useDownloadExit()
   return <CatalogDialog section="下载资源" title={title} trigger={trigger} onClose={() => exit.request(onClose)}>
     {exit.confirmation}
-    <CatalogDownloads exit={exit} key={`${id}:${season ?? ''}`} id={id} season={season} />
+    <CatalogDownloads title={title} exit={exit} key={`${id}:${season ?? ''}`} id={id} season={season} />
   </CatalogDialog>
 }
 

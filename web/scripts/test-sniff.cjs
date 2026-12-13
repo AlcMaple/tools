@@ -9,7 +9,14 @@ const CHROME =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PROFILE = process.env.SNIFF_PROFILE || path.join(os.homedir(), '.sniff-chrome');
-const SHOT = process.env.SHOT || '/tmp/sniff.png';
+const SHOT = process.env.SHOT;
+function displayUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.origin + url.pathname : url.protocol;
+  } catch { return '[无效地址]'; }
+}
+const message = error => String(error?.stack || error).replace(/https?:\/\/[^\s]+/gi, displayUrl);
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -77,26 +84,26 @@ async function getMp4(pageUrl, timeout = 40000) {
       const u = req.url();
       if (isVideo(u)) found.add(u);
       if (['media', 'xhr', 'fetch', 'document'].includes(t) || isVideo(u)) {
-        log('[req]', t.padEnd(8), u.slice(0, 160));
+        log('[req]', t.padEnd(8), displayUrl(u));
       }
     });
     page.on('response', res => {
       const type = res.headers()['content-type'] || '';
       if (isVideo(res.url(), type)) {
         found.add(res.url());
-        log('[VIDEO]', res.status(), type, res.url());
+        log('[VIDEO]', res.status(), type, displayUrl(res.url()));
       }
     });
     page.on('requestfailed', req => {
       if (['media', 'xhr', 'fetch', 'document'].includes(req.resourceType()))
-        log('[fail]', req.url().slice(0, 120), req.failure()?.errorText);
+        log('[fail]', displayUrl(req.url()), req.failure()?.errorText);
     });
-    page.on('framenavigated', f => log('[frame]', f.url().slice(0, 120)));
+    page.on('framenavigated', f => log('[frame]', displayUrl(f.url())));
 
-    log('goto', pageUrl);
+    log('goto', displayUrl(pageUrl));
     const resp = await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout });
     log('[nav] status', resp && resp.status());
-    log('[title]', await page.title());
+    if (resp && resp.status() >= 400) throw new Error('观看页 HTTP ' + resp.status());
 
     const start = Date.now();
     let tried = false;
@@ -117,23 +124,19 @@ async function getMp4(pageUrl, timeout = 40000) {
 
     if (found.size === 0) {
       log('--- 诊断 ---');
-      log('当前 URL:', page.url());
-      log('title:', await page.title());
-      const body = await page
-        .evaluate(() => document.body.innerText.slice(0, 300).replace(/\s+/g, ' '))
-        .catch(() => '');
-      log('页面文字:', body);
+      log('当前 URL:', displayUrl(page.url()));
       for (const f of page.frames()) {
-        const info = await f.evaluate(() =>
-          [...document.querySelectorAll('video')].map(v => ({
-            src: v.src, currentSrc: v.currentSrc, readyState: v.readyState,
-            sources: [...v.querySelectorAll('source')].map(s => s.src),
-          }))
-        ).catch(() => null);
-        log('[frame]', f.url().slice(0, 100), 'videos =', JSON.stringify(info));
+        try {
+          const count = await f.evaluate(() => document.querySelectorAll('video').length);
+          log('[frame]', displayUrl(f.url()), 'video 数量:', count);
+        } catch (error) { log('读取框架失败', message(error)); }
       }
-      await page.screenshot({ path: SHOT }).catch(() => {});
-      log('截图已保存:', SHOT);
+      if (SHOT) {
+        try {
+          await page.screenshot({ path: SHOT });
+          log('截图已保存:', SHOT);
+        } catch (error) { log('截图失败', message(error)); }
+      }
     }
 
     return [...found];
@@ -148,18 +151,20 @@ module.exports = { getMp4 };
 if (require.main === module) {
   const url = process.argv[2];
   if (!url) {
-    console.log('用法: node scripts/test-sniff.cjs "<播放页URL>"');
+    console.log('用法: node scripts/test-sniff.cjs "<播放页URL>" [--show-url]');
     process.exit(1);
   }
   getMp4(url)
     .then(list => {
       console.log('\n=== 结果 ===');
-      if (list.length) list.forEach(u => console.log(u));
+      // 完整地址只在明确要求的交互终端显示，避免签名进入服务日志
+      const reveal = process.stdout.isTTY && process.argv.includes('--show-url');
+      if (list.length) list.forEach(u => console.log(reveal ? u : displayUrl(u)));
       else console.log('没抓到视频');
-      process.exit(0);
+      process.exitCode = list.length ? 0 : 2;
     })
     .catch(e => {
-      console.error('出错:', e.message);
+      console.error('出错:', message(e));
       process.exit(1);
     });
 }

@@ -15,7 +15,7 @@ import { getCalendar } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
-import { configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
+import { officialDownloadPages, configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
 import { searchAnime, indexStatus, isRestrictedIndexedAnime } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
@@ -24,7 +24,6 @@ import auth, { clientIp, getSession, rateLimited } from './auth'
 import { findDownloads } from './catalog-downloads/sources'
 import { downloadSubject } from './catalog-downloads/subject'
 import { DownloadEditError, readManual, saveManual } from './catalog-downloads/links'
-import { issueArchiveTicket, serveEpisodeArchive } from './catalog-downloads/archive'
 import announcements from './announcement'
 import feedback from './feedback'
 import oauth from './oauth'
@@ -317,12 +316,13 @@ async function catalogSubjectTarget(c: Context, edit = false) {
   const { ready, subject, indexedEpisodes } = downloadSubject(id, session?.uid, season)
   if (!ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!subject) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
-  return { id, subject, indexedEpisodes, session, season, panel: { canEdit, episodes: subject.item.eps } }
+  const manual = edit || (c.req.method === 'GET' && (c.req.query('source') ?? 'manual') === 'manual')
+  const downloadPages = manual && session && id > 0 ? officialDownloadPages(id) : undefined
+  return { id, subject, indexedEpisodes, session, season, panel: { canEdit, episodes: subject.item.eps, ...downloadPages } }
 }
 
 app.get('/api/catalog/:id/downloads', async (c) => {
   const source = c.req.query('source') ?? 'manual'
-  if (source === 'archive') return serveEpisodeArchive(c)
   const target = await catalogSubjectTarget(c)
   if (target instanceof Response) return target
   const rawKeywords = c.req.queries('keyword')
@@ -337,12 +337,6 @@ app.get('/api/catalog/:id/downloads', async (c) => {
     return c.json({ error: '这一分钟查询下载资源的次数已用完' }, 429)
   }
   return c.json(await findDownloads(target.subject, source, page, keywords && { keywords, allowCandidates: !!target.session }))
-})
-
-app.post('/api/catalog/:id/downloads', async (c) => {
-  const target = await catalogSubjectTarget(c)
-  if (target instanceof Response) return target
-  return issueArchiveTicket(c, target.id, target.panel.episodes, target.season, target.session)
 })
 
 // 管理员手改卡片：中文名、标签、封面。改的是全站共用的目录，不是某个用户自己的追番

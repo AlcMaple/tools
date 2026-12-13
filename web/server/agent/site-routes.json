@@ -652,11 +652,6 @@
   {
     "file": "server/index.ts",
     "method": "post",
-    "path": "/api/catalog/:id/downloads"
-  },
-  {
-    "file": "server/index.ts",
-    "method": "post",
     "path": "/api/catalog/performance"
   },
   {

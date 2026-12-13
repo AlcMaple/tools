@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { episodeDownloadResolver, MAX_DOWNLOAD_EPISODES, type EpisodeDownloadPlan } from '../shared/catalog-downloads'
-import { DownloadConflict, requestEpisodeArchiveUrl } from './api'
+import { DownloadConflict } from './api'
 import { useDownloadDraft, type DownloadExit } from './DownloadExit'
-import { Ic } from './SketchIcon'
 
 const PAGE_SIZE = 20
 
@@ -79,33 +78,4 @@ export function EpisodeLinksEditor({ exit, initial, onSave, onCancel }: {
       {Object.keys(initial.links).length > 0 && <button type="button" className="download-text" disabled={busy || conflict} onClick={() => void save(null)}>清除逐集直链</button>}
     </div>
   </form>
-}
-
-export function EpisodeArchiveAction({ id, season, count }: { id: number; season?: string; count: number }): JSX.Element {
-  const [attempt, setAttempt] = useState(0)
-  const [busy, setBusy] = useState(true)
-  const [ticket, setTicket] = useState<{ url: string; expiresAt: number } | null>(null)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    setBusy(true)
-    setError('')
-    void requestEpisodeArchiveUrl(id, controller.signal, season).then(result => {
-      if (controller.signal.aborted) return
-      if (result.expiresAt <= Date.now()) throw new Error('下载链接已过期')
-      setTicket(result)
-      timer = setTimeout(() => setTicket(null), result.expiresAt - Date.now())
-    }).catch(cause => {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '整季下载链接准备失败')
-    }).finally(() => { if (!controller.signal.aborted) setBusy(false) })
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [id, season, attempt])
-
-  return <div className="download-actions download-archive">
-    {ticket ? <a href={ticket.url} className="btn btn-primary btn-sm" download><Ic name="download" cls="ic ic-sm" />下载整季 ZIP</a>
-      : <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAttempt(attempt + 1)}>{busy ? '正在准备整季下载' : '准备整季下载'}</button>}
-    <span className="muted small">{count} 集</span>
-    {error && <span className="download-notice" role="status">{error}</span>}
-  </div>
 }

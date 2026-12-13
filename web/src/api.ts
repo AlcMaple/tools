@@ -119,12 +119,6 @@ export const fetchManualDownloads = (id: number, signal: AbortSignal, season?: s
   catalogDownloadApi(id, new URLSearchParams(), { signal }, season)
 export const saveManualDownloads = (id: number, data: ManualDownloads, season?: string): Promise<DownloadPanelData> =>
   catalogDownloadApi(id, new URLSearchParams(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, season)
-export async function requestEpisodeArchiveUrl(id: number, signal: AbortSignal, season?: string): Promise<{ url: string; expiresAt: number }> {
-  const requestedAt = Date.now()
-  const { url, expiresIn } = await catalogDownloadApi<{ url: string; expiresIn: number }>(id, new URLSearchParams(), { method: 'POST', signal }, season)
-  return { url, expiresAt: requestedAt + expiresIn * 1000 - 5000 }
-}
-
 async function catalogEdit(path: string, init: RequestInit): Promise<CatalogItem> {
   const res = await fetch(`/api/catalog/${path}`, init)
   const body = (await res.json().catch(() => ({}))) as { error?: string; item?: CatalogItem | null }

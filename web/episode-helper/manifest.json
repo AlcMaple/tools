@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "番外小站 · 分集下载",
+  "version": "1.2.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAl5gI6FIQAWgv7uOSBc4CPAWigm3qBq48NRROVHpmn7nmnGuWsirrIVdEkR29Smm8wsSTy+/57tG7wDvmqGwLFyhtUdzlzgrtgqR1gc5EGbh/XOSVEvRo62b3Ah0T2zcM63nxRR+/vPDc2hKLqzGt2zlu4gV0N7Vr1LLpm02lJX1OQUDmcPoP+REF8UsB9zsrxym2X4FDwhGZaQ+CVH18RWiomrFdT+sPsou1XH9AUPA0Ma2sAMvhGYeSk3iLDSq+5ZrmgjL0lQZQG/tkKBrwDVngOy+0FqRzkKSwT1Q3HOTPIRCcitk0NKAATaiLD4dG6qbbDiY41l6ehUfoOGs/uQIDAQAB",
+  "permissions": [
+    "downloads",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://hanime1.me/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "https://anime.alcmaple.cn/*"
+    ]
+  },
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

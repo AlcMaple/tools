@@ -4,15 +4,30 @@ import { createRequire } from 'node:module'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { unzipSync } from 'fflate'
 import type { Locator } from 'playwright'
 import { createAgentUiFixture } from './agent-ui-fixture'
 import { completeEpisodeFiles, episodeDownloadResolver, type DownloadLink, type DownloadResults, type ManualDownloads } from '../shared/catalog-downloads'
+
+import { namedFile, ariaList } from '../shared/named-download'
+
+const named = namedFile('星/空', 2, 'https://example.org/raw.mkv?secure=abc', '1080P')
+assert.equal(named.name, '星 空 - 第02集 [1080P].mkv')
+assert.equal(ariaList([named]), named.url + '\n  out=' + named.name + '\n  max-tries=1\n')
+assert.equal(episodeDownloadResolver({ total: 3, infer: true, links: {
+  1: 'https://example.org/01.mp4?secure=abc', 2: 'https://example.org/02.mp4?secure=abc',
+} })(3), null)
 
 process.env.AGENT_UI_FIXTURE = '1'
 process.env.NODE_ENV = 'test'
 const fixture = await createAgentUiFixture()
 process.env.FEEDBACK_ADMIN_USER_IDS = String(fixture.alice)
+const { officialDownloadPages } = await import('../server/bgm/external-watch')
+fixture.db.prepare('INSERT INTO catalog_external_watch VALUES(?,?,?,?,?)').run(987654, 'test', 5, JSON.stringify({
+  1: 'https://hanime1.me/watch?v=100', 2: 'https://hanime1.me/watch?v=101',
+  4: 'https://hanime1.me/watch?v=103&v=104', 5: 'https://hanime1.me.example.org/watch?v=105',
+}), 1)
+assert.deepEqual(officialDownloadPages(987654)?.downloadPages, { 1: 'https://hanime1.me/download?v=100', 2: 'https://hanime1.me/download?v=101' })
+fixture.db.prepare('DELETE FROM catalog_external_watch WHERE bgm_id=?').run(987654)
 const addTrack = fixture.db.prepare('INSERT INTO tracks(user_id,bgm_id,title,title_cn,episode,total_episodes,created_at,updated_at) VALUES(?,?,?,?,1,3,?,?)')
 const stamp = Date.now()
 for (const [id, name] of [[7101, '银河之旅'], [-7112, '手动记录']] as const) addTrack.run(fixture.alice, id, name, name, stamp, stamp)
@@ -67,8 +82,6 @@ const mikanTitle = '[蜜柑组][银河之旅][01-03TV全集][1080P]'
 const mikanHash = 'a'.repeat(40), sequelHash = 'b'.repeat(40)
 const mikanRow = (name: string, hash: string) => `<tr class="js-search-results-row"><td><a href="/Home/Episode/${hash}">${name}</a><a class="js-magnet" data-clipboard-text="${magnet(hash)}">磁力</a><a href="/Download/20261203/${hash}.torrent">种子</a></td></tr>`
 const fileUrl = (episode: number) => `https://media.example.org/episodes/ep${String(episode).padStart(3, '0')}.mp4`
-const fileBytes = (episode: number) => Buffer.from(`catalog archive episode ${episode}`)
-let archiveFailureAt = 0, redirectArchive = false
 globalThis.fetch = async input => {
   const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
   calls.push(url)
@@ -79,13 +92,6 @@ globalThis.fetch = async input => {
     assert.equal(url.pathname, '/Home/Search')
     const html = url.searchParams.get('searchstr') === '银河之旅' ? mikanRow(mikanTitle, mikanHash) + mikanRow('[蜜柑组][银河之旅 第二季][01-03TV全集]', sequelHash) : ''
     return new Response(`<html><body>搜索结果<table>${html}</table></body></html>`)
-  }
-  if (url.hostname === 'media.example.org') {
-    const episode = Number(url.pathname.match(/ep(\d+)\.mp4$/)?.[1])
-    if (redirectArchive) return new Response(null, { status: 302, headers: { Location: 'https://127.0.0.1/secret.mp4' } })
-    if (episode === archiveFailureAt) return new Response('upstream busy', { status: 503 })
-    const bytes = fileBytes(episode)
-    return new Response(bytes, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(bytes.length) } })
   }
   assert.equal(url.hostname, 'api.animes.garden')
   if (failure || (detailFailure && url.pathname.startsWith('/detail/'))) return Response.json({ code: 'SOURCE_WINDOW', message: '合成来源暂停查询' }, { status: failure || 503, headers: { 'Retry-After': '900' } })
@@ -471,16 +477,14 @@ if (process.argv.includes('--serve')) {
     if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'download-episode-editor-mobile.png') })
     await dialog.getByLabel('总集数').fill('12')
     await dialog.getByRole('button', { name: '保存逐集直链' }).click()
-    const zipLink = supplied.getByRole('link', { name: '下载整季 ZIP' })
-    await zipLink.waitFor()
-    assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
-    const packed = page.waitForEvent('download')
-    await zipLink.click()
-    const packageDownload = await packed
-    const entries = unzipSync(await readFile((await packageDownload.path())!))
-    assert.equal(Object.keys(entries).length, 12)
-    assert.deepEqual(Buffer.from(entries['第 12 集.mp4']), fileBytes(12))
-    console.log('PASS mobile episode editor previews 250 episodes and hands 12 files to Chrome as one ZIP')
+    await supplied.getByRole('button', { name: '复制整季直链' }).waitFor()
+    assert.equal(await supplied.getByText(/整季 ZIP/).count(), 0)
+    const saved = page.waitForEvent('download')
+    await supplied.getByRole('button', { name: '导出 aria2 清单' }).first().click()
+    const list = await readFile((await (await saved).path())!, 'utf8')
+    assert.equal(list.split('  out=').length, 13)
+    assert(list.includes('第12集.mp4'))
+    console.log('PASS mobile editor and twelve named episode tasks')
     const touch = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true })
     await touch.route('**/*', route => new URL(route.request().url()).origin === fixture.origin ? route.continue() : route.abort())
     const phone = await touch.newPage()
@@ -688,43 +692,7 @@ if (process.argv.includes('--serve')) {
     const planRecord = await planSave.json() as ManualDownloads
     assert.deepEqual(planRecord.episodePlan, episodePlan)
 
-    const startPackage = () => get(7101, '', { method: 'POST' })
-    const prepared = await startPackage()
-    assert.equal(prepared.status, 200)
-    const archive = await prepared.json() as { url: string }
-    const takeArchive = (options?: RequestInit) => fixture.originalFetch(fixture.origin + archive.url, options)
-    const upstreamBefore = calls.filter(url => url.hostname === 'media.example.org').length
-    const head = await takeArchive({ method: 'HEAD' })
-    assert.equal(head.status, 200)
-    assert.match(head.headers.get('content-disposition')!, /^attachment;/)
-    assert.equal(calls.filter(url => url.hostname === 'media.example.org').length, upstreamBefore)
-    assert.equal((await fixture.originalFetch(fixture.origin + archive.url.replace('/7101/', '/7102/'))).status, 401)
-    const zip = await takeArchive()
-    assert.equal(zip.status, 200)
-    assert.equal(zip.headers.get('x-accel-buffering'), 'no')
-    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()))
-    assert.equal(Object.keys(files).length, 12)
-    for (let episode = 1; episode <= 12; episode++) assert.deepEqual(Buffer.from(files[`第 ${String(episode).padStart(2, '0')} 集.mp4`]), fileBytes(episode))
-    assert.equal(calls.filter(url => url.hostname === 'media.example.org').length, upstreamBefore + 12)
-
-    redirectArchive = true
-    assert.equal((await takeArchive()).status, 502)
-    assert.equal(calls.some(url => url.hostname === '127.0.0.1'), false)
-    redirectArchive = false
-    archiveFailureAt = 1
-    const failedArchive = await takeArchive()
-    assert.equal(failedArchive.status, 502)
-    assert.match((await failedArchive.json() as { error: string }).error, /第 1 集.*503/)
-    archiveFailureAt = 2
-    const midstreamBefore = calls.filter(url => url.hostname === 'media.example.org').length
-    const incomplete = await takeArchive()
-    assert.equal(incomplete.status, 200)
-    await assert.rejects(incomplete.arrayBuffer())
-    assert.equal(calls.filter(url => url.hostname === 'media.example.org').length, midstreamBefore + 2)
-    archiveFailureAt = 0
-    const editedAgain = await put(7101, { revision: planRecord.revision, links: [] }, admin)
-    assert.deepEqual((await editedAgain.json() as ManualDownloads).episodePlan, episodePlan)
-    assert.equal((await takeArchive()).status, 409)
-    console.log('PASS Mikan share descriptions, plan inference and manual priority, twelve-file anonymous-ticket archive, HEAD without fetching, redirect and stale-ticket guards')
+    assert.equal((await get(7101, '', { method: 'POST' })).status, 404)
+    console.log('PASS Mikan, manual priority and retired ZIP route')
   } finally { Date.now = realNow; await fixture.close() }
 }

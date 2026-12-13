@@ -73,6 +73,22 @@ export function configuredExternalWatchIds(): number[] {
   return (db.prepare('SELECT bgm_id FROM catalog_external_watch WHERE active = 1 ORDER BY bgm_id').all() as { bgm_id: number }[]).map(row => row.bgm_id)
 }
 
+export function officialDownloadPages(id: number) {
+  const row = read.get(id) as Row | undefined
+  const pages: Record<string, string> = {}
+  if (!row?.active) return undefined
+  for (const [episode, value] of Object.entries(JSON.parse(row.links) as Record<string, string>)) {
+    if (!/^[1-9]\d*$/.test(episode) || Number(episode) > row.total) continue
+    const url = new URL(value)
+    const v = url.searchParams.get('v')
+    if (url.origin === 'https://hanime1.me' && !url.username && !url.password && url.pathname === '/watch'
+      && v && /^[1-9]\d*$/.test(v) && url.searchParams.getAll('v').length === 1) {
+      pages[episode] = 'https://hanime1.me/download?v=' + v
+    }
+  }
+  return Object.keys(pages).length ? { downloadPages: pages, watchTotal: row.total } : undefined
+}
+
 export function resolveExternalWatch(id: number, episode: number): string | null {
   const row = read.get(id) as Row | undefined
   if (!row?.active || episode > row.total) return null
