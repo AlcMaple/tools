@@ -154,6 +154,14 @@ export default defineConfig(({ command }) => ({
       : []),
   ],
   build: {
+    // React 运行时随首屏加载，独立缓存后业务更新无需重新下载它
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'react-runtime', test: /[\/]node_modules[\/](?:react|react-dom|scheduler)[\/]/ }],
+        },
+      },
+    },
     // 只有要上传时才产出 map；否则保持关闭，dist 里根本不出现 .map。
     sourcemap: uploadSourceMaps(command) ? 'hidden' : false,
     // 字体一律产出成独立文件，**不许内联成 data: URI**。

@@ -8,7 +8,6 @@ import { cleanupExpiredEpisodes } from './mediaCache'
 import './index.css'
 import { cachedSplashArt } from './splash-art'
 import { installIosKeyboardFocus } from './iosKeyboardFocus'
-import { ScopePage } from './orderJudge/ScopePage'
 
 installIosKeyboardFocus()
 
@@ -32,7 +31,18 @@ const monitoringReady: Promise<CaptureRecoverableError | undefined> = import.met
 // 发给客户的确认页：不是这个站的用户，不启动 App、追番缓存和开屏
 const scopeToken = /^#\/scope\/([\w-]+)/.exec(window.location.hash)?.[1]
 
-if (scopeToken) createRoot(document.getElementById('root')!).render(<StrictMode><ScopePage token={scopeToken} /></StrictMode>)
+if (scopeToken) {
+  const root = createRoot(document.getElementById('root')!)
+  root.render(<div role="status">加载中…</div>)
+  const scopePage = import('./orderJudge/ScopePage')
+  void scopePage.then(
+    ({ ScopePage }) => root.render(<StrictMode><ScopePage token={scopeToken} /></StrictMode>),
+    (error: unknown) => {
+      console.error('[scope] 确认页加载失败', error)
+      root.render(<div role="alert">确认页加载失败，请刷新页面</div>)
+    },
+  )
+}
 else void cachedSplashArt().then((splashArt) => {
   registerCoverCacheWorker()
   // 过期清理不挡首屏；神回要查追番数据，登录态这时候一般已经在了。
