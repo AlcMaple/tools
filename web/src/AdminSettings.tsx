@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 import { useEffect, useState } from 'react'
 import type { AdminAccount, AdminChange } from '../shared/admin'
 import { AdminAuditLog } from './AdminAuditLog'
@@ -40,6 +41,15 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   }
 
   async function save(): Promise<void> {
+    const summary = [...changes.values()].map(change => {
+      const name = users.find(user => user.id === change.id)?.username ?? '#' + change.id
+      const roles = [
+        change.admin !== undefined && (change.admin ? '设为管理员' : '取消管理员'),
+        change.restrictedCatalog !== undefined && (change.restrictedCatalog ? '授予受限番剧查看权' : '取消受限番剧单独授权'),
+      ]
+      return name + '：' + roles.filter(Boolean).join('、')
+    })
+    if (saving || !changes.size || !await ask(`修改 ${changes.size} 个账号的权限？`, summary.join('\n'), '保存权限', false)) return
     setSaving(true)
     try {
       const result = await auth.saveAdminAccounts(owner, [...changes.values()])

@@ -1,3 +1,4 @@
+import { ask, discard } from './ConfirmAction'
 import { useEffect, useId, useRef, useState } from 'react'
 import { FEEDBACK_CATEGORIES, FEEDBACK_STATUSES, type FeedbackCategory, type FeedbackContext, type FeedbackDetail, type FeedbackSummary } from '../shared/feedback'
 import { feedbackApi, feedbackContext } from './feedback'
@@ -28,6 +29,9 @@ export function FeedbackPanel({context,onClose,dialog=false}:{context?:FeedbackC
  const [items,setItems]=useState<FeedbackSummary[]>([]);const [detail,setDetail]=useState<FeedbackDetail|null>(null)
  const [reply,setReply]=useState('');const [busy,setBusy]=useState(false);const [imageBusy,setImageBusy]=useState(false)
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [loading,setLoading]=useState(false)
+ const dirty=useRef(false)
+ dirty.current=Boolean(body.trim() || reply.trim() || images.length)
+ const close=async()=>{if(!busyRef.current&&(!dirty.current||await discard()))onClose?.()}
  busyRef.current=busy
  const requestId=useRef(crypto.randomUUID());const replyId=useRef(crypto.randomUUID());const generation=useRef(0);const live=useRef(true)
  const panel=useRef<HTMLElement>(null)
@@ -37,7 +41,14 @@ export function FeedbackPanel({context,onClose,dialog=false}:{context?:FeedbackC
  useEffect(()=>{requestId.current=crypto.randomUUID()},[body,email,category,images,includeContext])
  useEffect(()=>{replyId.current=crypto.randomUUID()},[reply])
 
+ async function leaveReply():Promise<boolean>{
+  if(!reply.trim())return true
+  if(!await discard())return false
+  setReply('')
+  return true
+ }
  async function list(next:View,append=false):Promise<void>{
+  if(detail&&!await leaveReply())return
   const gen=++generation.current;setView(next);setDetail(null);setError('');setNotice('');setLoading(true)
   try{const data=await feedbackApi<{items:FeedbackSummary[];more:boolean}>(`/?view=${next}&offset=${append?items.length:0}`);if(live.current&&gen===generation.current){setItems(append?[...items,...data.items.filter(i=>!items.some(old=>old.id===i.id))]:data.items);setMore(data.more)}}
   catch(e){if(live.current&&gen===generation.current)setError(e instanceof Error?e.message:'读取失败')}
@@ -70,7 +81,10 @@ export function FeedbackPanel({context,onClose,dialog=false}:{context?:FeedbackC
   finally{if(live.current)setBusy(false)}
  }
  async function changeStatus(status:string):Promise<void>{
-  if(!detail||busy)return;setBusy(true);setError('')
+  if(!detail||busy||detail.status===status)return
+  const label=FEEDBACK_STATUSES[status as keyof typeof FEEDBACK_STATUSES]
+  if(!await ask('更改反馈状态？', `反馈 #${detail.id} 将标为「${label}」，提交者也会看到这一变化`, '更新状态', false))return
+  setBusy(true);setError('')
   try{await feedbackApi(`/${detail.id}/status`,{status});await read(detail.id,false)}catch(e){if(live.current)setError(e instanceof Error?e.message:'状态更新失败')}finally{if(live.current)setBusy(false)}
  }
  useEffect(()=>{
@@ -78,21 +92,21 @@ export function FeedbackPanel({context,onClose,dialog=false}:{context?:FeedbackC
   const previous=document.activeElement instanceof HTMLElement?document.activeElement:null
   panel.current?.querySelector<HTMLButtonElement>('button')?.focus()
   const trap=(event:KeyboardEvent):void=>{
-   if(event.key==='Escape'){event.stopPropagation();if(!busyRef.current)onClose?.();return}
+   if(event.key==='Escape'){event.stopPropagation();void close();return}
    if(event.key!=='Tab'||!panel.current)return
    const nodes=Array.from(panel.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([hidden]):not([disabled]),textarea:not([disabled]),a[href],summary')).filter(node=>node.getClientRects().length>0)
    const first=nodes[0],last=nodes.at(-1)
    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  const escape=(event:KeyboardEvent):void=>{if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();if(!busyRef.current)onClose?.()}}
-  const keepFocus=(event:FocusEvent):void=>{if(panel.current&&event.target instanceof Node&&!panel.current.contains(event.target))panel.current.querySelector<HTMLButtonElement>('button')?.focus()}
+  const escape=(event:KeyboardEvent):void=>{if(event.target instanceof Element && event.target.closest('dialog[open]'))return;if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();void close()}}
+  const keepFocus=(event:FocusEvent):void=>{if(event.target instanceof Element && event.target.closest('dialog[open]'))return;if(panel.current&&event.target instanceof Node&&!panel.current.contains(event.target))panel.current.querySelector<HTMLButtonElement>('button')?.focus()}
   const node=panel.current;node?.addEventListener('keydown',trap);window.addEventListener('keydown',escape,true);document.addEventListener('focusin',keepFocus)
   return()=>{node?.removeEventListener('keydown',trap);window.removeEventListener('keydown',escape,true);document.removeEventListener('focusin',keepFocus);previous?.focus()}
  },[dialog])
  const content=<section ref={panel} className={`feedback-panel${dialog?' dlg':''}`} role={dialog?'dialog':undefined} aria-modal={dialog||undefined} aria-labelledby={`${prefix}-title`}>
-  <div className="feedback-head"><h2 id={`${prefix}-title`} className="dlg-title">反馈与建议</h2>{onClose&&<button type="button" className="icon-btn" aria-label="关闭反馈" disabled={busy} onClick={onClose}><Ic name="x"/></button>}</div>
-  <div className="feedback-tabs">{(['new','mine',...(admin?['admin']:[])] as View[]).map(tab=><button key={tab} type="button" className={`btn btn-sm${view===tab?' btn-primary':''}`} disabled={busy} onClick={()=>{if(tab==='new'){generation.current++;setView(tab);setDetail(null);setLoading(false);setError('');setNotice('')}else void list(tab)}}>{tab==='new'?'写反馈':tab==='mine'?'我的反馈':'反馈管理'}</button>)}</div>
+  <div className="feedback-head"><h2 id={`${prefix}-title`} className="dlg-title">反馈与建议</h2>{onClose&&<button type="button" className="icon-btn" aria-label="关闭反馈" disabled={busy} onClick={() => void close()}><Ic name="x"/></button>}</div>
+  <div className="feedback-tabs">{(['new','mine',...(admin?['admin']:[])] as View[]).map(tab=><button key={tab} type="button" className={`btn btn-sm${view===tab?' btn-primary':''}`} disabled={busy} onClick={async()=>{if(tab==='new'){if(detail&&!await leaveReply())return;generation.current++;setView(tab);setDetail(null);setLoading(false);setError('');setNotice('')}else void list(tab)}}>{tab==='new'?'写反馈':tab==='mine'?'我的反馈':'反馈管理'}</button>)}</div>
   {view==='admin'&&admin&&!detail&&<AdminResetLink/>}
   {view==='admin'&&!mailConfigured&&<p className="small" role="status">邮件通知尚未配置；反馈仍会正常保存。</p>}
   {view==='new'?<form onSubmit={e=>void submit(e)} onPaste={e=>{

@@ -69,10 +69,16 @@ async function main() {
     await waitForEditor(title)
     assert.equal(await run(selector => document.querySelectorAll(selector).length, menuEntries), 0)
   }
+  const approve = async (label) => {
+    await waitFor(() => document.querySelector('dialog[role=alertdialog]')?.open)
+    assert(await run(() => document.activeElement.matches('dialog .btn-ghost')))
+    await click('dialog[role=alertdialog] button', label)
+  }
   const closeEditor = () => click(`${editor} button[aria-label="关闭"]`)
   const saveFirstLink = async (url) => {
     await fill('#external-watch-1', url)
     await click(`${editor} button`, '保存链接')
+    await approve('保存设置')
     await waitFor(() => !document.querySelector('.external-watch-edit'))
   }
 
@@ -100,6 +106,7 @@ async function main() {
   await fill('#external-watch-4', '')
   await fill('#external-watch-8', 'https://')
   await click(editor + ' button', '保存链接')
+  await approve('保存设置')
   await waitFor(() => document.querySelector('.external-watch-error')?.textContent.includes('第 8 集'))
   assert.equal(await valueOf('#external-watch-8'), 'https://')
   assert.equal(await valueOf('#external-watch-7'), 'https://example.test/ui/90535')
@@ -113,6 +120,7 @@ async function main() {
       body: JSON.stringify({ ...current, links: { 1: 'https://example.test/other/1', 10: '' } }) })).status
   }), 200)
   await click(editor + ' button', '保存链接')
+  await approve('保存设置')
   await waitFor(() => document.querySelector('.external-watch-error')?.textContent.includes('第 1 集有冲突'))
   assert.equal(await valueOf('#external-watch-1'), 'https://example.test/ui/001')
   assert.equal(await valueOf('#external-watch-10'), '')
@@ -147,6 +155,7 @@ async function main() {
     }
   })
   await click('.external-watch-edit button', '保存链接')
+  await approve('保存设置')
   await waitFor(() => document.body.textContent.includes('在线观看设置已保存'))
   await waitFor(() => !document.querySelector('.external-watch-edit'))
   assert(await run(() => document.querySelector('#toast-root').textContent.includes('集数核验警告测试')))
@@ -157,6 +166,7 @@ async function main() {
   await click(editor + ' button', '清空全部链接')
   assert(await run(() => [...document.querySelectorAll('.external-watch-row input')].every(input => !input.value)))
   await closeEditor()
+  await approve('放弃修改')
   await click('.catalog-edit button[aria-label="关闭"]')
   await waitFor(() => [...document.querySelectorAll('.poster')].find(card => card.textContent.includes('测试 101'))?.querySelector('a[href$="/external-watch/7"]'))
   const catalogLink = await run(() => [...document.querySelectorAll('.poster')].find(card => card.textContent.includes('测试 101')).querySelector('a[href$="/external-watch/7"]').getAttribute('href'))

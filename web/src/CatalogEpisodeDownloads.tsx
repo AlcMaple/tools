@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 import { useMemo, useRef, useState } from 'react'
 import { episodeDownloadResolver, MAX_DOWNLOAD_EPISODES, type EpisodeDownloadPlan } from '../shared/catalog-downloads'
 import { DownloadConflict } from './api'
@@ -28,6 +29,10 @@ export function EpisodeLinksEditor({ exit, initial, onSave, onCancel }: {
   const resolve = useMemo(() => episodeDownloadResolver(plan), [plan])
 
   async function save(next: EpisodeDownloadPlan | null): Promise<void> {
+    const keys = new Set([...Object.keys(original.links), ...Object.keys(next?.links ?? {})])
+    const count = [...keys].filter(key => original.links[Number(key)] !== next?.links[Number(key)]).length
+    const action = next ? '保存逐集直链' : '清除逐集直链'
+    if (busy || !await ask(action + '？', `将${next ? '更新' : '清除'} ${count} 集的手填设置${next ? '，总集数设为 ' + next.total : ''}，影响所有用户的下载列表`, action, !next)) return
     setBusy(true)
     setError('')
     try { await onSave(next) }

@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { coverImageProps, type Track, type TrackPatch } from '../api'
@@ -47,17 +48,20 @@ export function EditModal({
     .filter(Boolean)
     .join(' · ')
 
-  const commitCoverUrl = (): void => {
+  const canReplace = () => !t.cover || ask('更换个人封面？', `《${title}》原有的追番封面将被替换，不影响其他用户`, '更换封面', false)
+  const commitCoverUrl = async (): Promise<void> => {
     const v = coverUrlDraft.trim()
+    if (v && v !== t.cover && !await canReplace()) return
     setCoverEditing(false)
     setCoverUrlDraft('')
     if (v && v !== t.cover) onPatch(t.bgmId, { cover: v })
   }
 
-  const pickCoverFile = (e: ChangeEvent<HTMLInputElement>): void => {
+  const pickCoverFile = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file) return
+    if (!file || !await canReplace()) return
+    setCoverEditing(false)
     setCoverUploading(true)
     void onUploadCover(t.bgmId, file).finally(() => setCoverUploading(false))
   }
@@ -139,8 +143,8 @@ export function EditModal({
                   value={coverUrlDraft}
                   onChange={(e) => setCoverUrlDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitCoverUrl()
-                    if (e.key === 'Escape') setCoverEditing(false)
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void commitCoverUrl() }
+                    if (e.key === 'Escape') { e.stopPropagation(); setCoverEditing(false) }
                   }}
                   placeholder="网图 URL"
                   autoFocus
@@ -155,8 +159,7 @@ export function EditModal({
                   accept="image/png,image/jpeg,image/webp,image/gif"
                   style={{ display: 'none' }}
                   onChange={(e) => {
-                    setCoverEditing(false)
-                    pickCoverFile(e)
+                    void pickCoverFile(e)
                   }}
                 />
               </div>
@@ -293,61 +296,6 @@ export function EditModal({
               </button>
             )}
           </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-// 取消追番二次确认 —— 删除是不可逆操作，且追番带着进度 / 自定义标签，不能点一下就没。
-export function ConfirmRemoveModal({
-  t,
-  onConfirm,
-  onClose,
-}: {
-  t: Track
-  onConfirm: () => void
-  onClose: () => void
-}): JSX.Element {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  const title = t.titleCn || t.title
-  // 会一并丢失的本地数据 —— 有才提，让用户据此判断
-  const lost: string[] = []
-  if (t.episode > 0) lost.push(`第 ${t.episode} 集的进度`)
-  if (t.userTags.length > 0) lost.push(`${t.userTags.length} 个自定义标签`)
-
-  return (
-    <div
-      className="dlg-backdrop open"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div role="dialog" aria-modal="true" aria-label="移出追番" className="dlg">
-        <span className="tape tl sakura" />
-        <button type="button" className="dlg-close" onClick={onClose} aria-label="关闭" title="关闭">
-          <Ic name="x" cls="ic" />
-        </button>
-        <h3 className="dlg-title">移出追番</h3>
-        <p className="dlg-sub">
-          确定把『<b style={{ color: 'var(--sakura)' }}>{title}</b>』从手帐里撕掉吗？
-          {lost.length > 0 && <span className="faint">{lost.join(' 和 ')}会一并删除，无法恢复。</span>}
-        </p>
-        <div className="dlg-actions">
-          <button className="btn btn-ghost" type="button" onClick={onClose}>
-            先留着
-          </button>
-          <button className="btn btn-danger" type="button" onClick={onConfirm}>
-            <Ic name="x" cls="ic ic-sm" />
-            移除
-          </button>
         </div>
       </div>
     </div>

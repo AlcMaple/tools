@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 import { useEffect, useState } from 'react'
 import { listCachedEpisodes, mediaCacheSupported, removeCachedEpisode, type CachedEpisode } from './mediaCache'
 import { toast } from './Toast'
@@ -107,6 +108,9 @@ function Cache(): JSX.Element {
   }, [])
 
   const remove = async (list: CachedEpisode[]): Promise<void> => {
+    const count = list.length
+    const subject = new Set(list.map(item => item.title)).size === 1 ? `《${list[0].title}》的` : ''
+    if (busy || !count || !await ask(`清除 ${count} 集缓存？`, `将删除本机${subject}${count} 集视频缓存，不影响追番记录`, `清除 ${count} 集`)) return
     setBusy(true)
     const gone = new Set<string>()
     for (const item of list) {
@@ -143,7 +147,7 @@ function Cache(): JSX.Element {
         <div className="ls-meter">
           {used > 0 && shows.map((s) => <span key={s.key} style={{ width: `${(s.bytes / used) * 100}%`, background: coverOf(s.title) }} />)}
         </div>
-        {items.length > 0 && <button type="button" className="ls-btn danger" disabled={busy} onClick={() => void remove(items)}>全部清掉</button>}
+        {items.length > 0 && <button type="button" className="ls-btn danger" disabled={busy} onClick={() => void remove(items)}>{busy ? '清除中…' : '全部清掉'}</button>}
       </div>
       {items.length === 0 ? (
         <p className="muted small">抽屉还空着，看过的集会自己放进来</p>

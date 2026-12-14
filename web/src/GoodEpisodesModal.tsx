@@ -1,3 +1,4 @@
+import { ActionDialog } from './ConfirmAction'
 // 鉴赏神回弹窗 —— 参考桌面端 GoodEpisodesEditor，网页版重画成手帐纸片风格。
 //
 // 语义跟桌面端对齐（都是踩过坑定下来的，别改）：
@@ -65,32 +66,6 @@ function EpisodeToolForm({ tool, chapters, onJump, onRange }: {
       <button className="ge-action ge-action-primary" type="submit">{isRange ? '点亮整段' : '跳到这集'}</button>
     </div>
   </form>
-}
-
-function ConfirmEpisodeRemovalDialog({ title, message, confirmLabel, onCancel, onConfirm }: {
-  title: string; message: string; confirmLabel: string; onCancel: () => void; onConfirm: () => void
-}): JSX.Element {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const cancel = useRef<HTMLButtonElement>(null)
-  const titleId = useId()
-  const descriptionId = useId()
-  useLayoutEffect(() => {
-    const element = dialog.current
-    element?.showModal()
-    cancel.current?.focus({ preventScroll: true })
-    return () => element?.close()
-  }, [])
-
-  return <dialog ref={dialog} className="dlg ge-removal-dialog custom-scrollbar" role="alertdialog" aria-modal="true"
-    aria-labelledby={titleId} aria-describedby={descriptionId}
-    onCancel={e => { e.preventDefault(); onCancel() }}>
-    <h3 className="dlg-title" id={titleId}>{title}</h3>
-    <p className="dlg-sub" id={descriptionId}>{message}</p>
-    <div className="dlg-actions">
-      <button ref={cancel} type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>取消</button>
-      <button type="button" className="btn btn-sm btn-danger" onClick={onConfirm}>{confirmLabel}</button>
-    </div>
-  </dialog>
 }
 
 export function GoodEpisodesModal({
@@ -406,7 +381,7 @@ export function GoodEpisodesModal({
             </button>
           </div>
         </div>
-        {removal && <ConfirmEpisodeRemovalDialog
+        {removal && <ActionDialog
           title={removal.kind === 'all' ? '撕掉全部神回标记？' : `取消 ${removalLabel} 的点亮？`}
           message={removal.kind === 'all' ? `这部作品已标记的 ${episodes.length} 集及其备注会一起清空`
             : '这集的备注会一起删除，重新点亮也无法恢复'}

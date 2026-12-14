@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SOURCES, coverImageProps, type SourceBinding, type SourceId, type Track, type TrackPatch, type TrackStatus, type WatchMode } from '../api'
@@ -82,6 +83,11 @@ export function TrackCard({
     const ep = clampEpisode(next, t.totalEpisodes)
     setEpisodePreview(null)
     if (ep === t.episode) return
+    if (ep === 0 && t.episode > 1) {
+      void ask('重置观看进度？', `《${title}》将从第 ${t.episode} 集退回到未观看`, '重置进度', false)
+        .then(ok => { if (ok) onPatch(t.bgmId, { episode: 0 }) })
+      return
+    }
     const p: TrackPatch = { episode: ep }
     // 「想看」首次推进 → 自动转「在看」。反方向（推满 → 看完）**不**自动，见文件头注释。
     if (ep > 0 && t.status === 'plan') {

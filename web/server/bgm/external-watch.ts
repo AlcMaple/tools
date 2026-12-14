@@ -79,6 +79,8 @@ export function officialDownloadPages(id: number) {
   if (!row?.active) return undefined
   for (const [episode, value] of Object.entries(JSON.parse(row.links) as Record<string, string>)) {
     if (!/^[1-9]\d*$/.test(episode) || Number(episode) > row.total) continue
+    // 空串代表管理员明确留空，不是可解析的播放地址
+    if (value === '') continue
     const url = new URL(value)
     const v = url.searchParams.get('v')
     if (url.origin === 'https://hanime1.me' && !url.username && !url.password && url.pathname === '/watch'

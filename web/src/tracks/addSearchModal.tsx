@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { reportSlowSearch, searchAnime, searchAnimeOnline, type AnimeHit, type AnimeSearchMode } from '../api'
 import { AnimeSearchResultRow, sortAnimeSearchHits, useAnimeSearchDebounce } from '../AnimeSearchResults'
@@ -240,8 +241,9 @@ export function AddSearchModal({
       .finally(() => setCustomBusy(false))
   }
 
-  const backfillHit = (hit: AnimeHit): void => {
+  const backfillHit = async (hit: AnimeHit): Promise<void> => {
     if (!backfill || !onBackfill || backfillBusyId != null) return
+    if (!await ask('关联这部作品？', `手动条目《${backfill.title}》将改用《${hit.nameCn || hit.name}》的作品资料，进度和自定义标签会保留`, '关联作品', false)) return
     setBackfillError('')
     setBackfillBusyId(hit.bgmId)
     void onBackfill(backfill.customBgmId, hit)

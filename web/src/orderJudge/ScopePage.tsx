@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 // 客户确认需求页：免登录，不套 App 外壳。token 放在 hash 里，不进页面请求的日志和 Referer。
 // 客户侧只拿 scopeView，没有价格和小时
 import { useEffect, useMemo, useState } from 'react'
@@ -41,6 +42,7 @@ export function ScopePage({ token }: { token: string }): JSX.Element {
 function ScopeForm({ token, initial, onGone }: { token: string; initial: ScopeView; onGone: (m: string) => void }): JSX.Element {
   const view = initial
   const saved = initial.submission
+  const [submitted, setSubmitted] = useState(Boolean(saved))
   const first = recommendedPlan(view.plans)
   const [planId, setPlanId] = useState(saved?.planId ?? first?.id ?? '')
   const [picked, setPicked] = useState<Set<string>>(() => new Set(saved?.picked ?? first?.itemIds ?? view.items.map(i => i.id)))
@@ -127,9 +129,11 @@ function ScopeForm({ token, initial, onGone }: { token: string; initial: ScopeVi
     setTitle(''); setDetail(''); setAfter(NO_AFTER)
   }
   const submit = async (): Promise<void> => {
+    if (busy || (submitted && !await ask('更新已提交的需求？', `「${view.title || '确认需求'}」上次提交的内容将被本次选择和备注覆盖，开发者会看到新版本`, '更新需求', false))) return
     setBusy(true); setStatus(null)
     try {
       await submitScope(token, { planId, picked: [...picked], custom, answers: answers.map((a, i) => ({ i, a })).filter(x => x.a.trim()), note, links, unblocked: [...unblocked] })
+      setSubmitted(true)
       setStatus({ ok: true, text: '已提交，还可以改了再提交' })
     } catch (e) {
       console.error('[scope] 提交失败', e)

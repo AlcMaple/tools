@@ -1,3 +1,4 @@
+import { ask, discard } from './ConfirmAction'
 import { useEffect, useId, useRef, useState } from 'react'
 import { SHARED_ANIME_COVER_MAX_BYTES, SHARED_ANIME_COVER_MAX_MB, type SharedAnimeFields } from '../shared/shared-anime'
 import { COVER_IMAGE_TYPES } from '../shared/cover-image'
@@ -24,6 +25,7 @@ export function SharedAnimeEditor(props: Props): JSX.Element | null {
   const formId = useId()
   const coverInput = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<Draft | null>(() => 'seed' in props ? draftFor(props.seed) : null)
+  const baseline = useRef(draft)
   const [savedCover, setSavedCover] = useState('')
   const [coverDraft, setCoverDraft] = useState<CoverDraft | null>()
   const [revision, setRevision] = useState('')
@@ -35,7 +37,8 @@ export function SharedAnimeEditor(props: Props): JSX.Element | null {
     const abort = new AbortController()
     void fetchSharedAnime(id, abort.signal).then(item => {
       if (abort.signal.aborted) return
-      setDraft(draftFor(item))
+      baseline.current = draftFor(item)
+      setDraft(baseline.current)
       setSavedCover(item.cover)
       setRevision(item.revision)
     }).catch((reason: unknown) => {
@@ -73,6 +76,9 @@ export function SharedAnimeEditor(props: Props): JSX.Element | null {
     const lines = (text: string): string[] => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     const fields = { ...draft, episodes: draft.episodes ? Number(draft.episodes) : null, aliases: lines(draft.aliases), tags: lines(draft.tags) }
     const cover = coverDraft === null && savedCover ? null : coverDraft?.file
+    const action = 'id' in props ? '更新公开资料' : '发布公开资料'
+    const impact = cover === null ? '，并移除原封面' : cover && savedCover ? '，并覆盖原封面' : ''
+    if (!await ask(action + '？', `《${draft.title || draft.originalTitle}》的资料将对所有用户更新${impact}`, action, false, '继续编辑')) return
     setBusy(true)
     setError('')
     setExistingId(undefined)
@@ -90,6 +96,7 @@ export function SharedAnimeEditor(props: Props): JSX.Element | null {
 
   async function useExisting(): Promise<void> {
     if (!('onUseExisting' in props) || existingId === undefined || busy) return
+    if (!await ask('关联已有条目？', `《${props.title}》将改用已有公开资料，本次未发布的编辑内容将被舍弃`, '关联条目', false, '继续编辑')) return
     setBusy(true)
     setError('')
     try {
@@ -105,8 +112,12 @@ export function SharedAnimeEditor(props: Props): JSX.Element | null {
     setExistingId(undefined)
   }
 
+  const close = async (): Promise<void> => {
+    const dirty = JSON.stringify(draft) !== JSON.stringify(baseline.current) || !!coverDraft || (coverDraft === null && !!savedCover)
+    if (!busy && (!dirty || await discard())) props.onClose()
+  }
   return <CatalogDialog section={editing ? '编辑公开资料' : '补充公开资料'} title={props.title}
-    busy={busy || (!draft && !error)} onClose={() => { if (!busy) props.onClose() }} closeLabel="取消" actions={<>
+    busy={busy || (!draft && !error)} onClose={() => void close()} closeLabel="取消" actions={<>
       {(error || coverError) && <p className="catalog-details-status" role="alert">{error || coverError}</p>}
       {existingId !== undefined && <button type="button" className="btn" disabled={busy} onClick={() => void useExisting()}>使用已有条目</button>}
       <button type="submit" form={formId} className="btn btn-primary" disabled={busy || !draft || !coverReady}>{busy ? '保存中…' : editing ? '保存资料' : '发布资料'}</button>

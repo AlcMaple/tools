@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 // 开发者侧：生成 / 收回客户确认链接，看客户提交了什么，再按这份生成新版本
 import { useState } from 'react'
 import { Ic } from '../SketchIcon'
@@ -42,19 +43,24 @@ export function ScopePanel({ project, latest, onSaved }: { project: Project; lat
   const link = project.scope
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
-  const [revoking, setRevoking] = useState(false)
   const stale = !!link && link.versionId !== latest.id
   const expired = !!link && Date.now() > link.expiresAt
   const base = link ? project.versions.find(v => v.id === link.versionId) : undefined
   const url = link ? `${window.location.origin}/#/scope/${link.token}` : ''
 
   const run = async (tag: string, action: () => Promise<Project>): Promise<void> => {
+    if (busy) return
+    if (link && (tag === 'scope-revoke' || tag === 'scope-create')) {
+      const action = tag === 'scope-revoke' ? '收回链接' : '重新生成链接'
+      const impact = link.submission ? '，此链接下客户提交的内容也将被删除' : ''
+      if (!await ask(action + '？', `「${project.title}」的原确认链接将失效${impact}`, action)) return
+    }
     setBusy(true); setNote(null)
     try { onSaved(await action()) }
     catch (e) {
       logClient(`order-judge:${tag}`, e)
       setNote({ ok: false, text: e instanceof JudgeError ? `${e.message}（${e.code}）` : e instanceof Error ? e.message : String(e) })
-    } finally { setBusy(false); setRevoking(false) }
+    } finally { setBusy(false) }
   }
   const copy = async (): Promise<void> => {
     try { await navigator.clipboard.writeText(url); setNote({ ok: true, text: '已复制' }) }
@@ -86,7 +92,7 @@ export function ScopePanel({ project, latest, onSaved }: { project: Project; lat
             {stale || expired
               ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run('scope-create', () => createScope(project.id))}>重新生成</button>
               : <button type="button" className="btn btn-sm" onClick={() => void copy()}><Ic name="paste" cls="ic ic-sm" />复制</button>}
-            <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => { if (revoking) void run('scope-revoke', () => revokeScope(project.id)); else setRevoking(true) }}>{revoking ? '确认收回' : '收回'}</button>
+            <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void run('scope-revoke', () => revokeScope(project.id))}>收回</button>
             {!sub && !stale && !expired && <span className="faint small">等客户提交</span>}
             {note && <span className={`oj-qnote left ${note.ok ? '' : 'bad'}`} role="status">{note.text}</span>}
           </div>

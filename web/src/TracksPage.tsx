@@ -1,3 +1,4 @@
+import { askRemoveTrack } from './ConfirmAction'
 import { AGENT_NAVIGATION_EVENT,takeAgentNavigation } from './agent/navigation'
 // 我的追番 —— 皮肤 = 原型稿 tracks.html：等宽卡片网格（不按更新日分组，今天更新的番贴
 // 「今天更新」小贴纸）、一体式步进器 + 铅笔排线进度条钉同一行、状态分段（想看/在看/看完）
@@ -56,7 +57,7 @@ import { TrackTimeline } from './tracks/TrackTimeline'
 import { SORT_OPTIONS, sortTracks, type TrackSort } from './tracks/season'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { BgmImportModal } from './tracks/importModal'
-import { ConfirmRemoveModal, EditModal } from './tracks/editModals'
+import { EditModal } from './tracks/editModals'
 import { openFindAnime } from './FindAnime'
 import { AddSearchModal, type BackfillTarget } from './tracks/addSearchModal'
 import { Popover } from './Popover'
@@ -131,7 +132,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   }
   const [tags, setTags] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<number | null>(null)
-  const [confirming, setConfirming] = useState<number | null>(null)
+  const removing = useRef(new Set<number>())
   const [markingGood, setMarkingGood] = useState<number | null>(null)
   const [savingGoodEpisodes, setSavingGoodEpisodes] = useState<ReadonlySet<number>>(new Set())
   const [goodEpisodeIssues, setGoodEpisodeIssues] = useState<ReadonlyMap<number, GoodEpisodeSyncIssue>>(new Map())
@@ -333,16 +334,21 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     toast(`『${t.titleCn || t.title}』已标为「${label}」`)
   }
 
-  const remove = (bgmId: number): void => {
-    if (!user) return
+  const remove = async (t: Track): Promise<void> => {
+    const { bgmId } = t
+    const title = t.titleCn || t.title
+    if (!user || removing.current.has(bgmId) || !await askRemoveTrack(title) || auth.user?.id !== user.id) return
+    removing.current.add(bgmId)
     setError(null)
-    const t = tracks?.find((x) => x.bgmId === bgmId)
-    setTracks((prev) => (prev ? prev.filter((x) => x.bgmId !== bgmId) : prev))
-    setEditing(null)
-    setConfirming(null)
-    if (t) toast(`已移出『${t.titleCn || t.title}』`)
-    void runTrackMutation(user.username, bgmId, () => deleteTrack(bgmId))
-      .catch((e: Error) => setError(e.message))
+    toast('正在移出追番…')
+    try {
+      await runTrackMutation(user.username, bgmId, () => deleteTrack(bgmId))
+      if (auth.user?.id === user.id) toast(`已移出『${title}』`)
+    } catch (error) {
+      if (auth.user?.id === user.id) toast(error instanceof Error ? error.message : '移出追番失败', { err: true })
+    } finally {
+      removing.current.delete(bgmId)
+    }
   }
 
   const importFromBgm = (
@@ -437,7 +443,6 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const homeworkDone = homework.length > 0 && homework.every((h) => h.done)
   const editingTrack = animeTracks.find((t) => t.bgmId === editing) ?? null
   const publishingTrack = animeTracks.find(t => t.bgmId === publishing)
-  const confirmingTrack = animeTracks.find((t) => t.bgmId === confirming) ?? null
   const markingGoodTrack = animeTracks.find((t) => t.bgmId === markingGood) ?? null
   const writingReviewTrack = animeTracks.find((t) => t.bgmId === writingReview) ?? null
 
@@ -678,7 +683,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 onPatch={patch}
                 onStatus={(s) => setStatus(t, s)}
                 onEdit={() => setEditing(t.bgmId)}
-                onAskRemove={() => setConfirming(t.bgmId)}
+                onAskRemove={() => void remove(t)}
                 onMarkGood={onMarkGood}
                 onBackfill={onBackfill}
                 onSharedDetails={() => setSharedDetails(t.bgmId)}
@@ -756,14 +761,6 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
           initialUserId={user.bgmUid}
           onImport={importFromBgm}
           onClose={() => setImportOpen(false)}
-        />
-      )}
-
-      {confirmingTrack && (
-        <ConfirmRemoveModal
-          t={confirmingTrack}
-          onConfirm={() => remove(confirmingTrack.bgmId)}
-          onClose={() => setConfirming(null)}
         />
       )}
 

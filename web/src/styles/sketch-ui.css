@@ -3878,3 +3878,11 @@ body[data-auth='out'] .track-btn { display: none; }
   .catalog-edit-cover-busy { width: 104px; }
 }
 
+
+.ge-removal-dialog { overflow-wrap: anywhere; animation: page-in .22s var(--ease-page); }
+.ge-removal-dialog .dlg-sub { white-space: pre-line; }
+.ge-removal-dialog .dlg-actions { flex-wrap: wrap; }
+.ge-removal-dialog .btn { white-space: normal; max-width: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .ge-removal-dialog { animation: none; }
+}

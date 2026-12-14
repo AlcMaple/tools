@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 import { useEffect, useState } from 'react'
 import { auth } from './auth'
 import { Select } from './Select'
@@ -20,9 +21,9 @@ export function AdminResetLink(): JSX.Element {
 
   async function issue(e: React.FormEvent): Promise<void> {
     e.preventDefault()
+    if (busy || !username || !await ask('生成重置链接？', `持有链接的人可以重置「${username}」的密码和密保，有可用邮箱时还会尝试发信`, '生成链接', false)) return
     setBusy(true)
     setError('')
-    setResult(null)
     setCopied(false)
     try {
       setResult(await auth.issueReset(username))

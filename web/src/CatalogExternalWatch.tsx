@@ -1,3 +1,4 @@
+import { ask, discard } from './ConfirmAction'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { EXTERNAL_WATCH_MAX_EPISODES, EXTERNAL_WATCH_MAX_URL_LENGTH, createWatchPreview, externalWatchUrl, type ExternalWatchConfig } from '../shared/external-watch'
@@ -65,6 +66,14 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
   const first = shownPage * PAGE_SIZE + 1
   const episodes = Array.from({ length: Math.min(PAGE_SIZE, count - first + 1) }, (_, index) => first + index)
 
+  const original = baseline.current
+  const changed = original && config ? [...new Set([...Object.keys(original.links), ...Object.keys(config.links)])]
+    .filter(key => original.links[Number(key)] !== config.links[Number(key)]).length : 0
+  const dirty = changed > 0 || (original && Number(total) !== original.total)
+  const close = async (): Promise<void> => {
+    if (!busy && (!dirty || await discard())) onClose()
+  }
+
   const save = async (): Promise<void> => {
     if (!config || busy) return
     const value = Number(total)
@@ -72,6 +81,7 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
       setError(`总集数须在 1–${EXTERNAL_WATCH_MAX_EPISODES} 之间`)
       return
     }
+    if (dirty && !await ask('更新在线观看设置？', `《${title}》将设为 ${value} 集${changed ? '，修改或清除 ' + changed + ' 集的手填链接' : ''}，对全站生效`, '保存设置', false, '继续编辑')) return
     setBusy(true); setError('')
     try {
       const saved = await saveExternalWatch(bgmId, { ...config, total: value }, season)
@@ -109,13 +119,13 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
   }
 
   return createPortal(
-    <div className="dlg-backdrop open" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}>
+    <div className="dlg-backdrop open" onMouseDown={event => { if (event.target === event.currentTarget) void close() }}>
       <div className="dlg external-watch-edit" role="dialog" aria-modal="true" aria-label={EXTERNAL_WATCH_EDIT_LABEL} onKeyDown={event => {
         if (event.key !== 'Escape') return
         event.stopPropagation()
-        if (!busy) onClose()
+        void close()
       }}>
-        <button type="button" className="dlg-close" disabled={busy} onClick={onClose} aria-label="关闭" autoFocus><Ic name="x" cls="ic" /></button>
+        <button type="button" className="dlg-close" disabled={busy} onClick={() => void close()} aria-label="关闭" autoFocus><Ic name="x" cls="ic" /></button>
         <h3 className="dlg-title">{EXTERNAL_WATCH_EDIT_LABEL}</h3>
         <p className="dlg-sub">{title}</p>
         {!config ? error ? <p className="form-note err" role="alert">{error}</p> : <div className="external-watch-loading"><Spinner size={24} /></div> : <>

@@ -530,7 +530,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
             })
             if (!stillMatches && items.indexOf(next.bgmId) >= 0) setTotal(n => Math.max(0, n - 1))
             viewCache.clear()
-            setEditing(missingCovers && next.cover ? null : next)
+            setEditing(next)
           }}
           onClose={() => setEditing(null)}
         />

@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { cloudDownload, cloudDownloadKey, completeEpisodeFiles, coverageLabel, DOWNLOAD_KINDS, downloadKeywords, episodeDownloadResolver, infoHash,
   MAX_DOWNLOAD_EPISODES, type DownloadGroup, type DownloadLink, type DownloadPanelData, type DownloadResults, type DownloadSearch, type ManualDownloads, type Release } from '../shared/catalog-downloads'
@@ -80,6 +81,9 @@ function LinkEditor({ exit, initial, eps, exists, onCancel, onSave }: {
   }), busy)
   const coverageHintId = useId()
   async function submit(link: DownloadLink | null): Promise<void> {
+    const action = link ? exists ? '更新链接' : '添加链接' : '移除链接'
+    const name = link?.title || initial.title
+    if (busy || !await ask(action + '？', `「${name}」的下载链接将${link ? '保存到全站下载列表' : '从全站下载列表移除'}`, action, !link)) return
     setBusy(true)
     setError('')
     try { await onSave(link) }

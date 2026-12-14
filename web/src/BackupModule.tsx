@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 // 设置页「备份与恢复」口袋 —— 手帐口吻（纱雾）。导出：先挑一种形态（贴纸单选），再按一个按钮。
 // 下载：提前 POST 要一张 2 分钟票据，用户直接点击带票据的普通链接。直接 <a href="/api/…"> 会被下载管理器
 // 插件（NDM 之类）抢去、没 Cookie 只能 401；fetch → blob: 插件又接管不了、用户嫌浏览器自带下载限速。
@@ -72,6 +73,8 @@ export function BackupModule(): JSX.Element {
 
   const onPick = async (file: File | undefined): Promise<void> => {
     if (!file || importing) return
+    if (fileRef.current) fileRef.current.value = ''
+    if (!await ask('导入备份？', `将合并「${file.name}」中的数据，同一部番较新的追番记录会覆盖较旧的记录`, '导入备份', false)) return
     setImporting(true)
     setImportError(null)
     setResult(null)

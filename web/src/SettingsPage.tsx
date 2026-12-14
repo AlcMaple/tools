@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 // 设置页 —— 皮肤 = 原型稿 settings.html：借书卡身份页 + 纸口袋手风琴（hash 深链），
 // 键值行两列紧挨着（标签固定窄宽 + 值紧跟其后），表单限宽、稿纸输入框。
 // 模块导航按可独立加载的面板组织，后续还能继续增加追番偏好等设置。
@@ -326,6 +327,7 @@ function PrivacyModule(): JSX.Element | null {
 
   const toggle = async (): Promise<void> => {
     if (busy) return
+    if (!user.tracksPublic && !await ask('公开追番手帐？', '其他用户将可以查看你的公开追番内容', '公开手帐', false)) return
     setBusy(true)
     setError(null)
     try {
@@ -408,6 +410,12 @@ function AiModule({ user }: { user: AuthUser }): JSX.Element {
     if (provider === 'byok' && (!config.endpoint || !config.model)) {
       toast('请先填写接口地址和模型', { err: true })
       return
+    }
+    const oldKey = provider === 'byok' && (readByokKey(user.id, config.endpoint) || readByokKey(user.id, user.aiConfig.endpoint))
+    if (oldKey && (oldKey !== key.trim() || keyEndpoint(config.endpoint) !== keyEndpoint(user.aiConfig.endpoint))) {
+      const action = key.trim() ? '替换密钥' : '删除密钥'
+      if (!await ask(action + '？', '此设备上原有的 API Key 将被移除，需要重新填写才能再用旧密钥', action)) return
+      if (auth.user?.id !== user.id) return
     }
     saving.current = true
     setBusy(true)

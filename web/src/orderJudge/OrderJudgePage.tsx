@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 // 网页版接单评估：材料 → 需求清单。一单一个项目，客户每追加 / 调整一次就整理出一个新版本。
 // 方案见 docs/ideas/021-接单评估重新定位.md。材料在浏览器里预处理（web/shared/order-judge-prepare.ts），服务端只收文字、JPEG 和附件；
 // AI 跟随设置里「用谁的」：用服务器的由服务端自己准备连接；用自己的，整理前拿设置里存的 Key 接上助手同一条自配连接。
@@ -265,7 +266,14 @@ function JudgeWorkspace(): JSX.Element {
     setText('')
   }
 
-  const startNew = (): void => {
+  const allowClear = () => {
+    if (!text.trim() && !materials.length) return true
+    const lost = [text.trim() && '需求文字', materials.length && `${materials.length} 个附件`].filter(Boolean)
+    return ask('清空本次输入？', `尚未整理的${lost.join('和')}将被移除，不影响已保存的项目`, '清空输入', true, '继续编辑')
+  }
+
+  const startNew = async (): Promise<void> => {
+    if (running || !await allowClear()) return
     clearMaterials()
     setOutcome(null)
     setTarget(null)
@@ -273,7 +281,8 @@ function JudgeWorkspace(): JSX.Element {
     setTab('new')
   }
 
-  const appendTo = (project: Project): void => {
+  const appendTo = async (project: Project): Promise<void> => {
+    if (running || !await allowClear()) return
     clearMaterials()
     setOutcome(null)
     setTarget(project)
@@ -513,7 +522,7 @@ function JudgeWorkspace(): JSX.Element {
             <button type="button" className="btn btn-sm oj-mob" disabled={running} onClick={() => void pasteFromClipboard()}><Ic name="paste" cls="ic ic-sm" />粘贴</button>
             <button type="button" className="btn btn-sm oj-mob" disabled={running} onClick={() => fileInput.current?.click()}><Ic name="clip" cls="ic ic-sm" />添加文件</button>
             {(text || materials.length > 0) && (
-              <button type="button" className="btn btn-sm btn-ghost" disabled={running} onClick={clearMaterials}>清空</button>
+              <button type="button" className="btn btn-sm btn-ghost" disabled={running} onClick={async () => { if (await allowClear()) clearMaterials() }}>清空</button>
             )}
             <span className="go">
               <button type="button" className="btn btn-primary oj-go" disabled={running || nextN > VERSION_LIMIT} onClick={() => void run()}>
@@ -891,7 +900,9 @@ function MaintenancePanel({ project, all, onSaved, calib: calibs, reason }: { pr
   }
 
   const save = async (): Promise<void> => {
-    if (validation) return
+    if (busy || validation) return
+    const removed = project.maintenance.months.filter(month => hasMonthReview(month) && !pending.months.some(row => row.month === month.month && hasMonthReview(row)))
+    if (removed.length && !await ask(`移除 ${removed.length} 个月的回顾？`, `「${project.title}」将不再保留这些月份的原记录：${removed.map(row => row.month).join('、')}`, '保存修改', true, '继续编辑')) return
     setBusy(true)
     try {
       // 第一次报出时才把建议记为报价，别用今天的估算补写老项目缺失的历史金额
@@ -1114,6 +1125,10 @@ function QuotePanel({ project, version, onSaved, calib: calibs, reason }: { reas
   const [moreOn] = useState(draft.bonus.on || draft.discount.ratio > 0 || draft.resultHours > 0 || draft.expenses.length > 0)
 
   const save = async (): Promise<void> => {
+    const days = version.quote.days.length - pending.days.length
+    const expenses = version.quote.expenses.length - pending.expenses.length
+    const lost = [days > 0 && `${days} 段工期`, expenses > 0 && `${expenses} 项支出`].filter(Boolean)
+    if (busy || (lost.length && !await ask('保存报价修改？', `「${project.title}」第 ${version.n} 版将减少${lost.join('、')}`, '保存修改', false, '继续编辑'))) return
     setBusy(true)
     try {
       const saved = await saveQuote(version.id, pending)
