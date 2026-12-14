@@ -3,7 +3,6 @@
 //
 // 一条推荐 = (bgmId, toWhom, status, 原因),各自独立 id。同一部番可以推给多个人
 // 所以**不按 bgmId 去重**。localStorage 持久化,与 animeTrackStore 同款 class + subscribe;
-// WebDAV 同步搭 anime.json 的 recommendations 字段。
 
 import { useEffect, useState } from 'react'
 import { scheduleStorageWrite } from '../utils/deferredStorage'
@@ -39,6 +38,7 @@ export interface Recommendation {
   successReason?: string
   /** ISO date，便于将来排序 / 统计"推荐成功率随时间"。 */
   createdAt: string
+  updatedAt?: string
 }
 
 const STORAGE_KEY = 'maple-anime-recommendations-v1' // gitleaks:allow -- localStorage key name, not a credential
@@ -84,19 +84,20 @@ export function normalizeRecommendations(input: unknown): Recommendation[] {
           ? r.successReason
           : undefined,
       createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : new Date().toISOString(),
+      ...(typeof r.updatedAt === 'string' && r.updatedAt ? { updatedAt: r.updatedAt } : {}),
     })
   }
   return out
 }
 
-function readAll(): Recommendation[] {
-  const raw = localStorage.getItem(STORAGE_KEY)
+function readAll(storageKey: string): Recommendation[] {
+  const raw = localStorage.getItem(storageKey)
   if (!raw) return []
   try {
     return normalizeRecommendations(JSON.parse(raw))
   } catch (err) {
     // 解析失败**不静默清空**:备份坏数据 + 落盘报错(同 animeTrackStore)。
-    backupCorrupt(STORAGE_KEY, raw)
+    backupCorrupt(storageKey, raw)
     reportError('recommendationStore', err)
     return []
   }
@@ -108,10 +109,12 @@ function genId(): string {
 
 class RecommendationStore {
   private cache: Recommendation[] | null = null
+  private accountMode = false
+  private storageKey = STORAGE_KEY
   private listeners = new Set<() => void>()
 
   private ensure(): Recommendation[] {
-    if (this.cache === null) this.cache = readAll()
+    if (this.cache === null) this.cache = readAll(this.storageKey)
     return this.cache
   }
 
@@ -119,10 +122,12 @@ class RecommendationStore {
     if (this.cache === null) return
     // 同 animeTrackStore:先同步通知 UI,序列化 + 写盘挪到 idle 合并执行。
     this.listeners.forEach(cb => cb())
-    scheduleStorageWrite(STORAGE_KEY, () => {
-      if (this.cache === null) return
+    if (this.accountMode) return
+    const storageKey = this.storageKey
+    scheduleStorageWrite(storageKey, () => {
+      if (this.cache === null || this.accountMode || storageKey !== this.storageKey) return
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.cache))
+        localStorage.setItem(storageKey, JSON.stringify(this.cache))
       } catch { /* ignore quota errors */ }
     })
   }
@@ -145,6 +150,7 @@ class RecommendationStore {
     recommendReason?: string
   }): Recommendation {
     const reason = input.recommendReason?.trim()
+    const now = new Date().toISOString()
     const r: Recommendation = {
       id: genId(),
       bgmId: input.bgmId,
@@ -156,7 +162,8 @@ class RecommendationStore {
       recommendReason: reason && reason.length > 0 ? reason : undefined,
       // 推荐给 cwj 默认已接受；其余人仍是待回应。
       status: defaultStatusFor(input.toWhom),
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     }
     const list = this.ensure()
     list.push(r)
@@ -175,6 +182,7 @@ class RecommendationStore {
     r.status = 'accepted'
     r.failReason = undefined
     r.successReason = successReason && successReason.trim().length > 0 ? successReason.trim() : undefined
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -188,6 +196,7 @@ class RecommendationStore {
     r.status = 'rejected'
     r.failReason = failReason.trim() || undefined
     r.successReason = undefined
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -199,6 +208,7 @@ class RecommendationStore {
     r.status = 'pending'
     r.failReason = undefined
     r.successReason = undefined
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -218,6 +228,7 @@ class RecommendationStore {
       const v = patch.recommendReason.trim()
       r.recommendReason = v.length > 0 ? v : undefined
     }
+    r.updatedAt = new Date().toISOString()
     this.persist()
   }
 
@@ -230,10 +241,19 @@ class RecommendationStore {
     return true
   }
 
-  /** WebDAV pull 整盘替换 —— 跟 animeTrackStore.replaceAll 同款。 */
   replaceAll(items: Recommendation[]): void {
     this.cache = [...items]
     this.persist()
+  }
+
+  useAccount(items: Recommendation[] | null, storageKey: string): void {
+    if (!this.accountMode && this.cache && (items || this.storageKey !== storageKey)) {
+      localStorage.setItem(this.storageKey, JSON.stringify(this.cache))
+    }
+    this.storageKey = storageKey
+    this.accountMode = items !== null
+    this.cache = items ? [...items] : null
+    this.listeners.forEach(listener => listener())
   }
 
   subscribe(cb: () => void): () => void {

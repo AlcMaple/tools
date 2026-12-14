@@ -49,7 +49,7 @@ export function parseRetryAfter(v: string | string[] | undefined): number | null
   const n = parseInt(s, 10)
   if (!Number.isNaN(n) && n >= 0) return n // delta-seconds
   const t = Date.parse(s)
-  if (!Number.isNaN(t)) return Math.max(0, Math.round((t - Date.now()) / 1000))
+  if (!Number.isNaN(t)) return Math.max(0, Math.ceil((t - Date.now()) / 1000))
   return null
 }
 

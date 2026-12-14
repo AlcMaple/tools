@@ -16,7 +16,8 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { BASE_URL, clearXifanResolveCache, getPlaylist, sourcePage, XifanBusyError } from './xifan/resolve'
 import { locate } from './xifan/locate'
-import { getBinding, putBinding, bindingsFor } from './xifan/bindings'
+import type { Binding } from './xifan/bindings'
+import { playbackBindingsForUser, writePlaybackBindings } from './playback-bindings'
 import { getXifanCaptcha, searchXifan, verifyXifanCaptcha, XIFAN_SEARCH_MAX_LENGTH } from './xifan/search'
 import { getXifanAuthStatus, loginXifan, logoutXifan } from './xifan/account'
 import { XifanLocalRateLimitError, XifanUpstreamError } from './xifan/session'
@@ -189,7 +190,7 @@ xifan.post('/search', async (c) => {
   }
 })
 
-// 定位：bgmId + 追番标题 → 周表候选（或已绑定则直接给 bound）。不写库、不要登录（纯解析）。
+// 游客定位只读共享片源，登录后优先读当前账号的绑定。
 xifan.post('/locate', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { bgmId?: number; titles?: unknown; rebind?: unknown }
   const bgmId = Number(body.bgmId)
@@ -197,34 +198,40 @@ xifan.post('/locate', async (c) => {
   const titles = Array.isArray(body.titles) ? body.titles.filter((t): t is string => typeof t === 'string') : []
   try {
     c.header('Cache-Control', 'no-store')
-    return c.json(await locate(bgmId, titles, { rebind: body.rebind === true }))
+    const session = await getSession(c)
+    return c.json(await locate(bgmId, titles, { rebind: body.rebind === true, uid: session?.uid }))
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : '周表请求失败' }, 502)
   }
 })
 
-// 建绑定：用户点候选确认才走这条，落库（全局表）。要登录 —— 防匿名乱写别人也会命中的全局绑定。
+// 用户点候选确认后只保存当前账号的选择。
 xifan.post('/bind', async (c) => {
   const s = await getSession(c)
   if (!s) return c.json({ error: '未登录' }, 401)
   const body = (await c.req.json().catch(() => ({}))) as { bgmId?: number; xifanId?: number; xifanName?: string; epOffset?: unknown }
   const bgmId = Number(body.bgmId)
   const xifanId = Number(body.xifanId)
-  if (!Number.isInteger(bgmId) || bgmId <= 0) return c.json({ error: 'bgmId 不合法' }, 400)
-  if (!Number.isInteger(xifanId) || xifanId <= 0) return c.json({ error: 'xifanId 不合法' }, 400)
+  if (!Number.isSafeInteger(bgmId) || bgmId <= 0) return c.json({ error: 'bgmId 不合法' }, 400)
+  if (!Number.isSafeInteger(xifanId) || xifanId <= 0) return c.json({ error: 'xifanId 不合法' }, 400)
   const epOffset = body.epOffset == null ? 0 : Number(body.epOffset)
   if (!Number.isInteger(epOffset) || epOffset < 0 || epOffset > 5000) return c.json({ error: 'epOffset 不合法' }, 400)
-  putBinding(bgmId, xifanId, String(body.xifanName ?? '').slice(0, 200), epOffset)
-  return c.json({ ok: true, binding: getBinding(bgmId) })
+  const xifanName = String(body.xifanName ?? '').slice(0, 200)
+  writePlaybackBindings.immediate(s.uid, [{ bgmId, source: 'xifan', binding: { id: String(xifanId), name: xifanName, epOffset } }])
+  return c.json({ ok: true, binding: { xifanId, xifanName, epOffset } })
 })
 
 // 当前用户追番里已建的绑定，一次拿齐（前端据此把绑过的「继续看」直接渲染成链接）。
 xifan.get('/bindings', async (c) => {
+  c.header('Cache-Control', 'no-store')
   const s = await getSession(c)
   if (!s) return c.json({ data: {} }) // 未登录没有追番，空即可，不当错误
-  const rows = db.prepare('SELECT bgm_id, total_episodes FROM tracks WHERE user_id = ?').all(s.uid) as { bgm_id: number; total_episodes: number | null }[]
-  const data = bindingsFor(rows.map((r) => r.bgm_id))
-  for (const r of rows) if (data[r.bgm_id]) data[r.bgm_id].episodes = r.total_episodes
+  const rows = db.prepare('SELECT bgm_id, extra, total_episodes FROM tracks WHERE user_id = ?').all(s.uid) as { bgm_id: number; extra: string; total_episodes: number | null }[]
+  const totals = new Map(rows.map(row => [row.bgm_id, row.total_episodes]))
+  const data: Record<number, Binding> = {}
+  for (const { bgmId, source, binding } of playbackBindingsForUser(s.uid, rows)) {
+    if (source === 'xifan' && binding) data[bgmId] = { xifanId: Number(binding.id), xifanName: binding.name, epOffset: binding.epOffset, episodes: totals.get(bgmId) ?? null }
+  }
   return c.json({ data })
 })
 

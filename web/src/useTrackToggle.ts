@@ -1,7 +1,9 @@
+import { askRemoveTrack } from './ConfirmAction'
 import { useEffect, useRef, useState } from 'react'
 import type { CalendarItem, Track, TrackStatus } from './api'
 import { deleteTrack, putTrack } from './api'
-import { useAuth } from './auth'
+import { isSharedAnimeId } from '../shared/shared-anime'
+import { auth, useAuth } from './auth'
 import { toast } from './Toast'
 import { loadTracks, runTrackMutation } from './tracksSync'
 
@@ -46,18 +48,16 @@ export function useTrackToggle(): {
     )
   }, [user])
 
-  // 角标先响应点击，成功提示等写入确认；共享列表先合并成功响应，再用全量校验收口。
-  const toggle = (item: CalendarItem, weekday: number, status: TrackStatus = 'watching'): void => {
+  // 添加时角标先响应点击，移出则等服务端成功，成功提示等写入确认；共享列表先合并成功响应，再用全量校验收口。
+  const toggle = async (item: CalendarItem, weekday: number, status: TrackStatus = 'watching'): Promise<void> => {
     if (!user || pending.current.has(item.id)) return
-    pending.current.add(item.id)
-    setWriteError(null)
     const on = tracked.has(item.id)
     const title = item.name_cn || item.name
-    setTracked((prev) => {
-      const next = new Set(prev)
-      on ? next.delete(item.id) : next.add(item.id)
-      return next
-    })
+    if (on && (!await askRemoveTrack(title) || auth.user?.id !== user.id)) return
+    pending.current.add(item.id)
+    setWriteError(null)
+    if (on) toast('正在移出追番…')
+    else setTracked(prev => new Set(prev).add(item.id))
     void runTrackMutation(user.username, item.id, async () => {
       if (on) {
         return deleteTrack(item.id)
@@ -66,7 +66,7 @@ export function useTrackToggle(): {
           status,
           title: item.name,
           titleCn: item.name_cn,
-          cover: item.cover,
+          ...(isSharedAnimeId(item.id) ? {} : { cover: item.cover }),
           airWeekday: weekday,
           score: item.score,
         })

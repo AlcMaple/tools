@@ -7,7 +7,7 @@
 //   - 跨站不做自动推断:每个站的关联都是用户第一次点它时亲手挑的。
 //
 // 播放形态按源分四种:
-//   - Xifan / Aowu:解析出 mp4 直链,包成同源的 mtmedia:// 走主进程流代理再喂 <video>
+//   - Xifan / Aowu:解析出媒体直链,包成 mtmedia:// 走主进程流代理再喂 <video>
 //     (直链直接喂会被 origin 拦,见 main/shared/media-proxy.ts)。
 //   - Girigiri:按后缀分流 —— 多数线路是 m3u8,由 hls.js 走 MSE;**少数老番线路给的是
 //     .mp4 直链**,走和稀饭一样的路径。别假设 girigiri 一定是 HLS。
@@ -24,6 +24,9 @@ import BiliLoginModal from '../components/BiliLoginModal'
 import BiliSmsLoginModal from '../components/BiliSmsLoginModal'
 import ErrorPanel from '../components/ErrorPanel'
 import type { AnimeBinding } from '../stores/animeTrackStore'
+import { playbackEpisodeOffset } from '../../../../web/shared/playback-binding'
+import type { MediaFailure, XifanPlaybackCooldown } from '../../../shared/playback-status'
+import { friendlyError, XifanMediaError } from '../utils/errorMessage'
 import { animeTrackStore, useAnimeTrack } from '../stores/animeTrackStore'
 import { useSourceSearch } from '../hooks/useSourceSearch'
 import { usePlayerKeys } from '../hooks/usePlayerKeys'
@@ -62,19 +65,19 @@ interface PlayLine {
 
 /** 站点数据:线路 + 各线路集列表,连同解析播放地址所需的原始 watch 信息。 */
 type SiteData =
-  | { kind: 'xifan'; info: XifanWatchInfo; lines: PlayLine[] }
+  | { kind: 'xifan'; info: XifanWatchInfo; lines: PlayLine[]; offset: number }
   | { kind: 'aowu'; info: AowuWatchInfo; lines: PlayLine[] }
-  | { kind: 'girigiri'; info: GirigiriWatchInfo; lines: PlayLine[] }
+  | { kind: 'girigiri'; info: GirigiriWatchInfo; lines: PlayLine[]; offset: number }
   | { kind: 'bili'; info: BiliVideoInfo; lines: PlayLine[] }
 
 type PlayerView =
   | { mode: 'none' }
   | { mode: 'loading' }
   | { mode: 'search' }
-  | { mode: 'video'; url: string; isHls: boolean }
+  | { mode: 'video'; url: string; isHls: boolean; reopen?: number; xifanAttempt?: string }
   | { mode: 'dash'; dash: BiliDash }
   | { mode: 'embed'; url: string; isBili: boolean }
-  | { mode: 'error'; err: unknown }
+  | { mode: 'error'; err: unknown; cooldown?: XifanPlaybackCooldown }
 
 type ConnectivityState = 'online' | 'checking' | 'offline' | 'recovering'
 
@@ -108,10 +111,23 @@ function biliBangumiEmbedUrl(raw: string): string | null {
   return ep ? `https://player.bilibili.com/player.html?ep_id=${ep[1]}&autoplay=0` : null
 }
 
-// 包成同源代理 URL 再喂 <video>(scheme 要与 media-proxy.ts 的 MEDIA_PROXY_SCHEME 一致)。
-function toMediaProxy(url: string): string {
+// 源站的 Range 和防盗链处理由主进程媒体代理负责。
+function toMediaProxy(url: string, xifanAttempt?: string): string {
   if (!/^https?:\/\//i.test(url)) return url
-  return `mtmedia://media/?u=${encodeURIComponent(url)}`
+  return `mtmedia://media/?u=${encodeURIComponent(url)}${xifanAttempt ? `&xifan=${xifanAttempt}` : ''}`
+}
+
+function isHlsMedia(url: string): boolean {
+  return /\.m3u8(?:[?#]|$)/i.test(url)
+}
+
+function isHttpResponseError(error: unknown): boolean {
+  return error instanceof Error && /\b(?:HTTP [45]\d{2}|rate_limited)\b/.test(error.message)
+}
+
+function mediaHttpError(status: number, retryAfter: string | null): Error {
+  const wait = retryAfter && /^\d+$/.test(retryAfter) ? ` · Retry-After ${retryAfter}s` : ''
+  return new Error(`媒体请求失败（HTTP ${status}${wait}）`)
 }
 
 /**
@@ -141,7 +157,16 @@ function epShort(e: PlayEp): string {
   return e.label || String(e.idx).padStart(2, '0')
 }
 
-async function loadSiteData(binding: AnimeBinding, preferCache: boolean): Promise<SiteData> {
+function trackEpisodes(episodes: PlayEp[], offset: number, limit: number): PlayEp[] {
+  return episodes.flatMap(episode => {
+    const idx = episode.idx - offset
+    if (idx < 1 || idx > limit) return []
+    const numbered = /^\s*(?:第|EP)?\s*\d+\s*[集话話]?\s*$/i.test(episode.label)
+    return [{ idx, label: offset && numbered ? `第${idx}集` : episode.label }]
+  })
+}
+
+async function loadSiteData(binding: AnimeBinding, preferCache: boolean, total?: number): Promise<SiteData> {
   const url = bindingUrl(binding)
   const bvid = biliBvid(url)
   if (bvid) {
@@ -152,28 +177,27 @@ async function loadSiteData(binding: AnimeBinding, preferCache: boolean): Promis
     const lines = [{ name: 'B 站', eps: info.pages.map((p) => ({ idx: p.page, label: p.part })) }]
     return { kind: 'bili', info, lines }
   }
+  const bindingOffset = playbackEpisodeOffset(binding.epOffset)
+  const offset = bindingOffset ?? 0
+  const limit = bindingOffset !== null && total && total > 0 ? total : Infinity
   if (binding.source === 'Xifan') {
     // 主进程按新站选集元数据解析，旧站绑定会提示重新确认。
     const info = await window.xifanApi.getWatch(url, preferCache)
     if (info.error) throw new Error(info.error)
-    const lines = info.sources.map((s) => ({
-      name: s.name,
-      eps: s.epLabels.length > 0
-        ? s.epLabels.map((label, i) => ({ idx: i + 1, label }))
-        : Array.from({ length: info.total }, (_, i) => ({ idx: i + 1, label: `第${String(i + 1).padStart(2, '0')}集` })),
-    }))
-    return { kind: 'xifan', info, lines }
+    const playable = info.sources.map(source => ({
+      source, line: { name: source.name, eps: trackEpisodes(source.episodeNumbers.map(idx => ({ idx, label: source.epLabels[idx - 1] })), offset, limit) },
+    })).filter(item => item.line.eps.length > 0)
+    if (!playable.length) throw new Error('稀饭暂无可播放集数')
+    return { kind: 'xifan', info: { ...info, sources: playable.map(item => item.source) }, lines: playable.map(item => item.line), offset }
   }
   if (binding.source === 'Girigiri') {
-    // 与稀饭同一套约定:只有追番记录填过总集数(= 不再更新的老番)才允许吃 7 天缓存。
-    const info = await window.girigiriApi.getWatch(url, preferCache)
+    const info = await window.girigiriApi.getWatch(url)
     if (info.error) throw new Error(info.error)
-    const lines = info.sources.map((s) => ({
-      name: s.name,
-      eps: s.episodes.map((e) => ({ idx: e.idx, label: e.name })),
-    }))
-    if (lines.length === 0) throw new Error('没有解析到可播放的线路,换个源试试')
-    return { kind: 'girigiri', info, lines }
+    const playable = info.sources.map(source => ({
+      source, line: { name: source.name, eps: trackEpisodes(source.episodes.map(e => ({ idx: e.idx, label: e.name })), offset, limit) },
+    })).filter(item => item.line.eps.length > 0)
+    if (!playable.length) throw new Error('没有解析到可播放的线路,换个源试试')
+    return { kind: 'girigiri', info: { ...info, sources: playable.map(item => item.source) }, lines: playable.map(item => item.line), offset }
   }
   const info = await window.aowuApi.getWatch(url)
   if (info.error) throw new Error(info.error)
@@ -190,7 +214,7 @@ type Stream =
   | { kind: 'dash'; dash: BiliDash }
 
 /** 解析某条线路某一集的播放地址:B 站给 DASH,girigiri 给 m3u8(HLS),其余给 mp4 直链。 */
-async function resolveStream(data: SiteData, lineIdx: number, ep: number): Promise<Stream> {
+async function resolveStream(data: SiteData, lineIdx: number, ep: number, refreshXifan = false): Promise<Stream> {
   if (data.kind === 'bili') {
     const page = data.info.pages.find((p) => p.page === ep)
     if (!page) throw new Error('这个稿件没有这一集')
@@ -199,12 +223,13 @@ async function resolveStream(data: SiteData, lineIdx: number, ep: number): Promi
   if (data.kind === 'girigiri') {
     const line = data.info.sources[lineIdx]
     if (!line) throw new Error('线路不存在,换一条线路试试')
-    const epInfo = line.episodes.find((e) => e.idx === ep)
+    const sourceEpisode = ep + data.offset
+    const epInfo = line.episodes.find((e) => e.idx === sourceEpisode)
     if (!epInfo) throw new Error('这条线路没有这一集,换一条线路试试')
-    const url = await window.girigiriApi.resolveEpUrl(epInfo.url)
+    const url = await window.girigiriApi.resolveEpUrl(epInfo.url, false, sourceEpisode)
     if (!url) throw new Error('未能取到这一集的播放地址')
     // girigiri **不都是 HLS**:部分老番线路给的是 .mp4 直链,按后缀决定播放方式
-    return { kind: 'url', url, isHls: /\.m3u8(\?|$)/i.test(url) }
+    return { kind: 'url', url, isHls: isHlsMedia(url) }
   }
   if (data.kind === 'aowu') {
     const line = data.info.sources[lineIdx]
@@ -216,9 +241,9 @@ async function resolveStream(data: SiteData, lineIdx: number, ep: number): Promi
   if (!line) throw new Error('线路不存在,换一条线路试试')
   if (!line.epPage) throw new Error('这条线路没有可用的播放地址,换一条线路试试')
   // 新版地址按剧集 ID 签发，旧版按文件名推算的模板不再用于播放。
-  const real = await window.xifanApi.resolvePlayUrl(line.template, line.epPage, ep)
+  const real = await window.xifanApi.resolvePlayUrl(line.template, line.epPage, ep + data.offset, refreshXifan)
   if (!real) throw new Error('未能解析到这一集的播放地址')
-  return { kind: 'url', url: real, isHls: /\.m3u8(?:[?#]|$)/i.test(real) }
+  return { kind: 'url', url: real, isHls: isHlsMedia(real) }
 }
 
 /** 把选中的 qn 落到 shaka 上。B 站同档画质有多种编码,MPD 里只放了 avc1,按高度匹配。 */
@@ -295,9 +320,11 @@ export default function OnlinePlayer(): JSX.Element {
     entries[0]
 
   const [data, setData] = useState<SiteData | null>(null)
+  const startsPaused = data?.kind === 'xifan' || data?.kind === 'girigiri'
   const [lineIdx, setLineIdx] = useState(0)
   const [ep, setEp] = useState<number | null>(null)
   const [view, setView] = useState<PlayerView>({ mode: 'none' })
+  const videoKey = view.mode === 'video' ? `${view.url}:${view.reopen ?? 0}` : 'dash'
   const [reloadTick, setReloadTick] = useState(0)
   const [resolveTick, setResolveTick] = useState(0)
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -305,7 +332,7 @@ export default function OnlinePlayer(): JSX.Element {
   const playerRef = useRef<shaka.Player | null>(null)
   // 竞态防护:切站/切集后,旧的异步结果作废
   const seqRef = useRef(0)
-  // xifan 模板直链 404 时回源解析,同一集只回源一次,防 onError 死循环
+  // 当前集的未知媒体错误最多尝试一次重新解析，避免 onError 循环。
   const fallbackTriedRef = useRef(false)
   // 已试过的线路。换站/换番才清零,**换集保留** —— 一条线路整体不行就跨集一直绕开它。
   // 手动切走的线路也计入;Try again 清零重来一轮。
@@ -316,12 +343,35 @@ export default function OnlinePlayer(): JSX.Element {
   const handlingFailureRef = useRef<number | null>(null)
   const resumePointRef = useRef<ResumePoint | null>(null)
   const playbackKeyRef = useRef('')
+  const refreshXifanKeyRef = useRef('')
   const mountedVideoKeyRef = useRef('')
+  const startupEventsRef = useRef({ ready: false, playing: false })
   const networkRecoveryGraceUntilRef = useRef(0)
   const outageGenerationRef = useRef(0)
   const recoveredOutageRef = useRef(-1)
   const terminalMediaErrorRef = useRef(false)
-  playbackKeyRef.current = `${bgmId}:${entry?.key ?? 'none'}:${entry?.binding?.sourceKey ?? 'none'}:${lineIdx}:${ep ?? 'none'}`
+  const failedXifanAttemptRef = useRef<string>()
+  const entrySourceKey = entry?.binding && `${bindingUrl(entry.binding)}:${entry.binding.epOffset ?? ''}`
+  const playbackSourceKey = `${bgmId}:${entry?.key ?? 'none'}:${entrySourceKey ?? 'none'}`
+  playbackKeyRef.current = `${playbackSourceKey}:${lineIdx}:${ep ?? 'none'}`
+  const xifanLineName = data?.kind === 'xifan' ? data.lines[lineIdx]?.name : undefined
+  const isXifanSelected = entry?.binding?.source === 'Xifan'
+  const logXifanPlayback = useCallback((message: string, error?: unknown, level?: 'info' | 'warn') => {
+    if (!isXifanSelected) return
+    const line = xifanLineName && ep !== null ? ` · 第 ${ep} 集 · ${xifanLineName}` : ''
+    const reason = error === undefined ? '' : ` · ${error instanceof Error ? error.message : String(error)}`
+    window.systemApi.logPlayback(`稀饭 · BGM ${bgmId}${line} · ${message}${reason}`, level)
+  }, [bgmId, ep, isXifanSelected, xifanLineName])
+
+  const showPlaybackError = async (error: unknown, xifan: boolean): Promise<void> => {
+    const seq = seqRef.current
+    const limited = xifan && error instanceof Error && /\b(?:HTTP 429|rate_limited)\b/.test(error.message)
+    const cooldown = limited ? await window.xifanApi.playbackCooldown().catch((reason: unknown) => {
+      logXifanPlayback('读取限流等待时间失败', reason)
+      return null
+    }) : null
+    if (seqRef.current === seq) setView({ mode: 'error', err: error, cooldown: cooldown ?? undefined })
+  }
 
   // B 站登录态(null = 还没查);webviewKey 用于登录后强制重载 webview
   const [biliLoggedIn, setBiliLoggedIn] = useState<boolean | null>(null)
@@ -374,9 +424,10 @@ export default function OnlinePlayer(): JSX.Element {
   const rememberPlaybackPoint = useCallback(() => {
     const video = videoRef.current
     if (!video) return
-    const previous = resumePointRef.current
+    const key = mountedVideoKeyRef.current || playbackKeyRef.current
+    const previous = resumePointRef.current?.key === key ? resumePointRef.current : null
     resumePointRef.current = {
-      key: mountedVideoKeyRef.current || playbackKeyRef.current,
+      key,
       time: Number.isFinite(video.currentTime) ? video.currentTime : previous?.time ?? 0,
       // error 事件到来时 paused 可能已经变 true；保留断流前记下的“本来在播放”。
       shouldPlay: previous?.shouldPlay === true || !video.paused,
@@ -408,11 +459,18 @@ export default function OnlinePlayer(): JSX.Element {
     if (recoveredOutageRef.current === generation) return
     recoveredOutageRef.current = generation
     networkInterruptedRef.current = false
+    if (isXifanSelected && view.mode === 'error') {
+      setConnectivity('online')
+      return
+    }
     setConnectivity('recovering')
     stopActivePlayback()
-    if (data) setResolveTick((tick) => tick + 1)
+    if (data?.kind === 'xifan' && view.mode === 'video') {
+      logXifanPlayback('网络恢复，使用已取得的地址恢复当前线路')
+      setView({ ...view, reopen: ++seqRef.current, xifanAttempt: crypto.randomUUID() })
+    } else if (data) setResolveTick((tick) => tick + 1)
     else setReloadTick((tick) => tick + 1)
-  }, [data, stopActivePlayback])
+  }, [data, isXifanSelected, logXifanPlayback, stopActivePlayback, view])
 
   /** 网络恢复只重开当前源 / 当前线路一次，不刷新其它线路，也不周期探测。 */
   useEffect(() => {
@@ -473,7 +531,6 @@ export default function OnlinePlayer(): JSX.Element {
 
   // ── 切换源(或绑定落地 / 手动重试)时决定播放器形态 ───────────────────────────
   const entryKey = entry?.key
-  const entrySourceKey = entry?.binding?.sourceKey
   useEffect(() => {
     // 每条分支之前先让旧异步结果失效并收掉旧媒体请求；自定义 / 未绑定分支也不能漏。
     const seq = ++seqRef.current
@@ -503,24 +560,35 @@ export default function OnlinePlayer(): JSX.Element {
       return
     }
     const preferCache = typeof track?.totalEpisodes === 'number' && track.totalEpisodes > 0
-    loadSiteData(entry.binding!, preferCache)
-      .then((d) => {
-        if (seqRef.current !== seq) return
-        setData(d)
-        setView({ mode: 'none' })
-        setConnectivity('online')
-      })
-      .catch(async (err) => {
-        if (seqRef.current !== seq) return
-        const online = await checkConnectivity()
-        if (seqRef.current !== seq) return
-        if (!online) {
-          markNetworkInterrupted()
-          return
-        }
-        setConnectivity('online')
-        setView({ mode: 'error', err })
-      })
+    // 开发模式会立即重跑挂载 effect，作废的挂载不发起详情请求。
+    queueMicrotask(() => {
+      if (seqRef.current !== seq) return
+      logXifanPlayback('读取新版选集与线路')
+      void loadSiteData(entry.binding!, preferCache, track?.totalEpisodes)
+        .then((d) => {
+          if (seqRef.current !== seq) return
+          if (d.kind === 'xifan') {
+            const lines = d.lines.map((line) => `${line.name} ${line.eps.length} 集`).join('、')
+            logXifanPlayback(`选集已就绪 · ${lines}`)
+          }
+          setData(d)
+          setView({ mode: 'none' })
+          setConnectivity('online')
+        })
+        .catch(async (err) => {
+          if (seqRef.current !== seq) return
+          logXifanPlayback('读取选集失败', err)
+          const online = isHttpResponseError(err) || await checkConnectivity()
+          if (seqRef.current !== seq) return
+          if (!online) {
+            markNetworkInterrupted()
+            return
+          }
+          setConnectivity('online')
+          await showPlaybackError(err, entry.binding?.source === 'Xifan')
+        })
+    })
+    return () => { if (seqRef.current === seq) seqRef.current++ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entryKey, entrySourceKey, reloadTick])
 
@@ -578,27 +646,44 @@ export default function OnlinePlayer(): JSX.Element {
     const seq = ++seqRef.current
     stopActivePlayback()
     fallbackTriedRef.current = false
+    if (data.kind === 'xifan' && !data.lines[lineIdx]?.eps.some((episode) => episode.idx === ep)) {
+      const err = new Error(`稀饭这条线路尚未提供第 ${ep} 集`)
+      logXifanPlayback(err.message)
+      setView({ mode: 'error', err })
+      return
+    }
     setView({ mode: 'loading' })
     if (!navigator.onLine) {
       markNetworkInterrupted()
       return
     }
-    resolveStream(data, lineIdx, ep)
+    logXifanPlayback('准备播放地址')
+    const refreshXifan = data.kind === 'xifan' && refreshXifanKeyRef.current === playbackKeyRef.current
+    refreshXifanKeyRef.current = ''
+    resolveStream(data, lineIdx, ep, refreshXifan)
       .then((s) => {
         if (seqRef.current !== seq) return
         terminalMediaErrorRef.current = false
-        setView(s.kind === 'dash' ? { mode: 'dash', dash: s.dash } : { mode: 'video', url: s.url, isHls: s.isHls })
+        if (data.kind === 'xifan' && s.kind === 'url') {
+          logXifanPlayback(`已取得播放地址 · ${s.isHls ? 'HLS' : 'MP4'} · ${new URL(s.url).host} · 预载媒体`)
+        }
+        setView(s.kind === 'dash' ? { mode: 'dash', dash: s.dash } : {
+          mode: 'video', url: s.url, isHls: s.isHls, reopen: seq,
+          // Chromium 可能记住旧代理地址的媒体错误，同一签名地址也要以新播放尝试重新打开。
+          xifanAttempt: data.kind === 'xifan' ? crypto.randomUUID() : undefined,
+        })
       })
       .catch(async (err) => {
         if (seqRef.current !== seq) return
-        const online = await checkConnectivity()
+        logXifanPlayback('获取播放地址失败', err)
+        const online = isHttpResponseError(err) || await checkConnectivity()
         if (seqRef.current !== seq) return
         if (!online) {
           markNetworkInterrupted()
           return
         }
         setConnectivity('online')
-        setView({ mode: 'error', err })
+        await showPlaybackError(err, data.kind === 'xifan')
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, lineIdx, ep, resolveTick])
@@ -613,7 +698,7 @@ export default function OnlinePlayer(): JSX.Element {
   }, [data])
 
   /** 只有确认全局网络可用后，才允许把一次媒体错误归因到当前线路。 */
-  const handleNetworkSensitiveFailure = (onConnectedFailure: () => void): void => {
+  const handleNetworkSensitiveFailure = (onConnectedFailure: () => void, reason?: string): void => {
     const failureSeq = seqRef.current
     if (handlingFailureRef.current === failureSeq) return
     rememberPlaybackPoint()
@@ -629,6 +714,7 @@ export default function OnlinePlayer(): JSX.Element {
       return
     }
     if (!navigator.onLine) {
+      logXifanPlayback('设备离线，保留当前线路和进度', reason)
       markNetworkInterrupted()
       return
     }
@@ -640,6 +726,7 @@ export default function OnlinePlayer(): JSX.Element {
         if (seqRef.current !== failureSeq) return
         if (outageGenerationRef.current !== outageGeneration) return
         if (!online) {
+          logXifanPlayback('全局连通性检查未通过，保留当前线路和进度', reason)
           markNetworkInterrupted()
           return
         }
@@ -669,53 +756,34 @@ export default function OnlinePlayer(): JSX.Element {
     }
   }
 
-  // Xifan/Girigiri 缓存地址若已过期会触发 video error。此时只在**本线路**强制回源
-  // 刷新一次（绕过 24h 地址缓存），本线路仍不行才自动换下一条线路。
+  const handleResolveFallbackError = (seq: number, err: unknown): void => {
+    if (seqRef.current !== seq) return
+    if (isHttpResponseError(err)) setView({ mode: 'error', err })
+    else handleNetworkSensitiveFailure(tryNextLine)
+  }
+
+  // 未知播放错误经连通性检查后，可以先在本线路重新解析一次，再考虑其他线路。
   const handleConfirmedVideoError = (): void => {
-    if (view.mode !== 'video' || !data || ep === null) return
+    if (view.mode !== 'video' || !data || data.kind === 'xifan' || ep === null) return
     stopActivePlayback()
-    if (data.kind === 'xifan' && !fallbackTriedRef.current) {
-      const line = data.info.sources[lineIdx]
-      if (line?.epPage) {
-        fallbackTriedRef.current = true
-        const seq = ++seqRef.current
-        setView({ mode: 'loading' })
-        window.xifanApi.resolvePlayUrl(line.template, line.epPage, ep, true)
-          .then((real) => {
-            if (seqRef.current !== seq) return
-            if (real) {
-              terminalMediaErrorRef.current = false
-              setView({ mode: 'video', url: real, isHls: false })
-            }
-            else tryNextLine()
-          })
-          .catch(() => {
-            if (seqRef.current !== seq) return
-            handleNetworkSensitiveFailure(tryNextLine)
-          })
-        return
-      }
-    }
     if (data.kind === 'girigiri' && !fallbackTriedRef.current) {
       const line = data.info.sources[lineIdx]
-      const epInfo = line?.episodes.find((e) => e.idx === ep)
+      const sourceEpisode = ep + data.offset
+      const epInfo = line?.episodes.find((e) => e.idx === sourceEpisode)
       if (epInfo) {
         fallbackTriedRef.current = true
         const seq = ++seqRef.current
         setView({ mode: 'loading' })
-        window.girigiriApi.resolveEpUrl(epInfo.url, true)
+        window.girigiriApi.resolveEpUrl(epInfo.url, true, sourceEpisode)
           .then((real) => {
             if (seqRef.current !== seq) return
             if (real) {
               terminalMediaErrorRef.current = false
-              setView({ mode: 'video', url: real, isHls: /\.m3u8(\?|$)/i.test(real) })
+              setView({ mode: 'video', url: real, isHls: isHlsMedia(real) })
             }
             else tryNextLine()
           })
-          .catch(() => {
-            if (seqRef.current !== seq) return
-            handleNetworkSensitiveFailure(tryNextLine)
-          })
+          .catch((err) => handleResolveFallbackError(seq, err))
         return
       }
     }
@@ -734,10 +802,7 @@ export default function OnlinePlayer(): JSX.Element {
             }
             else tryNextLine()
           })
-          .catch(() => {
-            if (seqRef.current !== seq) return
-            handleNetworkSensitiveFailure(tryNextLine)
-          })
+          .catch((err) => handleResolveFallbackError(seq, err))
         return
       }
     }
@@ -749,6 +814,28 @@ export default function OnlinePlayer(): JSX.Element {
     handleNetworkSensitiveFailure(handleConfirmedVideoError)
   }
 
+  const handleXifanMediaError = (failure: MediaFailure | null, playerError: string): void => {
+    if (view.mode !== 'video' || !view.xifanAttempt || failedXifanAttemptRef.current === view.xifanAttempt) return
+    failedXifanAttemptRef.current = view.xifanAttempt
+    terminalMediaErrorRef.current = true
+    if (failure && (failure.kind === 'cooldown' || failure.status === 429)) {
+      stopActivePlayback()
+      void showPlaybackError(mediaHttpError(429, failure.retryAfter), true)
+      return
+    }
+
+    const error = new XifanMediaError(xifanLineName, failure, playerError)
+    const showFailure = (): void => {
+      const { title } = friendlyError(error)
+      const evidence = failure?.kind === 'http' ? '已取得播放地址' : '已取得播放地址，网络可用'
+      logXifanPlayback(`${title} · ${evidence} · ${error.message} · 等待手动切线或重试`, undefined, 'warn')
+      stopActivePlayback()
+      setView({ mode: 'error', err: error })
+    }
+    if (failure?.kind === 'http') showFailure()
+    else handleNetworkSensitiveFailure(showFailure, error.message)
+  }
+
   // ── HLS(Girigiri):hls.js 走 MSE 逐段喂,列表/分片/密钥全部经 mtmedia 代理 ──────
   // <video> 的 ref 回调:换集/换线路(key=url 变)、换播放形态、离开播放页时,React 会
   // 先用 null 调一次 —— 在这里把上一个元素收干净(见 detachVideo),再指向新的。
@@ -757,6 +844,7 @@ export default function OnlinePlayer(): JSX.Element {
   const setVideoEl = useCallback((el: HTMLVideoElement | null): void => {
     const prev = videoRef.current
     if (prev && prev !== el) detachVideo(prev)
+    if (prev !== el) startupEventsRef.current = { ready: false, playing: false }
     videoRef.current = el
     mountedVideoKeyRef.current = el ? playbackKeyRef.current : ''
   }, [])
@@ -778,12 +866,22 @@ export default function OnlinePlayer(): JSX.Element {
     if (point.shouldPlay) void video.play().catch(() => { /* 自动播放被拦就等用户点 */ })
   }, [])
 
+  const handleMediaCanPlay = (): void => {
+    if (startupEventsRef.current.ready) return
+    startupEventsRef.current.ready = true
+    logXifanPlayback(videoRef.current?.paused ? '媒体已就绪，等待点击播放' : '媒体已就绪')
+  }
+
   const handleMediaPlaying = useCallback(() => {
+    if (!startupEventsRef.current.playing) {
+      startupEventsRef.current.playing = true
+      logXifanPlayback('已开始播放')
+    }
     resumePointRef.current = null
     networkInterruptedRef.current = false
     terminalMediaErrorRef.current = false
     if (navigator.onLine) setConnectivity('online')
-  }, [])
+  }, [logXifanPlayback])
 
   const handleMediaWaiting = useCallback(() => {
     if (!navigator.onLine) markNetworkInterrupted()
@@ -796,8 +894,33 @@ export default function OnlinePlayer(): JSX.Element {
   // 哨兵渲染在播放区两端,必须紧贴 <video>,焦点才能从这一侧直接跨到那一侧。
   const { preRef: tabHopPreRef, postRef: tabHopPostRef } = usePlayerKeys(videoRef)
   // 兜底回调用 ref 取最新的 —— 直接进 effect 依赖数组会让每次渲染都重建 hls 实例、打断播放。
-  const onFatalRef = useRef<() => void>(() => {})
-  useEffect(() => { onFatalRef.current = handleVideoError })
+  const onFatalRef = useRef<(error: Error) => void>(() => {})
+  const onXifanMediaErrorRef = useRef<(failure: MediaFailure | null, reason: string) => void>(() => {})
+  useEffect(() => {
+    onXifanMediaErrorRef.current = handleXifanMediaError
+    onFatalRef.current = (error) => {
+      if (!isHttpResponseError(error)) {
+        handleVideoError()
+        return
+      }
+      terminalMediaErrorRef.current = true
+      stopActivePlayback()
+      setView({ mode: 'error', err: error })
+    }
+  })
+  const handleNativeVideoError = async (video: HTMLVideoElement): Promise<void> => {
+    if (view.mode !== 'video' || video !== videoRef.current || !video.error) return
+    const seq = seqRef.current
+    const reason = `媒体错误 ${video.error.code} · ${video.error.message}`
+    const failure = await window.systemApi.getMediaFailure(view.url, Boolean(view.xifanAttempt)).catch((error: unknown) => {
+      if (seqRef.current === seq) logXifanPlayback('读取媒体响应状态失败', error)
+      return null
+    })
+    if (seqRef.current !== seq || video !== videoRef.current) return
+    if (view.xifanAttempt) handleXifanMediaError(failure, reason)
+    else if (failure && failure.kind !== 'transport') onFatalRef.current(mediaHttpError(failure.status, failure.retryAfter))
+    else handleVideoError()
+  }
   const onDashFailureRef = useRef<(error: unknown) => void>(() => {})
   useEffect(() => {
     onDashFailureRef.current = (error) => {
@@ -817,12 +940,11 @@ export default function OnlinePlayer(): JSX.Element {
       setView({ mode: 'error', err: new Error('当前环境不支持 HLS 播放') })
       return
     }
-    // 用默认 loader:mtmedia:// 上 XHR 和 fetch 都直通(该 scheme 没开 corsEnabled)
-    // 别为「自定义协议可能不支持 XHR」这种没验证的担心加配置。
+    // hls.js 的 XHR 由 mtmedia 协议处理，列表内的分片和密钥也由主进程代理。
     const noRetry = { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }
     const hls = new Hls({
-      maxBufferLength: 90,
-      maxMaxBufferLength: 120,
+      maxBufferLength: view.xifanAttempt ? 30 : 90,
+      maxMaxBufferLength: view.xifanAttempt ? 30 : 120,
       maxBufferSize: 96 * 1000 * 1000,
       backBufferLength: 60,
       manifestLoadPolicy: { default: {
@@ -852,19 +974,40 @@ export default function OnlinePlayer(): JSX.Element {
     })
     hlsRef.current = hls
     hls.on(Hls.Events.ERROR, (_e, data) => {
-      // 只有 fatal 才走换线路兜底;非 fatal(单个分片超时等)hls.js 自己会重试。
-      if (data.fatal && hlsRef.current === hls) onFatalRef.current()
+      if (hlsRef.current !== hls) return
+      const status = data.response?.code
+      const httpError = status !== undefined && status >= 400 && status < 600
+      if (!httpError && !data.fatal) return
+      const xhr: unknown = data.networkDetails
+      const retryAfter = xhr instanceof XMLHttpRequest ? xhr.getResponseHeader('retry-after') : null
+      if (!view.xifanAttempt) {
+        onFatalRef.current(httpError ? mediaHttpError(status, retryAfter) : data.error)
+        return
+      }
+
+      const reason = `HLS ${data.details} · ${httpError ? `媒体代理 HTTP ${status}` : data.error.message}`
+      if (status === 429) {
+        onXifanMediaErrorRef.current({ kind: 'cooldown', status: 429, retryAfter }, reason)
+        return
+      }
+      void window.systemApi.getMediaFailure(view.url, true).then(failure => {
+        if (hlsRef.current === hls) onXifanMediaErrorRef.current(failure, reason)
+      }, (error: unknown) => {
+        if (hlsRef.current === hls) onXifanMediaErrorRef.current(null, `${reason} · 读取媒体状态失败 · ${String(error)}`)
+      })
     })
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
-      void video.play().catch(() => { /* 自动播放被拦就等用户点一下 */ })
-    })
-    hls.loadSource(toMediaProxy(view.url))
+    if (!startsPaused) {
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        void video.play().catch(() => { /* 自动播放被拦就等用户点一下 */ })
+      })
+    }
+    hls.loadSource(toMediaProxy(view.url, view.xifanAttempt))
     hls.attachMedia(video)
     return () => {
       if (hlsRef.current === hls) hlsRef.current = null
       hls.destroy()
     }
-  }, [view])
+  }, [view, startsPaused])
 
   // ── DASH(B 站):1080P 只存在于音视频分轨里(mp4 直链容器封顶 720P) ─────────────
   // 换集时沿用上次选的画质档,不用把 qn 塞进 effect 依赖(那会重建 player 打断播放)
@@ -929,6 +1072,13 @@ export default function OnlinePlayer(): JSX.Element {
   }
 
   const retry = (): void => {
+    if (view.mode === 'error' && view.cooldown && view.cooldown.until > Date.now()) return
+    if (data?.kind === 'xifan' && view.mode === 'error' && view.err instanceof XifanMediaError) {
+      const failure = view.err.failure
+      if (failure?.kind === 'http' && [401, 403, 410].includes(failure.status)) {
+        refreshXifanKeyRef.current = playbackKeyRef.current
+      }
+    }
     networkInterruptedRef.current = false
     setConnectivity(navigator.onLine ? 'recovering' : 'offline')
     triedLinesRef.current = new Set() // 手动重试:重新给所有线路一次机会
@@ -940,10 +1090,19 @@ export default function OnlinePlayer(): JSX.Element {
     if (i === lineIdx) return
     // 手动切走 = 用户放弃它,记为已试,之后自动兜底不再回到它;手动切回来仍允许。
     triedLinesRef.current.add(lineIdx)
-    setLineIdx(i)
-    // 新线路没有当前集(如 BD 线只有特典)时清掉选集,交给默认选集逻辑重挑
     const eps = data?.lines[i]?.eps ?? []
-    if (ep !== null && !eps.some((e) => e.idx === ep)) setEp(null)
+    const hasEpisode = ep !== null && eps.some((episode) => episode.idx === ep)
+    if (data?.kind === 'xifan') {
+      logXifanPlayback(`手动切换到 ${data.lines[i].name}`)
+      if (hasEpisode) rememberPlaybackPoint()
+      const point = resumePointRef.current
+      resumePointRef.current = hasEpisode && point?.key === playbackKeyRef.current
+        ? { ...point, key: `${playbackSourceKey}:${i}:${ep}`, shouldPlay: false }
+        : null
+    } else if (ep !== null && !hasEpisode) {
+      setEp(null)
+    }
+    setLineIdx(i)
   }
 
   const title = track ? (track.titleCn || track.title) : ''
@@ -1120,15 +1279,17 @@ export default function OnlinePlayer(): JSX.Element {
               )}
               {view.mode === 'video' && (
                 <video
-                  key={view.url}
+                  key={videoKey}
                   ref={setVideoEl}
-                  // HLS 由 hls.js 经 MSE 喂,不设 src;mp4 直链走同源流代理直接喂。
-                  src={view.isHls ? undefined : toMediaProxy(view.url)}
-                  autoPlay
+                  // HLS 由 hls.js 经 MSE 喂，不设 src；MP4 由媒体代理提供给原生 video。
+                  src={view.isHls ? undefined : toMediaProxy(view.url, view.xifanAttempt)}
+                  autoPlay={!startsPaused}
+                  preload={startsPaused ? 'auto' : undefined}
                   className="h-full w-full object-contain"
-                  // HLS 的失败统一由 hls.js 的 fatal 事件兜底,别在这儿再触发一次换线路。
-                  onError={view.isHls ? undefined : handleVideoError}
+                  // HLS 由播放器事件统一处理，原生 video error 不再触发第二次失败处理。
+                  onError={view.isHls ? undefined : (event) => { void handleNativeVideoError(event.currentTarget) }}
                   onLoadedMetadata={restorePlaybackPoint}
+                  onCanPlay={handleMediaCanPlay}
                   onWaiting={handleMediaWaiting}
                   onStalled={handleMediaWaiting}
                   onPlaying={handleMediaPlaying}
@@ -1153,7 +1314,7 @@ export default function OnlinePlayer(): JSX.Element {
                 <PlayerControls
                   videoRef={videoRef}
                   containerRef={playerBoxRef}
-                  videoKey={view.mode === 'dash' ? 'dash' : view.mode === 'video' ? view.url : ''}
+                  videoKey={videoKey}
                   onFullscreenChange={setPlayerFs}
                 />
               )}
@@ -1210,7 +1371,7 @@ export default function OnlinePlayer(): JSX.Element {
               )}
               {view.mode === 'error' && (
                 <div className="flex h-full items-center justify-center overflow-y-auto p-6">
-                  <ErrorPanel error={view.err} onRetry={retry} />
+                  <ErrorPanel error={view.err} onRetry={retry} playbackCooldown={view.cooldown} retryLabel={isXifanSelected ? '重试' : undefined} />
                 </div>
               )}
             </div>

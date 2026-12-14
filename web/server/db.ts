@@ -53,7 +53,7 @@ db.exec(`
 
 // 追番表。字段分两类:
 //   **瘦列**  网页端自己要查 / 要显示的,单独成列、能索引。
-//   **extra** 桌面端独有的富字段原样存 JSON,网页端一个字都不碰,只负责让它原样过服务器往返。
+//   **extra** 还没有独立列的扩展字段，以及旧版桌面同步的原始数据。
 //
 //   total_episodes  **NULL = 连载中**,不是 0
 //   bgm_id          正数是 BGM 条目；负数是等待回填的手动条目，回填时原地换成正数
@@ -84,6 +84,16 @@ db.exec(`
     UNIQUE(user_id, bgm_id),
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+  CREATE TABLE IF NOT EXISTS good_episode_receipts (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    bgm_id      INTEGER NOT NULL,
+    batch_id    TEXT NOT NULL,
+    digest      TEXT NOT NULL,
+    rejected    TEXT NOT NULL,
+    saved_at    INTEGER NOT NULL,
+    PRIMARY KEY (user_id, bgm_id, batch_id)
+  );
+  CREATE INDEX IF NOT EXISTS good_episode_receipts_saved ON good_episode_receipts(saved_at);
 `)
 
 // BGM 在线搜索候选的共享补充表。只有用户**确实新增追番**时才写，单纯搜索不落库；
@@ -101,11 +111,7 @@ db.exec(`
   );
 `)
 
-// 稀饭绑定表 —— bgmId → 站内 id 的映射,「继续看」按钮靠它定位。
-//
-// **全局、不按用户分**:一个 BGM 条目对应站内哪部番是客观事实,对所有人一样,任一用户确认一次
-// 其余人直接命中,所以主键是 bgm_id 而不是 (user_id, bgm_id)。
-// 也**不塞进 tracks.extra** —— 那列是留给桌面端富字段原样过路的,绑定是网页端自己的数据,另立一张表干净。
+// 历史共享片源继续作为默认值，个人选择写入 account_playback_bindings。
 db.exec(`
   CREATE TABLE IF NOT EXISTS xifan_binding (
     bgm_id     INTEGER PRIMARY KEY,
@@ -115,13 +121,23 @@ db.exec(`
   );
 `)
 
-// Girigiri 绑定表,与稀饭同理:全局事实、独立成表。
 db.exec(`
   CREATE TABLE IF NOT EXISTS girigiri_binding (
     bgm_id       INTEGER PRIMARY KEY,
     girigiri_id  TEXT    NOT NULL,
     girigiri_name TEXT   NOT NULL DEFAULT '',
     updated_at   INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS account_playback_bindings (
+    user_id      INTEGER NOT NULL,
+    bgm_id       INTEGER NOT NULL,
+    source       TEXT    NOT NULL CHECK (source IN ('xifan', 'girigiri')),
+    source_id    TEXT,
+    source_name  TEXT    NOT NULL DEFAULT '',
+    ep_offset    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, bgm_id, source),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 `)
 
@@ -204,6 +220,8 @@ ensureColumn('users', 'security_question', 'security_question TEXT')
 ensureColumn('users', 'security_answer_hash', 'security_answer_hash TEXT')
 ensureColumn('users', 'email', 'email TEXT')
 ensureColumn('users', 'email_verified_at', 'email_verified_at TEXT')
+ensureColumn('users', 'admin_granted', 'admin_granted INTEGER NOT NULL DEFAULT 0 CHECK (admin_granted IN (0, 1))')
+ensureColumn('users', 'restricted_catalog_granted', 'restricted_catalog_granted INTEGER NOT NULL DEFAULT 0 CHECK (restricted_catalog_granted IN (0, 1))')
 ensureColumn('users', 'bgm_uid', "bgm_uid TEXT NOT NULL DEFAULT ''")
 // 默认关闭是隐私边界；公开大厅只筛选用户明确打开的账号。
 ensureColumn('users', 'tracks_public', 'tracks_public INTEGER NOT NULL DEFAULT 0 CHECK (tracks_public IN (0, 1))')
@@ -256,6 +274,8 @@ db.exec(`
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 `)
+
+ensureColumn('password_reset', 'issued_by', 'issued_by INTEGER REFERENCES users(id) ON DELETE CASCADE')
 
 // LinuxDO 不提供已验证邮箱，以 provider + 不可变 subject 识别账号。
 // 历史 Google 身份仍留在此表，但 Google / GitHub 登录只按已验证邮箱匹配。
@@ -359,6 +379,7 @@ db.exec(`
 // 递增号只由服务器一家发，跟时钟无关。
 ensureColumn('users', 'tracks_rev', 'tracks_rev INTEGER NOT NULL DEFAULT 0')
 ensureColumn('users', 'tracks_view_rev', 'tracks_view_rev INTEGER NOT NULL DEFAULT 0')
+ensureColumn('users', 'playback_rev', 'playback_rev INTEGER NOT NULL DEFAULT 0')
 
 // 本地上传封面由 /api/tracks/<bgmId>/cover-file 哨兵路径、MIME 和 coversDir 中的文件共同表示
 ensureColumn('tracks', 'cover_mime', "cover_mime TEXT NOT NULL DEFAULT ''")

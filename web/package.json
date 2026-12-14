@@ -7,9 +7,14 @@
     "node": ">=20"
   },
   "scripts": {
+    "test:external-watch": "npm run build && tsx scripts/test-external-watch.ts",
+    "test:desktop-track-sync": "tsx scripts/test-desktop-track-sync.ts",
+    "test:desktop-library-app": "tsx scripts/test-desktop-library-app.ts",
+    "test:external-watch:serve": "npm run build && tsx scripts/test-external-watch.ts --serve",
     "test:catalog-downloads": "npm run build && tsx scripts/test-catalog-downloads.ts",
     "test:track-specials": "npm run build && tsx scripts/test-track-specials.ts",
     "test:tracks-add": "npm run build && tsx scripts/test-tracks-add.ts",
+    "test:shared-anime": "npm run build && tsx scripts/test-shared-anime.ts",
     "test:good-episodes": "npm run build && tsx scripts/test-good-episodes.ts",
     "test:order-judge-archives": "tsx scripts/test-order-judge-archives.ts",
     "test:watch-entry": "npm run build:agent-release && tsx scripts/test-watch-entry.ts",
@@ -28,6 +33,8 @@
     "test:calendar-today": "npm run build && tsx scripts/test-calendar-today.ts",
     "test:backup": "tsx scripts/test-backup.ts",
     "test:account-reset": "tsx scripts/test-account-reset.ts",
+    "test:admin-audit": "npm run build && tsx scripts/test-admin-audit.ts",
+    "test:admin-accounts": "tsx scripts/test-admin-accounts.ts",
     "test:maintenance": "tsx scripts/test-maintenance.ts",
     "test:agent-contract": "tsx scripts/test-agent-contract.ts",
     "test:agent-history": "tsx scripts/test-agent-history.ts",
@@ -99,13 +106,13 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^6.3.1",
     "autoprefixer": "^10.4.20",
-    "esbuild": "~0.25.12",
+    "esbuild": "~0.28.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.23.1",
     "typescript": "^5.6.3",
-    "vite": "^6.4.3"
+    "vite": "^8.4.2"
   }
 }

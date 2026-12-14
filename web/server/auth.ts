@@ -7,11 +7,14 @@ import { sign, verify } from 'hono/jwt'
 import { createHash, createHmac, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { domainToASCII } from 'node:url'
+import { AUTH_SECRET, IS_PRODUCTION } from './secrets'
 import { db } from './db'
-import { isAdminUid } from './admin'
+import { AuditFilterError, listAdminActions, recordAdminAction } from './admin-audit'
+import { canSeeRestrictedCatalog, configuredAdminIds, isAdminUid, listAdminAccounts, setLocalDevelopmentAdmin, updateAdminAccounts } from './admin'
+import type { AdminChange } from '../shared/admin'
 import { emailDeliveryConfigured, sendEmailCode, sendResetLinkMail } from './email-delivery'
 import { applyInvite, awardDailyLogin } from './rewards'
-import { AUTH_SECRET, IS_PRODUCTION } from './secrets'
+import { DEVELOPMENT_LOGIN } from '../shared/development-account'
 import { usernameError } from './username'
 
 const scryptAsync = promisify(scrypt)
@@ -107,8 +110,17 @@ export const findById = db.prepare<[number]>(
   'SELECT id, username, pass_hash, password_enabled, email, email_verified_at, bgm_uid, tracks_public, token_version, security_question, security_answer_hash, created_at, ai_config FROM users WHERE id = ?',
 )
 const insertUser = db.prepare<[string, string, string]>(
-  'INSERT INTO users (username, pass_hash, password_enabled, created_at) VALUES (?, ?, 1, ?)',
+  'INSERT INTO users (username, pass_hash, password_enabled, created_at) VALUES (?, ?, 1, ?) ON CONFLICT(username) DO NOTHING',
 )
+
+export async function seedLocalDevelopmentAccount(): Promise<void> {
+  if (process.env.NODE_ENV !== 'development' || process.env.VERCEL) return
+  if (!findByName.get(DEVELOPMENT_LOGIN)) {
+    insertUser.run(DEVELOPMENT_LOGIN, await hashSecret(DEVELOPMENT_LOGIN), new Date().toISOString())
+  }
+  const account = findByName.get(DEVELOPMENT_LOGIN) as { id: number }
+  setLocalDevelopmentAdmin(account.id)
+}
 const bumpPassword = db.prepare<[string, number]>(
   'UPDATE users SET pass_hash = ?, token_version = token_version + 1 WHERE id = ? AND password_enabled = 1',
 )
@@ -457,10 +469,11 @@ auth.post('/register', async (c) => {
   if (findByName.get(username)) return c.json({ error: '用户名已被占用' }, 409)
 
   const info = insertUser.run(username, await hashSecret(password), new Date().toISOString())
+  if (!info.changes) return c.json({ error: '用户名已被占用' }, 409)
   const uid = Number(info.lastInsertRowid)
   applyInvite(uid, inviteCode)
   await issueSession(c, { uid, username, tv: 0 })
-  return c.json({ username, hasSecurity: false, hasEmail: false, hasPassword: true })
+  return c.json({ id: uid, username, hasSecurity: false, hasEmail: false, hasPassword: true })
 })
 
 auth.post('/login', async (c) => {
@@ -493,6 +506,7 @@ auth.post('/login', async (c) => {
   buckets.delete(userKey)
   await issueSession(c, { uid: row.id, username: row.username, tv: row.token_version })
   return c.json({
+    id: row.id,
     username: row.username,
     hasSecurity: !!row.security_answer_hash,
     hasEmail: !!row.email && !!row.email_verified_at,
@@ -795,6 +809,8 @@ auth.get('/me', async (c) => {
   return c.json({
     id: s.uid,
     username: row.username,
+    admin: isAdminUid(s.uid),
+    restrictedCatalog: canSeeRestrictedCatalog(s.uid),
     createdAt: row.created_at,
     // 只回显已核验的邮箱地址本身（设置页展示用）；密保仍只报「设没设」，
     // **绝不回显问题和答案** —— 问题本身也是秘密，泄露了等于告诉别人该去查什么。
@@ -1069,7 +1085,50 @@ function maskEmail(email: string): string {
   return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`
 }
 
-// 管理员选人用：只列能走密码重置的账号，总数含邮箱验证码账号，方便看站点规模。
+auth.get('/admins/logs', async (c) => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  try { return c.json(listAdminActions(c.req.query())) }
+  catch (error) {
+    if (error instanceof AuditFilterError) return c.json({ error: error.message }, 400)
+    throw error
+  }
+})
+
+auth.get('/admins', async (c) => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  return c.json({ users: listAdminAccounts() })
+})
+
+auth.post('/admins', async (c) => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  const body = await readJson(c)
+  if (!Array.isArray(body?.changes) || !body.changes.length) return c.json({ error: '请选择要修改的用户' }, 400)
+  if (body.expectedOwner !== session.uid) return c.json({ error: '登录账号已变化，请重新打开管理员设置' }, 409)
+  const changes: AdminChange[] = []
+  const ids = new Set<number>()
+  for (const change of body.changes) {
+    if (!change || !Number.isSafeInteger(change.id) || change.id <= 0 || ids.has(change.id)
+      || (change.admin !== undefined && typeof change.admin !== 'boolean')
+      || (change.restrictedCatalog !== undefined && typeof change.restrictedCatalog !== 'boolean')
+      || (change.admin === undefined && change.restrictedCatalog === undefined)) {
+      return c.json({ error: '管理员设置格式错误' }, 400)
+    }
+    ids.add(change.id)
+    changes.push({ id: change.id, admin: change.admin, restrictedCatalog: change.restrictedCatalog })
+  }
+  const result = updateAdminAccounts.immediate(session.uid, changes)
+  if ('error' in result) return c.json({ error: result.error }, result.status)
+  return c.json(result)
+})
+
+// 网页授权的管理员不能借重置链接接管服务器配置的管理员
+function allowsResetTarget(actor: number, target: number, fixed = configuredAdminIds()): boolean {
+  return fixed.has(actor) || !fixed.has(target)
+}
+
 auth.get('/reset/users', async (c) => {
   const s = await getSession(c)
   if (!s || !isAdminUid(s.uid)) return c.json({ error: '需要管理员权限' }, 403)
@@ -1077,7 +1136,8 @@ auth.get('/reset/users', async (c) => {
     .prepare('SELECT id, username FROM users WHERE password_enabled = 1 ORDER BY id')
     .all() as { id: number; username: string }[]
   const total = (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n
-  return c.json({ total, users: users.map((u) => ({ username: u.username, self: u.id === s.uid })) })
+  const fixed = configuredAdminIds()
+  return c.json({ total, users: users.filter(u => allowsResetTarget(s.uid, u.id, fixed)).map((u) => ({ username: u.username, self: u.id === s.uid })) })
 })
 
 auth.post('/reset/issue', async (c) => {
@@ -1097,11 +1157,15 @@ auth.post('/reset/issue', async (c) => {
   const token = randomBytes(32).toString('base64url')
   const now = Date.now()
   const expiresAt = now + RESET_TTL_MIN * 60_000
-  db.transaction(() => {
+  const issued = db.transaction(() => {
+    if (!isAdminUid(s.uid) || !allowsResetTarget(s.uid, row.id)) return false
     db.prepare('DELETE FROM password_reset WHERE user_id = ? AND used_at IS NULL').run(row.id)
-    db.prepare('INSERT INTO password_reset (user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)')
-      .run(row.id, hashResetToken(token), now, expiresAt)
-  })()
+    db.prepare('INSERT INTO password_reset (user_id, issued_by, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+      .run(row.id, s.uid, hashResetToken(token), now, expiresAt)
+    recordAdminAction(s.uid, 'reset.issue', row.id, row.username)
+    return true
+  }).immediate()
+  if (!issued) return c.json({ error: '没有权限重置此账号' }, 403)
   const url = `${requestOrigin(c)}/?reset=${token}`
 
   // 账号有已验证邮箱就顺带发过去；没有（或没配 SMTP）则由管理员复制链接转交用户。
@@ -1121,9 +1185,11 @@ auth.post('/reset/issue', async (c) => {
 
 function findResetToken(token: string): { id: number; user_id: number } | undefined {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return undefined
-  return db
-    .prepare('SELECT id, user_id FROM password_reset WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
-    .get(hashResetToken(token), Date.now()) as { id: number; user_id: number } | undefined
+  const hit = db.prepare<[string, number], { id: number; user_id: number; issued_by: number | null }>(
+    'SELECT id, user_id, issued_by FROM password_reset WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?',
+  ).get(hashResetToken(token), Date.now())
+  if (hit && hit.issued_by !== null && (!isAdminUid(hit.issued_by) || !allowsResetTarget(hit.issued_by, hit.user_id))) return undefined
+  return hit
 }
 
 auth.get('/reset/check', (c) => {
@@ -1150,19 +1216,21 @@ auth.post('/reset/complete', async (c) => {
   if (!QUESTION_IDS.has(questionId)) return c.json({ error: '请选择一个密保问题' }, 400)
   if (!answer || answer.length > ANSWER_MAX) return c.json({ error: '请填写密保答案' }, 400)
 
-  const hit = findResetToken(str(body.token))
+  const token = str(body.token)
+  const hit = findResetToken(token)
   if (!hit) return c.json({ error: '链接无效或已过期，请联系管理员重新生成' }, 410)
 
   const [passHash, answerHash] = [await hashSecret(next), await hashSecret(answer)]
   // 先条件消费令牌再改库，两个人拿同一条链接并发提交时只有一个能成功。
   const applied = db.transaction(() => {
+    if (!findResetToken(token)) return false
     const used = db.prepare('UPDATE password_reset SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?')
       .run(Date.now(), hit.id, Date.now())
     if (used.changes !== 1) return false
     bumpPassword.run(passHash, hit.user_id)
     setSecurity.run(questionId, answerHash, hit.user_id)
     return true
-  })()
+  }).immediate()
   if (!applied) return c.json({ error: '链接无效或已过期，请联系管理员重新生成' }, 410)
   return c.json({ ok: true })
 })

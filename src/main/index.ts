@@ -15,7 +15,7 @@ import { disposeMediaProxyRequests, MEDIA_PROXY_SCHEME, registerMediaProxy } fro
 import { disposeMediaCache, sweepMediaCacheDir } from './shared/media-cache'
 import { disposeHlsPrefetch } from './shared/hls-prefetch'
 import { disposeXifanBackgroundWindow, isXifanBackgroundWindow } from './xifan/browser-challenge'
-import { removeRetiredJudgeData, stopJudgeRequests, versionImage } from './order-judge/service'
+import { stopJudgeRequests, versionImage } from './order-judge/service'
 
 // 接管 console.error/warn → 同时落盘到 main.log,让主进程所有报错可查。
 initConsoleCapture()
@@ -47,13 +47,9 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
   },
   {
-    // 在线播放媒体流代理:远端 mp4 / HLS 经主进程取流后用自定义协议回给 <video> 和 hls.js
-    // 绕开渲染进程 origin 对跨源媒体的拦截(见 shared/media-proxy.ts)。
-    //
-    // ⚠️ 别顺手加 `corsEnabled: true` —— 那是**主动 opt-in 进 CORS 检查**,加了之后 hls.js 取
-    // 播放列表/分片就必须让 handler 回 ACAO 头才放行。不加时这个 scheme 根本不过 CORS。
+    // hls.js 和 Shaka 从应用页面跨源请求媒体，Chromium 要求协议和代理响应都允许 CORS。
     scheme: MEDIA_PROXY_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true, corsEnabled: true },
   },
 ])
 
@@ -221,7 +217,6 @@ function createWindow(): void {
     })
 
 app.whenReady().then(() => {
-  void removeRetiredJudgeData().catch(error => console.error('[order-judge] 旧数据清理失败', error))
   // Windows/Linux 上 autoHideMenuBar 只是「平时藏起来」，按 Alt 仍会弹出 File/Edit/View 默认菜单；
   // 应用没有自己的菜单项，直接移除。F12 由下面的 before-input-event 自管，复制粘贴由 Chromium 自带处理。
   // macOS 的应用菜单必须保留（系统菜单栏 + Cmd+C/V 靠它）。

@@ -1,7 +1,3 @@
-/**
- * Girigiri 的 HLS/m3u8 下载。真实 m3u8 地址是把播放页加载进隐藏 BrowserWindow、
- * 用 webRequest 截流拿到的 —— 为了一个地址引入 headless 浏览器依赖不划算。
- */
 import * as https from 'https'
 import * as http from 'http'
 import { mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync } from 'fs'
@@ -9,10 +5,10 @@ import { join } from 'path'
 import { URL } from 'url'
 import { createDecipheriv } from 'crypto'
 import { spawn } from 'child_process'
-import { BrowserWindow, session as electronSession, app } from 'electron'
+import { app } from 'electron'
 import { DESKTOP_USER_AGENT, safeName, DlEvent } from '../shared/download-types'
 import { logError } from '../shared/logger'
-import { BASE_DOMAIN } from './api'
+import { resolveEpPlayUrl } from './api'
 
 export type { DlEvent }
 
@@ -24,81 +20,6 @@ const SESSION_FILE = '.session'
 const GIRI_HEADERS = {
   'User-Agent': DESKTOP_USER_AGENT,
   Accept: '*/*',
-}
-
-// ── m3u8 capture via hidden BrowserWindow ─────────────────────────────────────
-
-// 在线播放也复用这条路:m3u8 是播放页 JS 运行时拼出来的,拿不到就只能截流。
-// 下载可以慢慢等,播放等不起 30s,所以超时可调。
-export async function captureM3u8(
-  epUrl: string,
-  cookieString: string,
-  timeoutMs = 30000,
-): Promise<string | null> {
-  return new Promise((resolve) => {
-    const partition = `girigiri-capture-${Date.now()}`
-    const ses = electronSession.fromPartition(partition, { cache: false })
-
-    // 注入 cookie,让站点认得这个会话
-    const cookiePairs = cookieString.split(';').map((p) => p.trim()).filter(Boolean)
-    const cookiePromises = cookiePairs.map((pair) => {
-      const eq = pair.indexOf('=')
-      if (eq <= 0) return Promise.resolve()
-      return ses.cookies.set({
-        // 域名跟着 api.ts 的主域走 —— 写死旧域名的话,站点换域后 cookie 会落在错误的 domain 上
-        // 注了等于没注。
-        url: BASE_DOMAIN,
-        name: pair.slice(0, eq).trim(),
-        value: pair.slice(eq + 1).trim(),
-      }).catch(() => undefined)
-    })
-
-    Promise.all(cookiePromises).then(() => {
-      const win = new BrowserWindow({
-        show: false,
-        webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true },
-      })
-      // 加载的是站点播放页,里面的播放器会自动播 —— 窗口不可见,就成了「凭空冒出的声音」,
-      // 且渲染层完全够不着它。抓 m3u8 不需要出声,建完立刻静音(同 xifan/browser-challenge)。
-      win.webContents.setAudioMuted(true)
-
-      let resolved = false
-      const done = (url: string | null): void => {
-        if (resolved) return
-        resolved = true
-        clearTimeout(timer)
-        if (!win.isDestroyed()) win.close()
-        resolve(url)
-      }
-
-      const timer = setTimeout(() => {
-        // 超时没截到 m3u8 —— 留个痕,否则用户只看到「下载失败」,不知道是卡在抓流这一步。
-        logError('girigiri:capture', `${Math.round(timeoutMs / 1000)}s 超时未截获 m3u8: ${epUrl}`)
-        done(null)
-      }, timeoutMs)
-
-      // 截网络请求找真正的 m3u8。严格要求 pathname 以 `.m3u8` 结尾,别把只是名字里含 "m3u8" 的
-      // JS / HTML 资源也抓进来。
-      ses.webRequest.onBeforeRequest((details, callback) => {
-        callback({})
-        if (resolved) return
-        let parsed: URL
-        try { parsed = new URL(details.url) } catch { return }
-        const pathLower = parsed.pathname.toLowerCase()
-        const hostLower = parsed.hostname.toLowerCase()
-        if (!pathLower.endsWith('.m3u8')) return
-        if (!hostLower.includes('girigirilove')) return
-        console.log(`[girigiri] captured m3u8 candidate: ${details.url}`)
-        done(details.url)
-      })
-
-      win.loadURL(epUrl).catch((err) => {
-        logError('girigiri:capture', `页面加载失败 ${epUrl}: ${err}`)
-        done(null)
-      })
-      win.once('closed', () => done(null))
-    })
-  })
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -378,7 +299,6 @@ export async function downloadSingleEp(
   epName: string,
   epUrl: string,
   saveDir: string | undefined,
-  cookieString: string,
   signal: AbortSignal,
   onEvent: (ev: DlEvent) => void
 ): Promise<void> {
@@ -398,10 +318,11 @@ export async function downloadSingleEp(
 
   onEvent({ type: 'ep_progress', ep: epIdx, pct: 2, bytes: 0 })
 
-  // 1. Capture m3u8
-  const m3u8Url = await captureM3u8(epUrl, cookieString)
-  if (!m3u8Url || signal.aborted) {
-    onEvent({ type: 'ep_error', ep: epIdx, msg: 'Failed to capture m3u8 URL' })
+  if (signal.aborted) return
+  const m3u8Url = await resolveEpPlayUrl(epUrl, false, epIdx)
+  if (signal.aborted) return
+  if (!new URL(m3u8Url).pathname.toLowerCase().endsWith('.m3u8')) {
+    onEvent({ type: 'ep_error', ep: epIdx, msg: '这一集的线路是文件直链，请选择 HLS 线路下载' })
     return
   }
   onEvent({ type: 'ep_progress', ep: epIdx, pct: 8, bytes: 0 })

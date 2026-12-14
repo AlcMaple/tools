@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 634" width="920" height="634" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+  <rect x="1" y="1" width="918" height="632" rx="14" fill="#fbfafb" stroke="#e2dcdf" />
+  <text x="26" y="36" fill="#282529" font-size="19" font-weight="700">全部番剧  /  一张封面没显示，接下来会发生什么？</text>
+  <text x="26" y="59" fill="#756f73" font-size="12.5" font-weight="400">只有无封面才显示 ☆，编辑时对应「＋ 添加封面」；图片加载失败可以重试，不必重新上传</text>
+  <text x="26" y="94" fill="#282529" font-size="14" font-weight="700">01   以缩略图损坏为例：用户看到的变化与背后的处理</text>
+  <rect x="26" y="110" width="274" height="56" rx="10" fill="#f4f2f5" stroke="#c3bcc6" />
+  <text x="40" y="132" fill="#4a4450" font-size="12.5" font-weight="700">进入列表</text>
+  <text x="40" y="152" fill="#4a4450" font-size="11" font-weight="400">已有图片地址，先显示浅色骨架</text>
+  <rect x="26" y="177" width="274" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="40" y="199" fill="#36566d" font-size="12.5" font-weight="700">只取缩略图</text>
+  <text x="40" y="219" fill="#36566d" font-size="11" font-weight="400">手动上传的封面直接取本站文件</text>
+  <text x="302" y="145" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <text x="302" y="213" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="323" y="110" width="274" height="56" rx="10" fill="#f4f2f5" stroke="#c3bcc6" />
+  <text x="337" y="132" fill="#4a4450" font-size="12.5" font-weight="700">图片暂时打不开</text>
+  <text x="337" y="152" fill="#4a4450" font-size="11" font-weight="400">原位置显示转圈图标和「正在恢复」</text>
+  <rect x="323" y="177" width="274" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="337" y="199" fill="#36566d" font-size="12.5" font-weight="700">识别失败原因</text>
+  <text x="337" y="219" fill="#36566d" font-size="11" font-weight="400">收到 HTTP 200 也要实际解码</text>
+  <text x="599" y="145" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <text x="599" y="213" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="620" y="110" width="274" height="56" rx="10" fill="#edf7f1" stroke="#7fad91" />
+  <text x="634" y="132" fill="#316247" font-size="12.5" font-weight="700">找到可用图片</text>
+  <text x="634" y="152" fill="#316247" font-size="11" font-weight="400">封面回到原位，无需刷新</text>
+  <rect x="620" y="177" width="274" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="634" y="199" fill="#36566d" font-size="12.5" font-weight="700">共享解码成功的图片</text>
+  <text x="634" y="219" fill="#36566d" font-size="11" font-weight="400">预览先拿到好图，也能修复异常卡片</text>
+  <text x="26" y="265" fill="#282529" font-size="14" font-weight="700">02   失败原因不同，恢复方式也不同</text>
+  <rect x="26" y="278" width="282" height="39" rx="10" fill="#edf7f1" stroke="#7fad91" />
+  <text x="40" y="300" fill="#316247" font-size="12.5" font-weight="700">缩略图损坏，或预览原图打不开</text>
+  <text x="317" y="303" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="342" y="278" width="552" height="56" rx="10" fill="#edf7f1" stroke="#7fad91" />
+  <text x="356" y="300" fill="#316247" font-size="12.5" font-weight="700">有另一种可用尺寸时才切换</text>
+  <text x="356" y="320" fill="#316247" font-size="11" font-weight="400">缩略图坏了用原图，原图坏了用缩略图；同址上传图没有第二种尺寸</text>
+  <rect x="26" y="340" width="282" height="39" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="40" y="362" fill="#36566d" font-size="12.5" font-weight="700">浏览器反复拿到坏图</text>
+  <text x="317" y="365" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="342" y="340" width="552" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="356" y="362" fill="#36566d" font-size="12.5" font-weight="700">只修复这张图的缓存</text>
+  <text x="356" y="382" fill="#36566d" font-size="11" font-weight="400">绕过对应的旧缓存重新取图，公开图片解码通过后再写入站点缓存</text>
+  <rect x="26" y="402" width="282" height="39" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="40" y="424" fill="#36566d" font-size="12.5" font-weight="700">请求途中断网</text>
+  <text x="317" y="427" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="342" y="402" width="552" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="356" y="424" fill="#36566d" font-size="12.5" font-weight="700">等设备通知网络已恢复</text>
+  <text x="356" y="444" fill="#36566d" font-size="11" font-weight="400">恢复后再加载一次，不定时探测；在此之前显示「等待联网」</text>
+  <rect x="26" y="464" width="282" height="39" rx="10" fill="#fdeef0" stroke="#d99aa5" />
+  <text x="40" y="486" fill="#96434f" font-size="12.5" font-weight="700">没有权限、请求受限或服务出错</text>
+  <text x="317" y="489" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="342" y="464" width="552" height="56" rx="10" fill="#fdeef0" stroke="#d99aa5" />
+  <text x="356" y="486" fill="#96434f" font-size="12.5" font-weight="700">停止自动请求</text>
+  <text x="356" y="506" fill="#96434f" font-size="11" font-weight="400">卡片显示「封面加载失败」，编辑弹窗显示「加载失败」；手动重试仍需鉴权</text>
+  <text x="26" y="548" fill="#282529" font-size="14" font-weight="700">03   为什么不让每张卡片一直重试？</text>
+  <rect x="26" y="560" width="425" height="56" rx="10" fill="#fff8e8" stroke="#d9bd85" />
+  <text x="40" y="582" fill="#7a6234" font-size="12.5" font-weight="700">重复请求会放大故障  /  Chrome 本地模拟</text>
+  <text x="40" y="602" fill="#7a6234" font-size="11" font-weight="400">24 张缩略图同时损坏，实测恢复请求并发峰值为 2，同一资源共用请求</text>
+  <rect x="465" y="560" width="429" height="56" rx="10" fill="#edf7f1" stroke="#7fad91" />
+  <text x="479" y="582" fill="#316247" font-size="12.5" font-weight="700">正常浏览不多取原图  /  受限图片不进公共缓存</text>
+  <text x="479" y="602" fill="#316247" font-size="11" font-weight="400">切换账号或封面后，旧请求结果不会覆盖新图片</text>
+</svg>

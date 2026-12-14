@@ -1,3 +1,4 @@
+import { askRemoveTrack } from './ConfirmAction'
 import { AGENT_NAVIGATION_EVENT,takeAgentNavigation } from './agent/navigation'
 // 我的追番 —— 皮肤 = 原型稿 tracks.html：等宽卡片网格（不按更新日分组，今天更新的番贴
 // 「今天更新」小贴纸）、一体式步进器 + 铅笔排线进度条钉同一行、状态分段（想看/在看/看完）
@@ -8,7 +9,7 @@ import { AGENT_NAVIGATION_EVENT,takeAgentNavigation } from './agent/navigation'
 //   - 进度推到满**不**自动切「看完」—— 用户填 12 不一定是看到 12,可能是「还剩 12 没看」的备忘。
 //   - 「想看」首次 +1 才自动转「在看」(这个方向没有歧义)。
 //   - 标签在卡片上**只读**,增删在弹窗里;BGM 标签不可编辑。
-//   - 负数 bgmId = 尚未对上 BGM 的手动条目；回填时服务端只换主键与 BGM 元数据，进度/用户标签/用户封面留在原卡。
+//   - 手动条目关联作品资料时，观看进度、用户标签和个人封面继续归原手帐。
 //
 // 页头不置顶,只有顶栏置顶。
 //
@@ -16,7 +17,6 @@ import { AGENT_NAVIGATION_EVENT,takeAgentNavigation } from './agent/navigation'
 // api.ts 的 OnlineSource 适配器，这里的 state / handler / 弹窗都参数化到 `source`。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
-  AnimeHit,
   BgmImportStatus,
   OnlineSource,
   SourceBinding,
@@ -27,10 +27,10 @@ import type {
   TracksLoadProgress,
   WatchMode,
 } from './api'
-import { SOURCES, backfillTrack, deleteTrack, importTracksFromBgm, putTrack, sourceById, uploadTrackCover } from './api'
+import { SOURCES, backfillTrack, deleteTrack, importTracksFromBgm, publishTrackAnime, putTrack, sourceById, uploadTrackCover } from './api'
 import { isRecentAir } from '../shared/anime-age'
-import { episodeLabel, specialAt } from '../shared/episode-layout'
 import type { GoodEpisodeEdit } from '../shared/good-episodes'
+import { isSharedAnimeId } from '../shared/shared-anime'
 import { auth, useAuth } from './auth'
 import { Ic, Spinner } from './SketchIcon'
 import { toast } from './Toast'
@@ -47,6 +47,7 @@ import {
   runTracksMutation,
   runTrackMutation,
   saveTracksCache,
+  type GoodEpisodeSyncIssue,
 } from './tracksSync'
 import { STATUS_META, allTagsOf, mainStoryTrack, tagLimitToast, trackCoverImageProps } from './tracks/common'
 import { TrackCard } from './tracks/TrackCard'
@@ -56,11 +57,13 @@ import { TrackTimeline } from './tracks/TrackTimeline'
 import { SORT_OPTIONS, sortTracks, type TrackSort } from './tracks/season'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { BgmImportModal } from './tracks/importModal'
-import { ConfirmRemoveModal, EditModal } from './tracks/editModals'
+import { EditModal } from './tracks/editModals'
 import { openFindAnime } from './FindAnime'
 import { AddSearchModal, type BackfillTarget } from './tracks/addSearchModal'
 import { Popover } from './Popover'
 import { SketchSheet } from './SketchSheet'
+import { SharedAnimeEditor } from './SharedAnimeEditor'
+import { CatalogDetailsDialog } from './CatalogDetailsDialog'
 import { LegacyRig, useSpriteStyle } from './sprites'
 import { useIsWide } from './useMediaQuery'
 import { rememberTracksNavigation, type TrackFilter, type TracksNavigationMemory } from './tracks/navigationMemory'
@@ -105,6 +108,8 @@ function applyLocal(t: Track, p: TrackPatch): Track {
 
 export function TracksPage({ navigation }: { navigation: TracksNavigationMemory }): JSX.Element {
   const { user, ready, error: authError } = useAuth()
+  const [publishing, setPublishing] = useState<number | null>(null)
+  const [sharedDetails, setSharedDetails] = useState<number | null>(null)
   const [filter, setFilter] = useState<TrackFilter>(navigation.filter)
   const [query, setQuery] = useState(navigation.query)
   const onFilterChange = (next: TrackFilter): void => {
@@ -127,9 +132,10 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   }
   const [tags, setTags] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<number | null>(null)
-  const [confirming, setConfirming] = useState<number | null>(null)
+  const removing = useRef(new Set<number>())
   const [markingGood, setMarkingGood] = useState<number | null>(null)
   const [savingGoodEpisodes, setSavingGoodEpisodes] = useState<ReadonlySet<number>>(new Set())
+  const [goodEpisodeIssues, setGoodEpisodeIssues] = useState<ReadonlyMap<number, GoodEpisodeSyncIssue>>(new Map())
   const [writingReview, setWritingReview] = useState<number | null>(null)
   const [poster, setPoster] = useState<PosterInput | null>(null)
   const [posterBusy, setPosterBusy] = useState(false)
@@ -166,6 +172,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   useEffect(() => {
     if (!ready) return
     setSavingGoodEpisodes(new Set())
+    setGoodEpisodeIssues(new Map())
     if (!user) {
       setTracks([])
       setTracksError(null)
@@ -177,12 +184,19 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     setLoadProgress(null)
     const stopTracks = loadTracks(user.username, setTracks, setTracksError, setLoadProgress, saved => {
       setTracks(prev => prev ? mergeTrack(prev, saved) : prev)
-    }, (id, { goodEpisodes, goodEpisodeNotes }, saving) => {
+    }, (id, { goodEpisodes, goodEpisodeNotes }, saving, issue) => {
       setTracks(prev => prev && prev.map(track => track.bgmId === id ? { ...track, goodEpisodes, goodEpisodeNotes } : track))
       setSavingGoodEpisodes(prev => {
         if (prev.has(id) === saving) return prev
         const next = new Set(prev)
         if (saving) next.add(id)
+        else next.delete(id)
+        return next
+      })
+      setGoodEpisodeIssues(prev => {
+        if (prev.get(id) === issue) return prev
+        const next = new Map(prev)
+        if (issue) next.set(id, issue)
         else next.delete(id)
         return next
       })
@@ -226,7 +240,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     }
     setError(null)
     setTracks((prev) => [optimistic, ...(prev ?? [])])
-    toast(`哼，『${title}』先贴进手帐啦，等 BGM 出现再回填。`)
+    toast(`『${title}』已记入手帐，可随时补充资料`)
     try {
       await runTrackMutation(user.username, customBgmId, () => putTrack(customBgmId, {
         title,
@@ -250,19 +264,23 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     setAdding({ initialQuery: title, backfill: { customBgmId: track.bgmId, title } })
   }
 
-  const backfill = async (customBgmId: number, hit: AnimeHit): Promise<void> => {
+  const adoptLinkedTrack = (customBgmId: number, updated: Track): void => {
+    setTracks((prev) => {
+      if (!prev) return [updated]
+      if (!prev.some(t => t.bgmId === customBgmId)) return mergeTrack(prev, updated)
+      return prev.filter(t => t.bgmId !== updated.bgmId).map(t => t.bgmId === customBgmId ? updated : t)
+    })
+    setEditing(id => id === customBgmId ? updated.bgmId : id)
+    setAdding(null)
+  }
+
+  const backfill = async (customBgmId: number, bgmId: number): Promise<void> => {
     if (!user) throw new Error('未登录')
     setError(null)
     try {
-      const updated = await runTracksMutation(user.username, () => backfillTrack(customBgmId, hit.bgmId))
-      setTracks((prev) => {
-        if (!prev) return [updated]
-        const found = prev.some((t) => t.bgmId === customBgmId)
-        return found ? prev.map((t) => (t.bgmId === customBgmId ? updated : t)) : [updated, ...prev]
-      })
-      setEditing(id => id === customBgmId ? updated.bgmId : id)
-      setAdding(null)
-      toast(`『${updated.titleCn || updated.title}』对上 BGM 啦，进度、标签和封面都留着。`)
+      const updated = await runTracksMutation(user.username, () => backfillTrack(customBgmId, bgmId, user.id))
+      adoptLinkedTrack(customBgmId, updated)
+      toast(isSharedAnimeId(bgmId) ? '已关联公开资料' : `『${updated.titleCn || updated.title}』已关联 Bangumi`)
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error))
       throw error
@@ -287,26 +305,11 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const username = user?.username
   const editGoodEpisode = useCallback((track: Track, edit: GoodEpisodeEdit): boolean => {
     if (ownerId == null || !username || auth.user?.id !== ownerId) return false
-    const title = track.titleCn || track.title
-    const report = (reason: string): void => {
-      let subject: string
-      if (edit.kind === 'clear') subject = '清空神回标记'
-      else if (edit.kind === 'mark-range') subject = '点亮区间'
-      else {
-        const label = specialAt(track.episodeLayout, edit.episode)
-          ? episodeLabel(track.episodeLayout, edit.episode) : `第 ${edit.episode} 集`
-        const action = edit.kind === 'set-note' ? '保存备注' : edit.marked ? '点亮' : '取消点亮'
-        subject = `${label}${action}`
-      }
-      toast(`『${title}』${subject}：${reason}`, { err: true })
-    }
     if (navigator.onLine === false) {
-      report('没保存，网络已断开，请联网后重试')
+      setGoodEpisodeIssues(prev => new Map(prev).set(track.bgmId, { reason: '网络已断开', uncertain: false }))
       return false
     }
-    void runGoodEpisodeMutation(username, ownerId, track, edit).catch((error: Error) => {
-      if (auth.user?.id === ownerId) report(error.message)
-    })
+    runGoodEpisodeMutation(username, ownerId, track, edit)
     return true
   }, [ownerId, username])
 
@@ -331,16 +334,21 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     toast(`『${t.titleCn || t.title}』已标为「${label}」`)
   }
 
-  const remove = (bgmId: number): void => {
-    if (!user) return
+  const remove = async (t: Track): Promise<void> => {
+    const { bgmId } = t
+    const title = t.titleCn || t.title
+    if (!user || removing.current.has(bgmId) || !await askRemoveTrack(title) || auth.user?.id !== user.id) return
+    removing.current.add(bgmId)
     setError(null)
-    const t = tracks?.find((x) => x.bgmId === bgmId)
-    setTracks((prev) => (prev ? prev.filter((x) => x.bgmId !== bgmId) : prev))
-    setEditing(null)
-    setConfirming(null)
-    if (t) toast(`已移出『${t.titleCn || t.title}』`)
-    void runTrackMutation(user.username, bgmId, () => deleteTrack(bgmId))
-      .catch((e: Error) => setError(e.message))
+    toast('正在移出追番…')
+    try {
+      await runTrackMutation(user.username, bgmId, () => deleteTrack(bgmId))
+      if (auth.user?.id === user.id) toast(`已移出『${title}』`)
+    } catch (error) {
+      if (auth.user?.id === user.id) toast(error instanceof Error ? error.message : '移出追番失败', { err: true })
+    } finally {
+      removing.current.delete(bgmId)
+    }
   }
 
   const importFromBgm = (
@@ -434,7 +442,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   }, [animeTracks, today])
   const homeworkDone = homework.length > 0 && homework.every((h) => h.done)
   const editingTrack = animeTracks.find((t) => t.bgmId === editing) ?? null
-  const confirmingTrack = animeTracks.find((t) => t.bgmId === confirming) ?? null
+  const publishingTrack = animeTracks.find(t => t.bgmId === publishing)
   const markingGoodTrack = animeTracks.find((t) => t.bgmId === markingGood) ?? null
   const writingReviewTrack = animeTracks.find((t) => t.bgmId === writingReview) ?? null
 
@@ -658,6 +666,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                   onContinue={onContinue}
                   onMarkGood={onMarkGood}
                   onBackfill={onBackfill}
+                  onSharedDetails={() => setSharedDetails(t.bgmId)}
+                  canEditExternalWatch={user.admin}
                 />
               )
             }
@@ -674,9 +684,11 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 onPatch={patch}
                 onStatus={(s) => setStatus(t, s)}
                 onEdit={() => setEditing(t.bgmId)}
-                onAskRemove={() => setConfirming(t.bgmId)}
+                onAskRemove={() => void remove(t)}
                 onMarkGood={onMarkGood}
                 onBackfill={onBackfill}
+                onSharedDetails={() => setSharedDetails(t.bgmId)}
+                canEditExternalWatch={user.admin}
                 onWriteReview={() => setWritingReview(t.bgmId)}
                 onMakePoster={t.publishedReviews?.length ? () => void makePoster(t) : undefined}
                 posterBusy={posterBusy}
@@ -707,6 +719,9 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
           onPatch={patch}
           onUploadCover={uploadCover}
           onBackfill={() => openBackfill(editingTrack)}
+          onPublish={() => { setPublishing(editingTrack.bgmId); setEditing(null) }}
+          onSharedDetails={() => { setSharedDetails(editingTrack.bgmId); setEditing(null) }}
+          canEditExternalWatch={user?.admin === true}
           onClose={() => setEditing(null)}
         />
       )}
@@ -714,7 +729,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
 
       {watchModals}
 
-      {adding && user && (
+      {adding && user && publishing === null && (
         <AddSearchModal
           key={`${user.id}:${adding.backfill?.customBgmId ?? 'new'}`}
           account={user}
@@ -722,10 +737,26 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
           onAddCustom={addCustom}
           initialQuery={adding.initialQuery}
           backfill={adding.backfill}
-          onBackfill={backfill}
+          onBackfill={(privateId, hit) => backfill(privateId, hit.bgmId)}
+          onPublish={adding.backfill ? () => setPublishing(adding.backfill!.customBgmId) : undefined}
           onClose={() => setAdding(null)}
         />
       )}
+
+      {publishingTrack && user && <SharedAnimeEditor title={publishingTrack.titleCn || publishingTrack.title}
+        seed={{ title: publishingTrack.titleCn || publishingTrack.title,
+          originalTitle: publishingTrack.titleCn && publishingTrack.titleCn !== publishingTrack.title ? publishingTrack.title : '',
+          date: publishingTrack.airDate, episodes: publishingTrack.totalEpisodes }}
+        onClose={() => setPublishing(null)}
+        onUseExisting={id => backfill(publishingTrack.bgmId, id)}
+        onPublish={async (fields, cover) => {
+          const updated = await runTracksMutation(user.username, () => publishTrackAnime(publishingTrack.bgmId, user.id, fields, cover))
+          adoptLinkedTrack(publishingTrack.bgmId, updated)
+          toast('公开资料已发布')
+        }} />}
+
+      {sharedDetails !== null && <CatalogDetailsDialog id={sharedDetails} canTrack={false} tracked trackError={null}
+        onClose={() => setSharedDetails(null)} onSharedSaved={() => { if (user) reloadTracks(user.username) }} />}
 
       {importOpen && user && (
         <BgmImportModal
@@ -735,16 +766,9 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
         />
       )}
 
-      {confirmingTrack && (
-        <ConfirmRemoveModal
-          t={confirmingTrack}
-          onConfirm={() => remove(confirmingTrack.bgmId)}
-          onClose={() => setConfirming(null)}
-        />
-      )}
-
       {markingGoodTrack && (
         <GoodEpisodesModal key={markingGoodTrack.bgmId} t={markingGoodTrack} saving={savingGoodEpisodes.has(markingGoodTrack.bgmId)}
+          syncIssue={goodEpisodeIssues.get(markingGoodTrack.bgmId)}
           onEdit={editGoodEpisode} onClose={() => setMarkingGood(null)} />
       )}
 

@@ -1,17 +1,23 @@
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
+import { parseCatalogPerformance } from '../shared/catalog-performance'
 import { isCatalogPositionIds } from '../shared/catalog-position'
+import { downloadKeywords } from '../shared/catalog-downloads'
+import { isCatalogAnimeId, isSharedAnimeId } from '../shared/shared-anime'
+import { findSharedAnime, readSharedAnimeCover, readSharedAnimeSubmission, searchSharedAnime, sharedAnimeBodyLimit, sharedAnimeCount, sharedAnimeCoverUrl, sharedAnimeData, SharedAnimeError, updateSharedAnime } from './shared-anime'
 import { Hono, type Context } from 'hono'
-import { isAdminUid } from './admin'
+import { bodyLimit } from 'hono/body-limit'
+import { canSeeRestrictedCatalog, isAdminUid } from './admin'
 import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
 // 否则将来任何一个自动 integration 被重新打开都会因为加载顺序而静默失效。
-import { monitoringErrorHandler, monitoringMiddleware } from './monitoring'
-import { getCalendar } from './bgm/calendar'
+import { captureCatalogPerformance, monitoringErrorHandler, monitoringMiddleware } from './monitoring'
+import { getCalendar, type CalendarWeekday } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
-import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isAdultEntry, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
+import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
+import { officialDownloadPages, configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
-import { searchAnime, indexStatus } from './bgm/anime-index'
+import { searchAnime, indexStatus, isRestrictedIndexedAnime } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
 import { searchOnline } from './bgm/search-online'
 import auth, { clientIp, getSession, rateLimited } from './auth'
@@ -21,7 +27,7 @@ import { DownloadEditError, readManual, saveManual } from './catalog-downloads/l
 import announcements from './announcement'
 import feedback from './feedback'
 import oauth from './oauth'
-import tracks from './tracks'
+import tracks, { currentWatchEpisode } from './tracks'
 import girigiri from './girigiri'
 import player from './player'
 import xifan from './xifan'
@@ -152,8 +158,33 @@ app.route('/api/player', player)
 // `mode=online` 才会访问 BGM 在线搜索；这条路仍保留缓存 / 限速 / 冷却，且失败不重试
 //（bgm/search-online.ts）。
 // 全部番剧：只读离线索引和已补好的封面，浏览不会触发任何 BGM 请求
+app.post('/api/catalog/performance', bodyLimit({ maxSize: 3072, onError: c => c.body(null, 413) }), async c => {
+  if (rateLimited(`catalog-performance:${clientIp(c)}`, 6, 60_000)) return c.body(null, 429)
+  const body: unknown = await c.req.json().catch(() => null)
+  if (body && typeof body === 'object' && 'cover' in body) {
+    const event = body.cover
+    if (typeof event !== 'string' || !/^(bgm|file):-?\d{1,12}:(card|fan|preview|edit):(transport|http|decode|decoded|offline):([1-5]\d\d|0):(unknown|sw|network|reload|http|memory):[01]$/.test(event)) return c.body(null, 400)
+    if (!rateLimited('catalog-cover:' + event, 1, 60_000)) {
+      const [source, id, role, stage, status, cache, recovered] = event.split(':')
+      console.info('[catalog:cover]', { source, id, role, stage, status, cache, recovered: recovered === '1' })
+    }
+    return c.body(null, 204)
+  }
+  const report = parseCatalogPerformance(body)
+  if (!report) return c.body(null, 400)
+  const ua = c.req.header('user-agent')?.slice(0, 200)
+  console.info('[catalog:performance] ' + JSON.stringify({ ...report, ua }))
+  if (!rateLimited('catalog-performance-sentry', 80, 3_600_000)) captureCatalogPerformance(report, ua)
+  return c.body(null, 204)
+})
+
 app.get('/api/catalog', async (c) => {
   const session = await getSession(c)
+  const admin = !!session && isAdminUid(session.uid)
+  const restricted = canSeeRestrictedCatalog(session?.uid)
+  const missingCovers = c.req.query('missingCovers') === '1'
+  c.header('Cache-Control', 'no-store')
+  if (missingCovers && !admin) return c.json({ error: '只有管理员能筛选无封面的番剧' }, 403)
   const tags = (key: string): string[] | null => {
     const raw = c.req.query(key)
     if (!raw) return []
@@ -181,21 +212,26 @@ app.get('/api/catalog', async (c) => {
     if (!isCatalogPositionIds(ids)) return c.json({ error: '浏览位置不正确' }, 400)
     around = ids
   }
-  c.header('Cache-Control', 'no-store')
-  return c.json(listCatalog({
+  const locate = (c.req.query('locate') ?? '').trim().slice(0, 80)
+  const result = listCatalog({
     q: (c.req.query('q') ?? '').slice(0, 80),
+    locate,
     year: num('year', 0),
     sort: c.req.query('sort') === 'date' ? 'date' : 'score',
     offset: num('offset', 0),
     limit: Math.min(Math.max(num('limit', 48), 1), 96),
     adult: !!session,
-    admin: !!session && isAdminUid(session.uid),
+    admin,
+    restricted,
+    missingCovers,
+    viewerId: session?.uid,
     include,
     exclude,
     maxEps,
     finished: finished === '1',
     around,
-  }))
+  })
+  return c.json({ ...result, restrictedCatalog: restricted, ...(locate ? { locate } : {}) })
 })
 
 app.get('/api/catalog/:id/related', async c => {
@@ -203,68 +239,149 @@ app.get('/api/catalog/:id/related', async c => {
   if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: '条目编号不正确' }, 400)
   const session = await getSession(c)
   c.header('Cache-Control', 'no-store')
-  const result = relatedCatalog(id, !!session)
+  const result = relatedCatalog(id, canSeeRestrictedCatalog(session?.uid))
   return result ? c.json(result) : c.json({ error: '没有找到这部番' }, 404)
 })
 
 app.get('/api/catalog/:id/details', async (c) => {
   c.header('Cache-Control', 'no-store')
   const id = Number(c.req.param('id'))
-  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
+  if (!isCatalogAnimeId(id)) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
   const session = await getSession(c)
-  const result = getCatalogDetails(id, !!session)
+  const result = getCatalogDetails(id, canSeeRestrictedCatalog(session?.uid), session?.uid, !!session && isAdminUid(session.uid))
   if (!result.ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!result.detail) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
+  const { catalogEpisodes } = await reconcileWatchEpisodes(id, result.indexedEpisodes)
+  if (catalogEpisodes !== undefined) result.detail.item.eps = catalogEpisodes
   return c.json(result.detail)
 })
 
-async function downloadTarget(c: Context, edit = false) {
+app.get('/api/catalog/:id/shared', async c => {
+  c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const row = findSharedAnime(Number(c.req.param('id')))
+  if (!row) return c.json({ error: '没有找到这部作品' }, 404)
+  if (row.author_id !== session.uid && !isAdminUid(session.uid)) return c.json({ error: '只有发布者或管理员可以编辑公开资料' }, 403)
+  return c.json(sharedAnimeData(row))
+})
+
+app.put('/api/catalog/:id/shared', sharedAnimeBodyLimit, async c => {
+  c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  try {
+    const id = Number(c.req.param('id'))
+    const { fields, revision, cover } = await readSharedAnimeSubmission(c.req, session.uid)
+    return c.json(updateSharedAnime.immediate(id, session.uid, isAdminUid(session.uid), revision, fields, cover))
+  } catch (error) {
+    if (error instanceof SharedAnimeError) return c.json({ error: error.message }, error.status)
+    throw error
+  }
+})
+
+app.get('/api/catalog/external-watch', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const ids = configuredExternalWatchIds()
+  return c.json({ ids: canSeeRestrictedCatalog(session.uid) ? ids : ids.filter(id => !isRestrictedIndexedAnime(id)) })
+})
+
+app.get('/api/catalog/:id/external-watch/:episode', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  c.header('Referrer-Policy', 'no-referrer')
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  const id = Number(c.req.param('id'))
+  if (!Number.isSafeInteger(id) || id < 1) return c.json({ error: '作品编号不正确' }, 400)
+  if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog(session.uid)) return c.json({ error: '没有找到这部作品' }, 404)
+  const rawEpisode = c.req.param('episode')
+  const episode = rawEpisode === 'current' ? currentWatchEpisode(session.uid, id) : Number(rawEpisode)
+  if (!Number.isSafeInteger(episode) || episode < 1) return c.json({ error: '集数不正确' }, 400)
+  const url = resolveExternalWatch(id, episode)
+  if (!url) return c.html(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>暂时无法观看</title><h1>第 ${episode} 集暂无观看链接</h1><p>可以稍后再来，或在追番里调整集数</p><a href="/#/tracks">返回我的追番</a></html>`, 404)
+  return c.redirect(url, 302)
+})
+
+async function catalogSubjectTarget(c: Context, edit = false) {
   c.header('Cache-Control', 'no-store')
   const session = await getSession(c)
   const canEdit = !!session && isAdminUid(session.uid)
   if (edit && !canEdit) return session ? c.json({ error: '只有管理员能编辑' }, 403) : c.json({ error: '未登录' }, 401)
   const id = Number(c.req.param('id'))
-  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
+  if (!isCatalogAnimeId(id)) return c.json({ error: '作品编号不正确', code: 'INVALID_CATALOG_ID' }, 400)
   const season = c.req.query('season')
   if (season !== undefined && !isSeasonKey(season)) return c.json({ error: '季度不合法' }, 400)
-  const { ready, subject } = downloadSubject(id, session?.uid, season)
+  const { ready, subject, indexedEpisodes } = downloadSubject(id, session?.uid, season)
   if (!ready) return c.json({ error: '作品资料暂未就绪', code: 'CATALOG_NOT_READY' }, 409)
   if (!subject) return c.json({ error: '没有找到这部作品', code: 'CATALOG_NOT_FOUND' }, 404)
-  return { id, subject, panel: { canEdit, episodes: subject.item.eps } }
+  const manual = edit || (c.req.method === 'GET' && (c.req.query('source') ?? 'manual') === 'manual')
+  const downloadPages = manual && session && id > 0 ? officialDownloadPages(id) : undefined
+  return { id, subject, indexedEpisodes, session, season, panel: { canEdit, episodes: subject.item.eps, ...downloadPages } }
 }
 
 app.get('/api/catalog/:id/downloads', async (c) => {
-  const target = await downloadTarget(c)
-  if (target instanceof Response) return target
   const source = c.req.query('source') ?? 'manual'
+  const target = await catalogSubjectTarget(c)
+  if (target instanceof Response) return target
+  const rawKeywords = c.req.queries('keyword')
+  if (rawKeywords && source !== 'garden') return c.json({ error: '关键词搜索仅适用于 AnimeGarden' }, 400)
   if (source === 'manual') return c.json({ ...readManual(target.id), ...target.panel })
   const page = Number(c.req.query('page') ?? 1)
-  if ((source !== 'garden' && source !== 'ani') || !Number.isSafeInteger(page) || page < 1 || page > 1000 || (source === 'ani' && page !== 1)) return c.json({ error: '下载来源或页码不正确' }, 400)
+  if ((source !== 'garden' && source !== 'ani' && source !== 'mikan') || !Number.isSafeInteger(page) || page < 1 || page > 1000 || (source === 'ani' && page !== 1)) return c.json({ error: '下载来源或页码不正确' }, 400)
+  const keywords = rawKeywords && downloadKeywords(rawKeywords)
+  if (typeof keywords === 'string') return c.json({ error: keywords }, 400)
   if (rateLimited(`catalog-downloads:${clientIp(c)}`, 60, 60_000)) {
     c.header('Retry-After', '60')
     return c.json({ error: '这一分钟查询下载资源的次数已用完' }, 429)
   }
-  return c.json(await findDownloads(target.subject, source, page))
+  return c.json(await findDownloads(target.subject, source, page, keywords && { keywords, allowCandidates: !!target.session }))
 })
 
 // 管理员手改卡片：中文名、标签、封面。改的是全站共用的目录，不是某个用户自己的追番
-const catalogAdmin = async (c: Context): Promise<number | Response> => {
+const catalogAdmin = async (c: Context): Promise<{ id: number; uid: number } | Response> => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
   if (!isAdminUid(session.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
   const id = Number(c.req.param('id'))
-  return Number.isSafeInteger(id) && id > 0 ? id : c.json({ error: 'bgmId 不合法' }, 400)
+  return Number.isSafeInteger(id) && id > 0 ? { id, uid: session.uid } : c.json({ error: 'bgmId 不合法' }, 400)
 }
 const catalogEditFailed = (c: Context, error: unknown): Response => {
-  if (error instanceof CatalogEditError) return c.json({ error: error.message }, error.status)
+  if (error instanceof CatalogEditError) return c.json({ error: error.message, code: error.code }, error.status)
   throw error
 }
 
-app.put('/api/catalog/:id/downloads', async (c) => {
-  const target = await downloadTarget(c, true)
+app.get('/api/catalog/:id/external-watch', async (c) => {
+  const target = await catalogSubjectTarget(c, true)
+  if (target instanceof Response) return target
+  const review = await reconcileWatchEpisodes(target.id, target.indexedEpisodes)
+  return c.json({ ...readExternalWatch(target.id, target.subject.item.eps), ...review })
+})
+
+app.put('/api/catalog/:id/external-watch', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ error: '链接内容太多' }, 413) }), async (c) => {
+  const target = await catalogSubjectTarget(c, true)
   if (target instanceof Response) return target
   const body: unknown = await c.req.json().catch(() => null)
-  try { return c.json({ ...saveManual(target.id, target.panel.episodes, body), ...target.panel }) }
+  try {
+    if (!target.session || !isAdminUid(target.session.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
+    const { item } = target.subject
+    const saved = saveExternalWatch(target.id, body, target.session.uid, item.nameCn || item.name || '番剧', target.panel.episodes)
+    return c.json({ ...saved, ...await reconcileWatchEpisodes(target.id, target.indexedEpisodes, true) })
+  }
+  catch (error) {
+    if (error instanceof ExternalWatchError) return c.json({ error: error.message }, error.status)
+    throw error
+  }
+})
+
+app.put('/api/catalog/:id/downloads', bodyLimit({ maxSize: 1024 * 1024, onError: c => c.json({ error: '链接内容太多' }, 413) }), async (c) => {
+  const target = await catalogSubjectTarget(c, true)
+  if (target instanceof Response) return target
+  const body: unknown = await c.req.json().catch(() => null)
+  if (!target.session || !isAdminUid(target.session.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
+  const { item } = target.subject
+  try { return c.json({ ...saveManual(target.id, target.panel.episodes, body, target.session.uid, item.nameCn || item.name || '番剧'), ...target.panel }) }
   catch (error) {
     if (error instanceof DownloadEditError) return c.json({ error: error.message }, error.status)
     throw error
@@ -272,67 +389,96 @@ app.put('/api/catalog/:id/downloads', async (c) => {
 })
 
 // 快捷题材的显示 / 隐藏：要注册在 /api/catalog/:id 之前，否则 genres 会被当成 bgmId
-const genreAdmin = async (c: Context): Promise<Response | null> => {
+const genreAdmin = async (c: Context): Promise<number | Response> => {
   const session = await getSession(c)
   if (!session) return c.json({ error: '未登录' }, 401)
-  return isAdminUid(session.uid) ? null : c.json({ error: '只有管理员能编辑' }, 403)
+  return isAdminUid(session.uid) ? session.uid : c.json({ error: '只有管理员能编辑' }, 403)
 }
 app.get('/api/catalog/genres', async (c) => {
-  const denied = await genreAdmin(c)
-  if (denied) return denied
+  const actor = await genreAdmin(c)
+  if (actor instanceof Response) return actor
   return c.json({ genres: listGenresForAdmin() })
 })
 app.put('/api/catalog/genres', async (c) => {
-  const denied = await genreAdmin(c)
-  if (denied) return denied
+  const actor = await genreAdmin(c)
+  if (actor instanceof Response) return actor
   const body = await c.req.json().catch(() => null) as { genres?: unknown } | null
-  try { saveGenreVisibility(body?.genres) } catch (error) { return catalogEditFailed(c, error) }
+  if (!isAdminUid(actor)) return c.json({ error: '只有管理员能编辑' }, 403)
+  try { saveGenreVisibility(body?.genres, actor) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ genres: listGenresForAdmin() })
 })
 
 app.put('/api/catalog/:id', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id } = target
   const body = await c.req.json().catch(() => null) as { nameCn?: unknown; tags?: unknown } | null
   if (!body) return c.json({ error: '请求格式不对' }, 400)
-  try { saveCatalogText(id, { nameCn: body.nameCn, tags: body.tags }) } catch (error) { return catalogEditFailed(c, error) }
+  if (!isAdminUid(target.uid)) return c.json({ error: '只有管理员能编辑' }, 403)
+  try { saveCatalogText(id, { nameCn: body.nameCn, tags: body.tags }, target.uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 
 app.post('/api/catalog/:id/cover', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id, uid } = target
   const file = (await c.req.parseBody().catch(() => null))?.file
   if (!(file instanceof File)) return c.json({ error: '没有收到图片' }, 400)
-  try { await saveCatalogCover(id, file) } catch (error) { return catalogEditFailed(c, error) }
+  try { await saveCatalogCover(id, file, uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 
 app.put('/api/catalog/:id/cover', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id, uid } = target
   const body = await c.req.json().catch(() => null) as { url?: unknown } | null
-  try { await saveCatalogCoverUrl(id, body?.url) } catch (error) { return catalogEditFailed(c, error) }
+  try { await saveCatalogCoverUrl(id, body?.url, uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 
 app.delete('/api/catalog/:id/cover', async (c) => {
-  const id = await catalogAdmin(c)
-  if (id instanceof Response) return id
-  await clearCatalogCover(id)
+  const target = await catalogAdmin(c)
+  if (target instanceof Response) return target
+  const { id, uid } = target
+  try { await clearCatalogCover(id, uid) } catch (error) { return catalogEditFailed(c, error) }
   return c.json({ item: getCatalogItem(id) })
 })
 
-// R18 条目的手动封面同样只给登录用户
+// 手动封面沿用条目的可见权限
 app.get('/api/catalog/:id/cover-file', async (c) => {
   const id = Number(c.req.param('id'))
-  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: 'bgmId 不合法' }, 400)
-  if (isAdultEntry(id) && !(await getSession(c))) return c.json({ error: '没有封面' }, 404)
-  const cover = await readCatalogCover(id)
+  if (!isCatalogAnimeId(id)) return c.json({ error: 'bgmId 不合法' }, 400)
+  if (isSharedAnimeId(id)) {
+    c.header('Cache-Control', 'private, no-cache')
+    const cover = readSharedAnimeCover(id, !!(await getSession(c)), c.req.header('If-None-Match'))
+    if (!cover) return c.json({ error: '没有封面' }, 404)
+    c.header('ETag', `"${cover.revision}"`)
+    if (cover.bytes === null) return c.body(null, 304)
+    c.header('Content-Type', cover.mime)
+    return c.body(cover.bytes)
+  }
+  const publicCover = isPublicIndexedAnime(id)
+  if (!publicCover) {
+    c.header('Cache-Control', 'private, no-store')
+    const session = await getSession(c)
+    if (!canSeeRestrictedCatalog(session?.uid)) {
+      const reason = session ? 'denied' : 'no-session'
+      if (!rateLimited('cover-access', 12, 60_000) && !rateLimited('cover-access:' + reason + ':' + id, 1, 60_000)) {
+        console.info('[catalog:cover]', { source: 'file', id, stage: reason, status: 404 })
+      }
+      return c.json({ error: '没有封面' }, 404)
+    }
+  }
+  let cover
+  try { cover = await readCatalogCover(id) } catch {
+    c.header('Cache-Control', 'private, no-store')
+    return c.json({ error: '封面来源暂时不可用' }, 502)
+  }
   if (!cover) return c.json({ error: '没有封面' }, 404)
   c.header('Content-Type', cover.mime)
-  // 地址带 ?v=<修改时间>，换图就是新地址，可以放心长缓存；private 是因为 R18 那批要登录才给
-  c.header('Cache-Control', 'private, max-age=604800')
+  if (publicCover) c.header('Cache-Control', 'private, max-age=604800')
   return c.body(new Uint8Array(cover.bytes))
 })
 
@@ -346,43 +492,50 @@ app.get('/api/search', async (c) => {
   const onlineRequested = c.req.query('mode') === 'online' || c.req.query('online') === '1'
   const st = indexStatus()
   c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  const adult = !!session
+  const restricted = canSeeRestrictedCatalog(session?.uid)
+  const shared = q.trim() ? searchSharedAnime(q, 30, adult).map(hit => ({ ...hit, cover: sharedAnimeCoverUrl(hit.bgmId) })) : []
+  const ready = st.ready || sharedAnimeCount(adult) > 0
 
   // 在线搜索是独立入口：索引缺失、过期或已有本地结果都不影响用户主动去 BGM 查最新条目。
   if (onlineRequested) {
-    const base = { ready: st.ready, total: st.count, builtAt: st.builtAt }
+    const base = { ready, total: st.count, builtAt: st.builtAt }
     if (!q.trim()) return c.json({ ...base, source: 'online', data: [] })
     const online = await searchOnline(q)
-    done('online', online.hits.length)
-    return c.json({ ...base, source: 'online', data: online.hits, onlineError: online.error })
+    const hits = restricted ? online.hits : online.hits.filter(hit => !isRestrictedIndexedAnime(hit.bgmId))
+    done('online', hits.length)
+    return c.json({ ...base, source: 'online', data: [...hits, ...shared], onlineError: online.error })
   }
 
   if (!st.ready) {
     const hostname = new URL(c.req.url).hostname
     const localRequest = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
-    if (process.env.NODE_ENV !== 'production' && localRequest) {
+    if (!shared.length && process.env.NODE_ENV !== 'production' && localRequest) {
       const deployed = await searchFromDeployedWeb(q)
       if (deployed) {
         done('dev-deployed', Array.isArray(deployed.data) ? deployed.data.length : 0)
         return c.json(deployed)
       }
     }
-    done('not-ready', 0)
-    return c.json({ ready: false, data: [] })
+    done(ready ? 'local' : 'not-ready', shared.length)
+    return c.json({ ready, data: shared, source: 'local' })
   }
   // builtAt/total 是给运维看的：q 传空就只回这两个数，等于一个「索引同步到哪天了」的健康检查
   const base = { ready: true, total: st.count, builtAt: st.builtAt }
-  const local = searchAnime(q, 30)
+  const local = searchAnime(q, 30, 0, undefined, restricted)
   if (local.length || !q.trim()) {
-    done('local', local.length)
-    return c.json({ ...base, source: 'local', data: local })
+    done('local', local.length + shared.length)
+    return c.json({ ...base, source: 'local', data: [...local, ...shared] })
   }
-  const learned = searchAdditions(q, 30)
+  const additions = searchAdditions(q, 30)
+  const learned = restricted ? additions : additions.filter(hit => !isRestrictedIndexedAnime(hit.bgmId))
   if (learned.length) {
-    done('learned', learned.length)
-    return c.json({ ...base, source: 'learned', data: learned })
+    done('learned', learned.length + shared.length)
+    return c.json({ ...base, source: 'learned', data: [...learned, ...shared] })
   }
-  done('local', 0)
-  return c.json({ ...base, source: 'local', data: [] })
+  done('local', shared.length)
+  return c.json({ ...base, source: 'local', data: shared })
 })
 
 // 快慢搜索都记录 DOM 提交耗时；浏览器时钟只和同端日志关联，不能直接减服务端时间。
@@ -422,6 +575,13 @@ app.post('/api/request-log', async (c) => {
   return c.body(null, 204)
 })
 
+function calendarDownloads(days: CalendarWeekday[]) {
+  return days.map(day => ({
+    ...day,
+    items: day.items.map(item => isRestrictedIndexedAnime(item.id) ? { ...item, downloadBlocked: true } : item),
+  }))
+}
+
 app.get('/api/calendar', async (c) => {
   const force = c.req.query('force') === '1'
   try {
@@ -429,7 +589,7 @@ app.get('/api/calendar', async (c) => {
     // 边缘缓存 1 天、过期后 7 天内后台再验 —— 周期表一季度才变，对缓存极友好，
     // 也进一步减轻对 BGM 的请求压力。
     c.header('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800')
-    return c.json(result)
+    return c.json({ ...result, data: calendarDownloads(result.data) })
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知错误'
     return c.json({ error: message }, 502)
@@ -459,7 +619,7 @@ app.get('/api/calendar/seasons/:key', async (c) => {
   }
   if (!snapshot) return c.json({ error: '这个季度还没有周历记录' }, 404)
   c.header('Cache-Control', current ? 'public, max-age=300' : 'public, max-age=86400')
-  return c.json({ key, data: snapshot.data, updatedAt: snapshot.updatedAt, current, derived: snapshot.derived })
+  return c.json({ key, data: calendarDownloads(snapshot.data), updatedAt: snapshot.updatedAt, current, derived: snapshot.derived })
 })
 
 // 封面代理 —— BGM 图床 lain.bgm.tv 在国内被墙，国内免魔法用户浏览器直连拿不到（实测大陆机 curl
@@ -479,6 +639,7 @@ app.get('/api/subject-cover/:id', async (c) => {
   const id = Number(c.req.param('id'))
   if (!Number.isSafeInteger(id) || id <= 0) return c.text('invalid subject', 400)
   c.header('Cache-Control', 'no-store')
+  if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog((await getSession(c))?.uid)) return c.text('no cover', 404)
   const cached = subjectCovers.get(id)
   if (cached && Date.now() - cached.at < 3600_000) return c.redirect(cached.path)
   let request = subjectCoverRequests.get(id)
@@ -533,7 +694,7 @@ app.get('/api/cover/*', async (c) => {
     console.warn(`[cover] 代取失败 ${path}:`, error instanceof Error ? error.message : error)
     c.header('Cache-Control', 'no-store')
     const status = error instanceof CoverError ? error.status : 502
-    return c.text(error instanceof CoverError ? error.message : 'fetch failed', status as 502 | 503)
+    return c.text(error instanceof CoverError ? error.message : 'fetch failed', status as 404 | 502 | 503)
   }
 })
 

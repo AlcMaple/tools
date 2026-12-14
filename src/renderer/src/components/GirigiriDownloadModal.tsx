@@ -54,7 +54,6 @@ export function GirigiriDownloadConfigModal({
       title={watchInfo.title || card.title}
       subtitle={`${sources[0]?.episodes.length ?? 0} Episodes · Girigiri · HLS`}
       sources={options}
-      footerNote="Each episode uses Playwright to capture the stream link — download may take longer than Xifan."
       onClose={onClose}
       onStart={handleStart}
     />

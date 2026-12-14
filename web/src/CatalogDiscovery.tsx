@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 import { useEffect, useRef, useState } from 'react'
 import { fetchCatalogGenres, saveCatalogGenres, type CatalogGenre } from './api'
 import './styles/catalog-discovery.css'
@@ -84,7 +85,9 @@ function GenreManager({ onSaved }: { onSaved: () => void }): JSX.Element {
 
   const visible = (row: CatalogGenre): boolean => draft.get(row.tag) ?? row.visible
   const changed = rows ? rows.filter(row => draft.has(row.tag) && draft.get(row.tag) !== row.visible) : []
-  const save = (): void => {
+  const save = async (): Promise<void> => {
+    const summary = changed.map(row => (visible(row) ? '显示：' : '隐藏：') + row.tag)
+    if (state.busy || !changed.length || !await ask(`调整全站 ${changed.length} 个题材入口？`, summary.join('\n'), '保存题材', false)) return
     setState({ busy: true, note: '', err: false })
     saveCatalogGenres(changed.map(row => ({ tag: row.tag, visible: visible(row) })))
       .then(next => { setRows(next); setDraft(new Map()); setState({ busy: false, note: '已保存', err: false }); onSaved() })
@@ -99,7 +102,7 @@ function GenreManager({ onSaved }: { onSaved: () => void }): JSX.Element {
     {rows && <ul className="genre-manager-list">
       {rows.map(row => <li key={row.tag}>
         <label className={visible(row) ? '' : 'is-hidden'}>
-          <input type="checkbox" checked={visible(row)} onChange={event => { setDraft(prev => new Map(prev).set(row.tag, event.target.checked)); setState({ busy: false, note: '', err: false }) }} />
+          <input type="checkbox" disabled={state.busy} checked={visible(row)} onChange={event => { setDraft(prev => new Map(prev).set(row.tag, event.target.checked)); setState({ busy: false, note: '', err: false }) }} />
           <span className="genre-manager-tag">{row.tag}</span>
           <span className="genre-manager-num">{row.count.toLocaleString()}</span>
         </label>

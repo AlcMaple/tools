@@ -1,3 +1,4 @@
+import { zipSync } from 'fflate'
 import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -31,6 +32,24 @@ const uploadSourceMaps = (command: string): boolean => command === 'build' && Bo
 // node_modules 出，构建时原样产出到 dist/pdfjs/cmaps/，版本永远跟着 pdfjs-dist 走。
 const resolvePackage = createRequire(import.meta.url).resolve
 const CMAP_DIR = join(dirname(resolvePackage('pdfjs-dist/package.json')), 'cmaps')
+function episodeHelperZip(): Uint8Array {
+  const read = (name: string) => readFileSync(new URL('./episode-helper/' + name, import.meta.url))
+  return zipSync({ 'manifest.json': read('manifest.json'), 'worker.js': read('worker.js') })
+}
+
+const episodeHelper: Plugin = {
+  name: 'maple-episode-helper',
+  configureServer(server) {
+    server.middlewares.use('/episode-helper.zip', (_req, res) => {
+      res.setHeader('Content-Type', 'application/zip')
+      res.end(episodeHelperZip())
+    })
+  },
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'episode-helper.zip', source: episodeHelperZip() })
+  },
+}
+
 const pdfCmaps: Plugin = {
   name: 'maple-pdfjs-cmaps',
   configureServer(server) {
@@ -79,18 +98,33 @@ const archiveAssets: Plugin = {
   },
 }
 
+const localDevelopmentAccount: Plugin = {
+  name: 'maple-local-development-account',
+  apply: 'serve',
+  async configureServer(server) {
+    const { mode, server: { host } } = server.config
+    if (mode !== 'development' || process.env.NODE_ENV !== 'development' || process.env.VERCEL) return
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return
+
+    const { seedLocalDevelopmentAccount } = await server.ssrLoadModule('/server/auth.ts') as typeof import('./server/auth')
+    await seedLocalDevelopmentAccount()
+  },
+}
+
 export default defineConfig(({ command }) => ({
   define: {__AGENT_CLIENT_RELEASE__: JSON.stringify(agentRelease.codeHash)},
   // dev 默认只监听 `[::1]`，把 localhost 解析成 127.0.0.1 的外部程序（NDM 之类下载管理器）连不上。
   // 钉死 IPv4 回环：浏览器访问 localhost 会 v6/v4 都试、自动落到 v4；不用 `::`/`0.0.0.0`，那会对局域网开放。
   server: {
-    host: '127.0.0.1', port: 5173,
+    host: '127.0.0.1', port: 5174, strictPort: true,
     // workspace 自动探测会放行整个仓库；开发服务只需要 web 和共享依赖
     fs: { allow: [fileURLToPath(new URL('.', import.meta.url)), fileURLToPath(new URL('../node_modules', import.meta.url))] },
   },
   plugins: [
     react(),
+    localDevelopmentAccount,
     pdfCmaps,
+    episodeHelper,
     archiveAssets,
     {
       name: 'maple-production-security-meta',
@@ -120,6 +154,14 @@ export default defineConfig(({ command }) => ({
       : []),
   ],
   build: {
+    // React 运行时随首屏加载，独立缓存后业务更新无需重新下载它
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'react-runtime', test: /[\/]node_modules[\/](?:react|react-dom|scheduler)[\/]/ }],
+        },
+      },
+    },
     // 只有要上传时才产出 map；否则保持关闭，dist 里根本不出现 .map。
     sourcemap: uploadSourceMaps(command) ? 'hidden' : false,
     // 字体一律产出成独立文件，**不许内联成 data: URI**。

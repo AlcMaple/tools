@@ -17,8 +17,8 @@ export const STAMP_CLS: Record<TrackStatus, string> = { plan: 'st-silver', consi
 
 export const allTagsOf = (t: Track): string[] => [...t.bgmTags, ...t.userTags]
 
-export function trackCoverImageProps(t: Pick<Track, 'bgmId' | 'cover' | 'coverRevision'>, ownerId: number | undefined): ReturnType<typeof coverImageProps> {
-  const image = coverImageProps(t.cover, t.bgmId)
+export function trackCoverImageProps(t: Pick<Track, 'bgmId' | 'cover' | 'publicCover' | 'coverRevision'>, ownerId: number | undefined): ReturnType<typeof coverImageProps> {
+  const image = coverImageProps(t.cover || t.publicCover || '', t.bgmId)
   if (image.src !== '/api/tracks/' + t.bgmId + '/cover-file') return image
   if (ownerId == null || !Number.isSafeInteger(ownerId) || ownerId <= 0) return { src: '' }
   // 旧固定地址可能仍在浏览器缓存，展示地址区分账号与封面版本，原始同步路径保持不变

@@ -183,7 +183,7 @@
   position: fixed;
   z-index: 60;
   right: 30px;
-  bottom: 104px;
+  bottom: calc(104px + var(--agent-intro-space, 0px));
   padding: 0;
   border: 0;
   background: none;
@@ -194,6 +194,16 @@
 .sketch-dock.on { visibility: visible; pointer-events: auto; }
 .sketch-dock .sketch-sheet { --lift: 12px; width: 104px; height: 124px; transform: none; }
 .sketch-dock .sketch-sign { right: auto; left: 50%; bottom: -22px; transform: translateX(-50%) rotate(-3deg); font-size: 12px; }
+.sketch-dock-arrow {
+  position: absolute;
+  bottom: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--teal);
+}
+@media (min-width: 961px) and (hover: hover) {
+  .shell:has(.sketch-dock.on) ~ .page-fabs .back-to-top { display: none; }
+}
 
 /* 画稿和它的动画只属于 PC：≤960px（与顶栏 / 底部标签栏同一条分界线）或没有 hover 的设备（手机 / 平板，含横屏 iPad）不出现 */
 @media (max-width: 960px), (hover: none) {

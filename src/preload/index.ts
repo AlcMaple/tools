@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopAccountScope, DesktopCredentials, DesktopRegistration } from '../../web/shared/desktop-library'
 
 contextBridge.exposeInMainWorld('versions', {
   node: () => process.versions.node,
@@ -60,6 +61,7 @@ contextBridge.exposeInMainWorld('systemApi', {
   getDiskFree: () => ipcRenderer.invoke('system:disk-free'),
   // 离开播放页时收掉在线播放的缓冲(mp4 后台顺序流 + HLS 分片预取)。一次性通知,用 send。
   releaseMedia: () => ipcRenderer.send('media:release'),
+  getMediaFailure: (url: string, xifan = false) => ipcRenderer.invoke('media:failure', url, xifan),
   pickFolder: () => ipcRenderer.invoke('system:pick-folder'),
   /** 系统默认下载目录 —— 用户没配保存路径时所有下载器都静默落到这里,设置页要显示实际生效的路径。 */
   getDefaultDownloadsPath: () => ipcRenderer.invoke('system:default-downloads'),
@@ -88,6 +90,7 @@ contextBridge.exposeInMainWorld('systemApi', {
   logError: (scope: string, message: string) => ipcRenderer.invoke('log:error', scope, message),
   // 性能探子数据,落到同一个 main.log(tag=perf)。
   logPerf: (message: string) => ipcRenderer.invoke('log:perf', message),
+  logPlayback: (message: string, level?: 'info' | 'warn') => ipcRenderer.send('log:playback', message, level),
   // 打开日志目录(设置→关于)。
   openLogDir: () => ipcRenderer.invoke('log:open-dir'),
 })
@@ -96,11 +99,9 @@ contextBridge.exposeInMainWorld('girigiriApi', {
   getCaptcha: () => ipcRenderer.invoke('girigiri:captcha'),
   verifyCaptcha: (code: string) => ipcRenderer.invoke('girigiri:verify', code),
   search: (keyword: string) => ipcRenderer.invoke('girigiri:search', keyword),
-  getWatch: (playUrl: string, preferCache?: boolean) =>
-    ipcRenderer.invoke('girigiri:watch', playUrl, preferCache),
-  // 在线播放:逐集播放地址缓存 24h(与稀饭同一套做法);video 已报错时传 true 强制回源刷新一次。
-  resolveEpUrl: (epPageUrl: string, forceRefresh?: boolean) =>
-    ipcRenderer.invoke('girigiri:resolve-ep-url', epPageUrl, forceRefresh),
+  getWatch: (playUrl: string) => ipcRenderer.invoke('girigiri:watch', playUrl),
+  resolveEpUrl: (epPageUrl: string, forceRefresh?: boolean, episode?: number) =>
+    ipcRenderer.invoke('girigiri:resolve-ep-url', epPageUrl, forceRefresh, episode),
   startDownload: (
     title: string,
     epList: { idx: number; name: string; url: string }[],
@@ -128,6 +129,7 @@ contextBridge.exposeInMainWorld('girigiriApi', {
 })
 
 contextBridge.exposeInMainWorld('xifanApi', {
+  playbackCooldown: () => ipcRenderer.invoke('xifan:playback-cooldown'),
   getCaptcha: () => ipcRenderer.invoke('xifan:captcha'),
   verifyCaptcha: (code: string) => ipcRenderer.invoke('xifan:verify', code),
   // 账号登录:登录态(cookie)存主进程 xifanSession,UI 只拿一个布尔。
@@ -376,26 +378,33 @@ contextBridge.exposeInMainWorld('updaterApi', {
   },
 })
 
-contextBridge.exposeInMainWorld('webdavApi', {
-  getConfig: () => ipcRenderer.invoke('webdav:get-config'),
-  saveConfig: (config: { account: string; appPassword: string; remotePath: string }) =>
-    ipcRenderer.invoke('webdav:save-config', config),
-  test: () => ipcRenderer.invoke('webdav:test'),
-  /**
-   * 把一份 JSON 推到该类别对应的远端文件。每一类各有自己的 rev 和冲突检测,
-   * 各个页面只推自己那一类。
-   */
-  push: (kind: 'homework' | 'anime' | 'miaoyu', jsonStr: string) => ipcRenderer.invoke('webdav:push', kind, jsonStr),
-  pull: (kind: 'homework' | 'anime' | 'miaoyu') => ipcRenderer.invoke('webdav:pull', kind),
+contextBridge.exposeInMainWorld('desktopLibraryApi', {
+  onAccountChanged: (listener: () => void) => {
+    const handler = (): void => listener()
+    ipcRenderer.on('desktop-library:account-changed', handler)
+    return () => ipcRenderer.removeListener('desktop-library:account-changed', handler)
+  },
+  load: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:load', owner),
+  save: (owner: DesktopAccountScope, journal: unknown) => ipcRenderer.invoke('desktop-library:save', owner, journal),
+  installedSource: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:installed-source', owner),
+  judgeSummary: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:judge-summary', owner),
+  claim: (owner: DesktopAccountScope) => ipcRenderer.invoke('desktop-library:claim', owner),
+  backup: (owner: DesktopAccountScope, sources: unknown, localImages: string[], webImages: string[], covers: [string, string][], selectedCovers: [string, string][]) =>
+    ipcRenderer.invoke('desktop-library:backup', owner, sources, localImages, webImages, covers, selectedCovers),
+  snapshot: (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => ipcRenderer.invoke('desktop-library:snapshot', owner, version),
+  write: (owner: DesktopAccountScope, batch: unknown) => ipcRenderer.invoke('desktop-library:write', owner, batch),
+  image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get') =>
+    ipcRenderer.invoke('desktop-library:image', owner, name, action),
+  uploadLegacyCover: (owner: DesktopAccountScope, trackId: string, name: string) =>
+    ipcRenderer.invoke('desktop-library:upload-legacy-cover', owner, trackId, name),
 })
 
 contextBridge.exposeInMainWorld('webAccountApi', {
   status: () => ipcRenderer.invoke('web-account:status'),
-  login: (input: { username: string; password: string }) => ipcRenderer.invoke('web-account:login', input),
+  login: (input: DesktopCredentials) => ipcRenderer.invoke('web-account:login', input),
+  register: (input: DesktopRegistration) => ipcRenderer.invoke('web-account:register', input),
   logout: () => ipcRenderer.invoke('web-account:logout'),
-  pullTracks: () => ipcRenderer.invoke('web-account:pull-tracks'),
-  pushTracks: (input: { baseRev: number; force?: boolean; data: unknown[] }) =>
-    ipcRenderer.invoke('web-account:push-tracks', input),
+  trackCover: (reference: string) => ipcRenderer.invoke('web-account:track-cover', reference),
 })
 
 contextBridge.exposeInMainWorld('miaoyuApi', {
@@ -404,12 +413,6 @@ contextBridge.exposeInMainWorld('miaoyuApi', {
   /** 存一张图（data URL），主进程按内容 sha1 去重落盘，返回 {hash, ext}。 */
   saveImage: (dataUrl: string) =>
     ipcRenderer.invoke('miaoyu:save-image', dataUrl) as Promise<{ hash: string; ext: string }>,
-  /** 坚果云同步：把一批图片（`hash.ext`）读成 base64，塞进同步 blob。 */
-  exportImages: (names: string[]) =>
-    ipcRenderer.invoke('miaoyu:export-images', names) as Promise<Record<string, string>>,
-  /** 坚果云同步：把 blob 里的 base64 图片写回本地（按文件名跳过已存在），返回写入张数。 */
-  importImages: (map: Record<string, string>) =>
-    ipcRenderer.invoke('miaoyu:import-images', map) as Promise<number>,
 })
 
 contextBridge.exposeInMainWorld('orderJudgeApi', {

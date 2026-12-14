@@ -4,6 +4,7 @@ import { auth, useAuth } from './auth'
 import { requestAnimeWatch } from './FindAnime'
 import { runTrackMutation } from './tracksSync'
 import { Ic } from './SketchIcon'
+import { externalWatchHref, useExternalWatch } from './externalWatch'
 
 export function PublicAnimeActions({ bgmId, source }: { bgmId: number; source: CommunityActionSource }): JSX.Element | null {
   const { user } = useAuth()
@@ -15,6 +16,7 @@ function ActionButtons({ bgmId, source, user }: { bgmId: number; source: Communi
   const [busy, setBusy] = useState<'watch' | 'plan' | null>(null)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
+  const external = useExternalWatch()
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => { request.current?.abort() }, [])
   const run = async (action: 'watch' | 'plan'): Promise<void> => {
@@ -49,7 +51,8 @@ function ActionButtons({ bgmId, source, user }: { bgmId: number; source: Communi
     }
   }
   return <div className="public-anime-actions">
-    <button type="button" className="btn btn-sm" disabled={busy === 'plan'} onClick={() => { void run('watch') }}><Ic name="play" cls="ic ic-sm" />{busy === 'watch' ? '取消' : user ? '观看' : '登录后观看'}</button>
+    {user && external.phase === 'ready' && external.ids.has(bgmId) ? <a className="btn btn-sm" href={externalWatchHref(bgmId, 'current')} target="_blank" rel="noreferrer"><Ic name="play" cls="ic ic-sm" />观看</a> :
+      <button type="button" className="btn btn-sm" disabled={busy === 'plan' || (!!user && external.phase === 'loading')} onClick={() => { if (external.phase === 'error') { setError(external.error); external.retry() } else void run('watch') }}><Ic name="play" cls="ic ic-sm" />{busy === 'watch' ? '取消' : user && external.phase === 'error' ? '重新读取' : user ? '观看' : '登录后观看'}</button>}
     {user && <button type="button" className="btn btn-sm btn-ghost" disabled={saved || busy !== null} onClick={() => { void run('plan') }}>{busy === 'plan' ? '处理中' : saved ? '已在追番' : '加入想看'}</button>}
     {error && <p className="public-anime-action-error" role="alert">{error}</p>}
   </div>

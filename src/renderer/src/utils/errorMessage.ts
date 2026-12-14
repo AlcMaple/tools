@@ -1,3 +1,5 @@
+import { describeUpstreamMediaFailure, type UpstreamMediaFailure } from '../../../shared/playback-status'
+
 /**
  * 把原始错误(通常来自 IPC / 网络)翻译成给用户看的 title(出了什么事)+ hint(谁的锅、怎么办)
  * + raw(原文,小字显示供排查)。
@@ -24,10 +26,49 @@ function unwrap(raw: string): string {
   return raw.replace(/^Error:\s*/i, '').replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '')
 }
 
+export class XifanMediaError extends Error {
+  constructor(readonly line: string | undefined, readonly failure: UpstreamMediaFailure | null, playerError: string) {
+    super(failure ? describeUpstreamMediaFailure(failure) : playerError)
+  }
+}
+
+function friendlyXifanMediaError(error: XifanMediaError): FriendlyError {
+  const raw = error.message
+  const failure = error.failure
+  const line = error.line ? `「${error.line}」` : '当前线路'
+  const action = '可切换线路或稍后重试'
+  if (!failure) return { title: '稀饭本集加载失败', hint: `${line}暂时无法播放，${action}`, raw }
+  if (failure.kind === 'http') {
+    let title = '稀饭源站媒体请求失败'
+    if (failure.status >= 500) title = '稀饭源站线路异常'
+    if (failure.status === 401 || failure.status === 403) title = '稀饭源站拒绝播放'
+    if (failure.status === 404 || failure.status === 410) title = '稀饭源站找不到本集媒体'
+    return { title, hint: `${line}的媒体服务器返回 HTTP ${failure.status}，${action}`, raw }
+  }
+
+  let reason = '的媒体节点连接失败'
+  if (failure.phase === 'body') reason = '的媒体传输中断'
+  else if (failure.status === 504 || failure.reason.includes('ERR_TIMED_OUT')) reason = '的媒体服务器响应超时'
+  else if (/ERR_CONNECTION_(?:CLOSED|RESET)|ERR_SSL_/.test(failure.reason)) reason = '的媒体连接中断'
+  return { title: '稀饭源站线路异常', hint: `${line}${reason}，${action}`, raw }
+}
+
 export function friendlyError(err: unknown): FriendlyError {
+  if (err instanceof XifanMediaError) return friendlyXifanMediaError(err)
   const raw = err instanceof Error ? err.message : String(err)
   const msg = unwrap(raw)
   const lower = msg.toLowerCase()
+
+  if (msg === '稀饭暂无可播放集数') {
+    return { title: msg, hint: '可以切换其他播放源', raw: msg }
+  }
+  if (msg.startsWith('稀饭这条线路尚未提供')) {
+    return {
+      title: '这条稀饭线路暂缺本集',
+      hint: '可以选择其他线路或播放已提供的集数',
+      raw: msg,
+    }
+  }
 
   // 各站适配器在「站点不可达 / 结构变了」时打的标记。必须排在通用分类**之前**匹配。
   if (msg.startsWith('AOWU_UNREACHABLE')) {
@@ -278,7 +319,22 @@ export function friendlyError(err: unknown): FriendlyError {
       }
       return { title: '服务器异常', hint: `网站暂时有问题（HTTP ${code}），不是你的操作问题`, raw: msg }
     }
-    if (code === 429) return { title: '请求太频繁', hint: '被网站限流了，歇一会儿再试', raw: msg }
+    if (code === 429) {
+      const coolingDown = msg.startsWith('稀饭') && msg.includes('仍在冷却')
+      const waitSeconds = Number(/\bRetry-After (\d+)s\b/.exec(msg)?.[1])
+      let wait = ''
+      if (Number.isSafeInteger(waitSeconds)) {
+        const minutes = Math.floor(waitSeconds / 60)
+        const seconds = waitSeconds % 60
+        if (minutes === 0) wait = `${seconds} 秒`
+        else wait = seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`
+      }
+      return {
+        title: coolingDown ? '稀饭限流等待中' : msg.startsWith('稀饭') ? '稀饭限制了请求' : '请求太频繁',
+        hint: wait ? `${coolingDown ? '再等' : '站点建议等待'} ${wait}后再试（HTTP 429）` : '被网站限流了，歇一会儿再试',
+        raw: msg,
+      }
+    }
     if (code === 403) return { title: '被网站拒绝', hint: '网站拒绝访问（HTTP 403），可能需要刷新验证码或换个时间再试', raw: msg }
     if (code === 404) return { title: '找不到资源', hint: '这个条目在网站上可能已被删除或链接变了', raw: msg }
     return { title: '网站返回错误', hint: `HTTP ${code}，通常是网站那边的问题`, raw: msg }

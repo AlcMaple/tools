@@ -1,3 +1,4 @@
+import { ask } from '../ConfirmAction'
 import { useEffect, useRef, useState } from 'react'
 import type { BgmImportStatus } from '../api'
 import { Ic, Spinner } from '../SketchIcon'
@@ -46,6 +47,7 @@ export function BgmImportModal({
       return
     }
 
+    if (busy || !await ask('从 Bangumi 导入追番？', `将导入「${userId}」的收藏，已有追番的标题、进度、状态和封面可能被覆盖，自定义标签和播放绑定会保留`, '开始导入', false)) return
     setView('running')
     setStatus(emptyImportStatus())
     try {

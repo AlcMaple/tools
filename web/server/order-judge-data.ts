@@ -171,12 +171,12 @@ export class JudgeData {
   learned(): Record<ClientType, Calibration> {
     if (this.pooled && this.pooled.version === this.poolVersion && Date.now() - this.pooled.at < 600_000) return this.pooled.value
     const rows = this.database.prepare(`
-      SELECT p.id AS pid, v.n, v.at, v.brief, v.quote FROM order_judge_versions v
-      JOIN (SELECT id FROM order_judge_projects ORDER BY updated_at DESC LIMIT ?) p ON p.id = v.project_id
-      ORDER BY v.project_id, v.n`).all(CALIBRATION_PROJECTS * 20) as { pid: string; n: number; at: number; brief: string; quote: string }[]
-    const byProject = new Map<string, { title: string; versions: { n: number; at: number; brief: Brief; quote: ReturnType<typeof normalizeQuote> }[] }>()
+      SELECT p.id AS pid, p.updated_at AS updatedAt, v.n, v.at, v.brief, v.quote FROM order_judge_versions v
+      JOIN (SELECT id, updated_at FROM order_judge_projects ORDER BY updated_at DESC LIMIT ?) p ON p.id = v.project_id
+      ORDER BY v.project_id, v.n`).all(CALIBRATION_PROJECTS * 20) as { pid: string; updatedAt: number; n: number; at: number; brief: string; quote: string }[]
+    const byProject = new Map<string, { title: string; updatedAt: number; versions: { n: number; at: number; brief: Brief; quote: ReturnType<typeof normalizeQuote> }[] }>()
     for (const r of rows) {
-      const list = byProject.get(r.pid) ?? { title: '', versions: [] }
+      const list = byProject.get(r.pid) ?? { title: '', updatedAt: r.updatedAt, versions: [] }
       list.versions.push({ n: r.n, at: r.at, brief: JSON.parse(r.brief) as Brief, quote: normalizeQuote(JSON.parse(r.quote)) })
       byProject.set(r.pid, list)
     }

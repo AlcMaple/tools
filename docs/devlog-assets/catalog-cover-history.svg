@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 634" width="920" height="634" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+  <rect x="1" y="1" width="918" height="632" rx="14" fill="#fbfafb" stroke="#e2dcdf" />
+  <text x="26" y="36" fill="#282529" font-size="19" font-weight="700">全部番剧  /  为什么封面修过几次，还是有人看不到？</text>
+  <text x="26" y="59" fill="#756f73" font-size="12.5" font-weight="400">之前解决了新图如何保存、谁能看和怎样预览，这次补上了旧网址的读取，以及图片加载失败后的恢复</text>
+  <text x="26" y="94" fill="#282529" font-size="14" font-weight="700">01   沿着时间看：每次改动解决的是不同问题</text>
+  <text x="28" y="148" fill="#4a4450" font-size="12.5" font-weight="700">11 月 03 日</text>
+  <rect x="124" y="108" width="364" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="138" y="130" fill="#36566d" font-size="12.5" font-weight="700">管理员可以填写封面网址</text>
+  <text x="138" y="150" fill="#36566d" font-size="11" font-weight="400">除了上传文件，也能直接保存图片网址</text>
+  <text x="495" y="143" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="520" y="108" width="374" height="56" rx="10" fill="#fff8e8" stroke="#d9bd85" />
+  <text x="534" y="130" fill="#7a6234" font-size="12.5" font-weight="700">网址不等于图片文件</text>
+  <text x="534" y="150" fill="#7a6234" font-size="11" font-weight="400">第三方图床能否访问，仍取决于用户所在的网络</text>
+  <text x="28" y="229" fill="#4a4450" font-size="12.5" font-weight="700">11 月 10 日</text>
+  <rect x="124" y="189" width="364" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="138" y="211" fill="#36566d" font-size="12.5" font-weight="700">新填的网图先存到本站</text>
+  <text x="138" y="231" fill="#36566d" font-size="11" font-weight="400">解决部分图床拒绝外站请求或用户直连不通的问题</text>
+  <text x="495" y="224" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="520" y="189" width="374" height="56" rx="10" fill="#fff8e8" stroke="#d9bd85" />
+  <text x="534" y="211" fill="#7a6234" font-size="12.5" font-weight="700">旧记录没有跟着变成文件</text>
+  <text x="534" y="231" fill="#7a6234" font-size="11" font-weight="400">早期保存的网址仍然可能由用户设备直接访问</text>
+  <text x="28" y="310" fill="#4a4450" font-size="12.5" font-weight="700">12 月 02 日</text>
+  <rect x="124" y="270" width="364" height="56" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="138" y="292" fill="#36566d" font-size="12.5" font-weight="700">支持原图预览，也修复退出后还能看受限图的问题</text>
+  <text x="138" y="312" fill="#36566d" font-size="11" font-weight="400">预览解码后再显示，受限封面不再沿用旧缓存地址</text>
+  <text x="495" y="305" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="520" y="270" width="374" height="56" rx="10" fill="#fff8e8" stroke="#d9bd85" />
+  <text x="534" y="292" fill="#7a6234" font-size="12.5" font-weight="700">预览成功，卡片却还在裂图</text>
+  <text x="534" y="312" fill="#7a6234" font-size="11" font-weight="400">两个位置各自加载，预览拿到好图也不会更新卡片</text>
+  <text x="28" y="391" fill="#4a4450" font-size="12.5" font-weight="700">12 月 12 日</text>
+  <rect x="124" y="351" width="364" height="56" rx="10" fill="#edf7f1" stroke="#7fad91" />
+  <text x="138" y="373" fill="#316247" font-size="12.5" font-weight="700">旧网址改由本站取图，卡片与预览共享成功结果</text>
+  <text x="138" y="393" fill="#316247" font-size="11" font-weight="400">先查权限，再取图片；某一张失败时才尝试恢复</text>
+  <text x="495" y="386" fill="#756f73" font-size="18" font-weight="700">→</text>
+  <rect x="520" y="351" width="374" height="56" rx="10" fill="#f4f2f5" stroke="#c3bcc6" />
+  <text x="534" y="373" fill="#4a4450" font-size="12.5" font-weight="700">哪些情况仍然看不到？</text>
+  <text x="534" y="393" fill="#4a4450" font-size="11" font-weight="400">没有权限或图片均损坏时，显示加载失败，不当成缺图</text>
+  <text x="26" y="458" fill="#282529" font-size="14" font-weight="700">02   对照 12 月 12 日的线上备份：看似相同的灰卡片，背后是两条不同的路径</text>
+  <rect x="26" y="473" width="424" height="73" rx="10" fill="#eef4f8" stroke="#91adc1" />
+  <text x="40" y="495" fill="#36566d" font-size="12.5" font-weight="700">《新体操（仮）》  /  卡片失败，预览正常</text>
+  <text x="40" y="515" fill="#36566d" font-size="11" font-weight="400">本站 JPEG 文件完整解码通过，卡片和预览用的是同一个地址</text>
+  <text x="40" y="532" fill="#36566d" font-size="11" font-weight="400">已确认旧卡片不会自行恢复，首次请求为何失败仍缺少现场记录</text>
+  <rect x="464" y="473" width="430" height="73" rx="10" fill="#fff8e8" stroke="#d9bd85" />
+  <text x="478" y="495" fill="#7a6234" font-size="12.5" font-weight="700">Glass the movie 与 New Glass the movie  /  部分用户两处都失败</text>
+  <text x="478" y="515" fill="#7a6234" font-size="11" font-weight="400">两条记录保存的都是 TMDB 网址，设备间访问结果可能不同</text>
+  <text x="478" y="532" fill="#7a6234" font-size="11" font-weight="400">已确认存在直连依赖，尚未证实反馈用户当时的具体失败原因</text>
+  <rect x="26" y="561" width="868" height="39" rx="10" fill="#edf7f1" stroke="#7fad91" />
+  <text x="40" y="583" fill="#316247" font-size="12.5" font-weight="700">正常浏览时，卡片只取需要的图片，不会为每张卡片预先下载原图</text>
+</svg>

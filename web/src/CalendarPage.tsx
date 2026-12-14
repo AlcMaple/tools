@@ -1,6 +1,9 @@
+import { CatalogCover } from './CatalogCover'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarItem, CalendarResult, SeasonSummary, CalendarWeekday, SourceBinding, SourceId, Track, WatchMode } from './api'
 import { SOURCES, coverUrl, fetchCalendar, fetchSeasons, sourceById } from './api'
+import { useAuth } from './auth'
+import { ExternalWatchEditButton } from './CatalogExternalWatch'
 import { openFindAnime, requestAnimeWatch } from './FindAnime'
 import { ContinueWatchAction } from './tracks/TrackCard'
 import { watchEp } from './tracks/common'
@@ -320,7 +323,7 @@ function useSketchbook(todayId: number, ready: boolean) {
   return { heroRef, dockRef, paint, docked, shown, dayLabel }
 }
 
-export function CalendarPage(): JSX.Element {
+export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.Element {
   const [result, setResult] = useState<CalendarResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -628,9 +631,8 @@ export function CalendarPage(): JSX.Element {
       {!legacySprite && <button
         type="button"
         className={`sketch-dock${book.shown ? ' on' : ''}`}
-        onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-        title="回到页头"
-        aria-label="回到页头"
+        onClick={onBackToTop}
+        aria-label="回到顶部"
         tabIndex={book.docked ? 0 : -1}
       >
         <SketchSheet
@@ -639,7 +641,9 @@ export function CalendarPage(): JSX.Element {
           paint={book.paint}
           sheetRef={book.dockRef}
           sign={book.paint >= 1 ? `${dates[todayId]?.m}.${dates[todayId]?.d} 紗霧` : book.dayLabel ? `画到${book.dayLabel}…` : undefined}
-        />
+        >
+          <Ic name="arrow-up-to-line" cls="ic sketch-dock-arrow" />
+        </SketchSheet>
       </button>}
 
       {loading && !result && (
@@ -788,6 +792,7 @@ export function DayFilm({
   watch?: PosterWatch
   season?: string
 }): JSX.Element {
+  const { user } = useAuth()
   if (day.items.length === 0) {
     return <div className="film-empty faint">{mineOnly ? '这一天没有你追的番' : '这一天没有排片'}</div>
   }
@@ -803,6 +808,7 @@ export function DayFilm({
           onToggle={onToggle}
           watch={watch}
           season={season}
+          coverExtra={user?.admin ? <ExternalWatchEditButton bgmId={item.id} title={item.name_cn || item.name} season={season} onCover /> : undefined}
         />
       ))}
     </>
@@ -842,7 +848,10 @@ export function Poster({
   onDetails,
   details,
   onRelated,
+  coverScope,
   onCoverPreview,
+  located,
+  deferCover,
 }: {
   item: CalendarItem
   weekday: number
@@ -856,18 +865,22 @@ export function Poster({
   onDetails?: () => void
   details?: React.ReactNode
   onRelated?: () => void
+  coverScope?: string
   onCoverPreview?: (trigger: HTMLButtonElement) => void
+  located?: boolean
+  deferCover?: boolean
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
-  const coverImage = <img
-    className="cover-img"
-    src={coverUrl(item.cover)}
-    alt={`${displayTitle} 封面`}
-    loading="lazy"
-    decoding="async"
-    draggable={false}
-  />
-  const download = <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
+  const previewTrigger = (content: JSX.Element) => (
+    <button type="button" className="catalog-cover-trigger" aria-label={`预览 ${displayTitle} 的封面`} aria-haspopup="dialog" onClick={event => onCoverPreview?.(event.currentTarget)}>
+      {content}
+    </button>
+  )
+  const coverImage = !item.cover ? <div className="cover-ph">☆</div> : coverScope && onCoverPreview
+    ? deferCover ? previewTrigger(<span className="catalog-art" data-state="loading" />)
+      : <CatalogCover scope={coverScope} raw={item.cover} id={item.id} role="card" trigger={previewTrigger} />
+    : <img className="cover-img" src={coverUrl(item.cover)} alt={`${displayTitle} 封面`} loading="lazy" decoding="async" draggable={false} />
+  const download = !item.downloadBlocked && <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
   const on = tracked
   const watchTrack = watch?.tracksById.get(item.id) ?? trialTrack(item)
   const bound: Partial<Record<SourceId, SourceBinding>> = {}
@@ -879,15 +892,9 @@ export function Poster({
   }
 
   return (
-    <article className={`poster${on ? ' tracked' : ''}`}>
+    <article className={`poster${on ? ' tracked' : ''}${located ? ' is-located' : ''}`}>
       <div className="cover">
-        {item.cover ? (onCoverPreview ? (
-          <button type="button" className="catalog-cover-trigger" aria-label={`预览 ${displayTitle} 的封面`} aria-haspopup="dialog" onClick={event => onCoverPreview(event.currentTarget)}>
-            {coverImage}
-          </button>
-        ) : coverImage) : (
-          <div className="cover-ph">☆</div>
-        )}
+        {coverImage}
         {coverExtra}
         {canTrack && (
           <button
@@ -925,6 +932,7 @@ export function Poster({
       {watch && canTrack && (
         <div className="poster-watch">
           <ContinueWatchAction
+            bgmId={watchTrack.bgmId}
             className={`btn btn-sm${on ? ' btn-primary' : ''}`}
             label={on ? '继续看' : '试看'}
             ep={watchEp(watchTrack)}

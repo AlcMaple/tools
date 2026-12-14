@@ -25,6 +25,8 @@ import { reviewInternals as R, type ContentRow, type DraftRow } from './reviews'
 import type { ReviewMode, Spoiler } from './ai'
 import { collectJudgeBackup, prepareJudgeRestore } from './order-judge-backup'
 import { JudgeDataError } from './order-judge-data'
+import { parsePlaybackBindings, playbackBindingKey } from '../shared/playback-binding'
+import { personalPlaybackBindings, writePlaybackBindings } from './playback-bindings'
 
 const backup = new Hono()
 
@@ -276,6 +278,7 @@ backup.get('/export', async (c) => {
       exportedBy: { userId: session.uid, username: session.username },
       tracks: data.tracks,
       reviews: data.reviews,
+      playbackBindings: personalPlaybackBindings(session.uid),
       orderJudge: judge.data,
     },
     null,
@@ -562,6 +565,8 @@ backup.post('/import', async (c) => {
   if ('error' in tracksIn) return c.json({ error: tracksIn.error }, 400)
   const exportedBy = data.exportedBy && typeof data.exportedBy === 'object' ? (data.exportedBy as Record<string, unknown>) : {}
   const foreignBackup = Number(exportedBy.userId) !== uid
+  const playback = foreignBackup || data.playbackBindings === undefined ? [] : parsePlaybackBindings(data.playbackBindings)
+  if (!playback) return c.json({ error: '备份中的播放片源格式不正确' }, 400)
   // 别人的备份只导追番：点评是署名内容，不能一键变成导入者自己公开发表的东西。
   const reviewsIn = foreignBackup ? [] : readReviews(data.reviews, now)
   if ('error' in reviewsIn) return c.json({ error: reviewsIn.error }, 400)
@@ -624,7 +629,10 @@ backup.post('/import', async (c) => {
           bgm_tags: JSON.stringify(t.bgmTags),
           user_tags: JSON.stringify(t.userTags),
           aliases: JSON.stringify(t.aliases),
-          extra: JSON.stringify(t.extra),
+          extra: JSON.stringify(foreignBackup ? {
+            ...t.extra,
+            bindings: prev ? T.parseExtra(prev.extra).bindings : undefined,
+          } : t.extra),
           observe_count: t.observeCount,
           updated_at: t.updatedAt,
         }
@@ -692,6 +700,8 @@ backup.post('/import', async (c) => {
         else summary.reviews!.skipped++
       }
 
+      const existingBindings = new Set(personalPlaybackBindings(uid).map(entry => playbackBindingKey(entry.bgmId, entry.source)))
+      writePlaybackBindings(uid, playback.filter(entry => !existingBindings.has(playbackBindingKey(entry.bgmId, entry.source))))
       judgeRestore.apply()
       if (summary.tracks.added || summary.tracks.updated) T.bumpRev(uid)
     })

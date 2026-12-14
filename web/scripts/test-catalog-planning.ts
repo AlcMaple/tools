@@ -73,7 +73,12 @@ if (process.argv.includes('--serve')) {
     const subjectFile = join(process.cwd(), 'subjects.jsonlines'), episodeFile = join(process.cwd(), 'episodes.jsonlines')
     writeFileSync(subjectFile, JSON.stringify({ id: 8001, type: 2, name: '本地归档样本', date: '2020-01-01', infobox: '|播放结束=2020年3月28日' }) + '\n')
     writeFileSync(episodeFile, [{ subject_id: 8001, type: 0 }, { subject_id: 8001, type: 0 }, { subject_id: 8001, type: 1 }].map(x => JSON.stringify(x)).join('\n'))
-    const built = spawnSync('npm', ['run', 'sync:index', '--', '--file', subjectFile, '--episode-file', episodeFile, '--force'], { cwd: repoWeb, env: { ...process.env }, encoding: 'utf8' })
+    const args = ['run', 'sync:index', '--', '--file', subjectFile, '--episode-file', episodeFile, '--force']
+    const npmCli = process.env.npm_execpath
+    // Windows 要先释放夹具的 SQLite 句柄才允许替换文件，目录快照仍在内存中等待重新读取。
+    if (process.platform === 'win32') (await import('../server/bgm/anime-index')).openOfflineIndex()?.close()
+    const built = spawnSync(npmCli ? process.execPath : 'npm', npmCli ? [npmCli, ...args] : args, { cwd: repoWeb, env: { ...process.env }, encoding: 'utf8' })
+    if (built.error) throw built.error
     assert.equal(built.status, 0, built.stdout + built.stderr)
     const imported = new Database(path, { readonly: true })
     assert.deepEqual(imported.prepare('SELECT eps,end_date FROM anime WHERE bgm_id=8001').get(), { eps: 2, end_date: '2020-03-28' })
@@ -85,7 +90,7 @@ if (process.argv.includes('--serve')) {
     const addScoped = scoped.prepare('INSERT INTO anime (bgm_id,name,name_cn,aliases,date,score,tags,nsfw,eps,votes,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
     scoped.transaction(() => {
       for (let i = 0; i < 150; i++) addScoped.run(10000+i, '目录定位'+i, '目录定位'+i, '[]', `2024-01-${String(i % 28 + 1).padStart(2, '0')}`, 5+i/50, '["治愈"]', 0, 12, 100, '2024-04-01')
-      addScoped.run(20001, '只对登录用户可见', '', '[]', '2024-01-01', 9, '["治愈"]', 1, 12, 100, '2024-04-01')
+      addScoped.run(20001, '只对授权用户可见', '', '[]', '2024-01-01', 9, '["治愈"]', 1, 12, 100, '2024-04-01')
       addScoped.run(20002, '被题材排除', '', '[]', '2024-01-01', 9, '["治愈","搞笑"]', 0, 12, 100, '2024-04-01')
       addScoped.run(20003, '集数超出', '', '[]', '2024-01-01', 9, '["治愈"]', 0, 26, 100, '2024-04-01')
       addScoped.run(20004, '年份不符', '', '[]', '2023-01-01', 9, '["治愈"]', 0, 12, 100, '2023-04-01')
@@ -110,6 +115,8 @@ if (process.argv.includes('--serve')) {
     }
     const login = await fixture.originalFetch(fixture.origin + '/__agent-test/login/alice', { redirect: 'manual' })
     const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]
+    assert.equal((await request({ ...scope, around: '[20001,10000]' }, cookie)).data.position?.id, 10000)
+    fixture.db.prepare('UPDATE users SET restricted_catalog_granted = 1 WHERE id = ?').run(fixture.alice)
     assert.equal((await request({ ...scope, around: '[20001,10000]' }, cookie)).data.position?.id, 20001)
     const missing = await request({ ...scope, around: '[20001,20002,999999]' })
     assert.equal(missing.data.position, null)

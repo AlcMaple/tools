@@ -2,16 +2,14 @@ const assert = require('node:assert/strict')
 const { setTimeout: delay } = require('node:timers/promises')
 const { app, BrowserWindow } = require('electron')
 
-const origin = process.argv[2]
+const origin = process.env.AGENT_UI_BROWSER_ORIGIN
 assert(origin && new URL(origin).hostname === 'agent-phase4.localhost')
-app.setPath('userData', process.argv[3])
+app.setPath('userData', process.argv[2])
 app.commandLine.appendSwitch('disable-gpu')
 app.on('window-all-closed', () => {})
 
 async function main() {
-  const chunks = []
-  for await (const chunk of process.stdin) chunks.push(chunk)
-  const { password } = JSON.parse(Buffer.concat(chunks).toString())
+  const password = process.env.WATCH_LOGIN_FIXTURE_PASSWORD
   assert(typeof password === 'string' && password.length > 10)
   await app.whenReady()
   let completedCases = 0

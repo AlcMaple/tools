@@ -1,5 +1,7 @@
 # GitHub Release 发布模板
 
+番外小站日常发布按 [桌面版发布教程](how-to-release.md) 操作。当前项目发布 Windows x64 和 macOS Apple Silicon 安装包
+
 参考项目：[ScottSloan/Bili23-Downloader](https://github.com/ScottSloan/Bili23-Downloader/releases)（v1.66.0 ~ v2.00.1 区间，v1.70.3 及之前是反例）
 
 ---
@@ -183,7 +185,7 @@ GitHub 现在自动为每个 release asset 显示 sha256 digest，用户可校�
 
 ### 通用 workflow 骨架
 
-在仓库根目录 `.github/workflows/release.yml`：
+下面是通用多平台示例，番外小站的配置见 [正式工作流](../../.github/workflows/release.yml)
 
 ```yaml
 name: Release
@@ -202,10 +204,10 @@ jobs:
           - os: windows-latest
             platform: windows
             arch: x64
-          - os: macos-14         # Apple Silicon
+          - os: macos-15         # Apple Silicon
             platform: macos
             arch: arm64
-          - os: macos-13         # Intel
+          - os: macos-15-intel   # Intel
             platform: macos
             arch: x86_64
           - os: ubuntu-latest
@@ -252,9 +254,11 @@ jobs:
 | runner | 构建的产物 |
 |---|---|
 | `windows-latest` | Windows x64 |
-| `macos-14` / `macos-latest` | macOS arm64（Apple Silicon） |
-| `macos-13` | macOS x86_64（Intel） |
+| `macos-15` | macOS arm64（Apple Silicon） |
+| `macos-15-intel` | macOS x86_64（Intel） |
 | `ubuntu-latest` | Linux amd64 |
+
+可用标签以 [GitHub 官方 runner 列表](https://github.com/actions/runner-images) 为准
 
 ### Tag 打法
 
@@ -264,7 +268,7 @@ git push
 
 # 打 tag 并推送，触发 Actions
 git tag v1.0.0
-git push --tags
+git push origin refs/tags/v1.0.0
 ```
 
 **关键纪律**：所有平台产物必须来自同一个 commit。走 Actions matrix 天然保证这一点；如果你手工多机打包，必须在每台机器 `git fetch --tags && git checkout v1.0.0` 后再构建。
@@ -350,8 +354,8 @@ BrowserStack / Sauce Labs / MacinCloud 等。个人项目不必。
 
 ### 方案 B：GitHub Actions 自动化（推荐目标）
 
-1. 在本地 `git tag v1.0.0 && git push --tags`
-2. 等 Actions 跑完（一般 10~20 分钟）
+1. 新建本次版本的 tag，并单独推送该标签
+2. 等 Actions 中预期的构建与草稿任务通过
 3. 打开 GitHub Releases 页面，Actions 已创建一个 draft release，所有产物齐了
 4. 检查 notes → 手工或按模板补写 → 点 **Publish release**
 

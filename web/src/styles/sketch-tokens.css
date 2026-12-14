@@ -235,6 +235,20 @@ body > .shell, body > main, body > .m-top {
 ::-webkit-scrollbar-thumb { background: var(--silver); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--teal-mid); }
 
+/* 整页滚动需要容易抓住的滑块，菜单和表单仍用紧凑尺寸 */
+@media (any-pointer: fine) {
+  html { scrollbar-gutter: stable; }
+  :is(html, body)::-webkit-scrollbar { width: 16px; }
+  :is(html, body)::-webkit-scrollbar-track:vertical { background: var(--paper-2); }
+  :is(html, body)::-webkit-scrollbar-thumb:vertical {
+    min-height: 48px;
+    border: 2px solid transparent;
+    border-radius: var(--r-pill);
+    background: var(--teal) padding-box;
+  }
+  :is(html, body)::-webkit-scrollbar-thumb:vertical:active { background-color: var(--ink); }
+}
+
 ::selection { background: var(--sakura-wash); }
 
 :focus-visible { outline: 2px dashed var(--teal-line); outline-offset: 2px; border-radius: 4px; }

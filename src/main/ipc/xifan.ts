@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type WebContents } from 'electron'
 import {
   getCaptcha, verifyCaptcha, search, watch, resolveEpRealUrl, resolveEpPlaybackUrl, resolveAllSources,
   getXifanAuthStatus, login, logout,
@@ -7,6 +7,8 @@ import type { XifanSource } from '../xifan/api'
 import { downloadSingleEp, cleanupParts } from '../xifan/download'
 import { xifanScheduler } from '../shared/download-scheduler'
 import { SiteQueueRegistry, newTaskId } from '../shared/site-download-queue'
+import { NextError } from '../../../web/shared/xifan-next'
+import { xifanPlaybackRequests } from '../xifan/playback-state'
 
 interface XifanPayload {
   templates: string[]
@@ -25,7 +27,41 @@ const xifanQueue = new SiteQueueRegistry<XifanPayload>({
     ),
 })
 
+const playbackByWindow = new WeakMap<WebContents, {
+  epPage: string
+  ep: number
+  forceRefresh: boolean
+  controller: AbortController
+  onDestroyed: () => void
+  result: Promise<string | null>
+}>()
+
+export function cancelXifanPlayback(sender: WebContents): void {
+  const request = playbackByWindow.get(sender)
+  if (!request) return
+  playbackByWindow.delete(sender)
+  sender.removeListener('destroyed', request.onDestroyed)
+  request.controller.abort()
+}
+
+async function playbackReply<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request
+  } catch (error) {
+    if (!(error instanceof NextError)) throw error
+    // Electron 通过 invoke 只传错误消息，源站的状态和等待时间须随消息一起传。
+    const status = `HTTP ${error.status}`
+    const details: string[] = []
+    if (!error.message.includes(status)) details.push(status)
+    if (error.code !== `HTTP_${error.status}`) details.push(error.code)
+    if (error.retryAfter !== null && error.retryAfter > 0) details.push(`Retry-After ${Math.ceil(error.retryAfter)}s`)
+    const suffix = details.length ? `（${details.join(' · ')}）` : ''
+    throw new Error(`${error.message}${suffix}`, { cause: error })
+  }
+}
+
 export function registerXifanIpc(): void {
+  ipcMain.handle('xifan:playback-cooldown', () => xifanPlaybackRequests.activeCooldown())
   ipcMain.handle('xifan:captcha', async () => getCaptcha())
   ipcMain.handle('xifan:verify', async (_event, code: string) => verifyCaptcha(code))
   ipcMain.handle('xifan:search', async (_event, keyword: string) => search(keyword))
@@ -39,15 +75,30 @@ export function registerXifanIpc(): void {
   ipcMain.handle('xifan:logout', async () => logout())
 
   ipcMain.handle('xifan:watch', async (_event, watchUrl: string, preferCache?: boolean) =>
-    watch(watchUrl, preferCache))
+    playbackReply(watch(watchUrl, preferCache)))
   // 复制媒体地址与下载共用逐集解析，避免继续使用旧站的文件名模板。
   ipcMain.handle('xifan:resolve-ep-url', async (_event, epPage: string, ep: number) =>
-    resolveEpRealUrl(epPage, ep))
-  // 新版媒体地址逐集签发，旧版 URL 模板和磁盘缓存不再作为播放依据。
+    playbackReply(resolveEpRealUrl(epPage, ep)))
   ipcMain.handle(
     'xifan:resolve-play-url',
-    async (_event, template: string | null, epPage: string, ep: number, forceRefresh?: boolean) =>
-      resolveEpPlaybackUrl(template, epPage, ep, forceRefresh === true),
+    (event, template: string | null, epPage: string, ep: number, forceRefresh = false) => {
+      const previous = playbackByWindow.get(event.sender)
+      if (previous?.epPage === epPage && previous.ep === ep && previous.forceRefresh === forceRefresh) return previous.result
+      cancelXifanPlayback(event.sender)
+      const controller = new AbortController()
+      const result = playbackReply(resolveEpPlaybackUrl(template, epPage, ep, forceRefresh === true, controller.signal))
+      const sender = event.sender
+      const onDestroyed = (): void => cancelXifanPlayback(sender)
+      const request = { epPage, ep, forceRefresh, controller, onDestroyed, result }
+      playbackByWindow.set(sender, request)
+      sender.once('destroyed', onDestroyed)
+      const clear = (): void => {
+        sender.removeListener('destroyed', onDestroyed)
+        if (playbackByWindow.get(sender) === request) playbackByWindow.delete(sender)
+      }
+      void result.then(clear, clear)
+      return result
+    },
   )
   // 下载面板复用详情中的线路和选集；不预先签发所有线路的媒体地址。
   // 播放器**不**调这个 —— 它按需惰性解析。

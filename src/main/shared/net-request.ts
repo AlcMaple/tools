@@ -30,6 +30,8 @@ export interface NetOptions {
   body?: string | Buffer
   /** 默认 12000ms。到点 abort 并 reject(Error('timeout'))。 */
   timeoutMs?: number
+  /** 对长下载额外限制无数据的时间，持续收到数据时不触发 */
+  idleTimeoutMs?: number
   /**
    * 响应体硬上限（字节）。收到 Content-Length 超限或流式累计超过上限时立即 abort，
    * 不会先把整段响应收进内存再检查。缺省不限制，保持旧调用行为。
@@ -61,6 +63,7 @@ export function netRequest(url: string, opts: NetOptions = {}): Promise<NetResul
     headers = {},
     body,
     timeoutMs = 12000,
+    idleTimeoutMs,
     maxBytes,
     redirect = 'follow',
     session,
@@ -81,10 +84,12 @@ export function netRequest(url: string, opts: NetOptions = {}): Promise<NetResul
 
     let settled = false
     let timer: ReturnType<typeof setTimeout>
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
     const finish = (cb: () => void): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      clearTimeout(idleTimer)
       signal?.removeEventListener('abort', onAbort)
       cb()
     }
@@ -105,10 +110,17 @@ export function netRequest(url: string, opts: NetOptions = {}): Promise<NetResul
       request.setHeader(k, v)
     }
 
-    timer = setTimeout(() => {
+    const expire = (): void => {
       finish(() => reject(new Error('timeout')))
       try { request.abort() } catch { /* 已结束 */ }
-    }, timeoutMs)
+    }
+    const receiveProgress = (): void => {
+      if (idleTimeoutMs === undefined) return
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(expire, idleTimeoutMs)
+    }
+    timer = setTimeout(expire, timeoutMs)
+    if (body === undefined) receiveProgress()
     signal?.addEventListener('abort', onAbort, { once: true })
 
     // redirect:'manual' 下 net **不会**把 3xx 当成 'response' 抛出来 —— 它发
@@ -129,6 +141,8 @@ export function netRequest(url: string, opts: NetOptions = {}): Promise<NetResul
     }
 
     request.on('response', (response) => {
+      if (settled) return
+      receiveProgress()
       const status = response.statusCode ?? 0
       const resHeaders = response.headers as Record<string, string | string[] | undefined>
       response.on('aborted', () => finish(() => reject(new Error('aborted'))))
@@ -152,6 +166,7 @@ export function netRequest(url: string, opts: NetOptions = {}): Promise<NetResul
       let receivedBytes = 0
       response.on('data', (chunk: Buffer) => {
         if (settled) return
+        receiveProgress()
         receivedBytes += chunk.byteLength
         if (maxBytes !== undefined && receivedBytes > maxBytes) {
           finish(() => reject(

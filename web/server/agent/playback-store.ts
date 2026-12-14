@@ -5,7 +5,7 @@
 // POST /api/xifan/locate + /bind，打开播放页走 GET /api/player/page。一次确认按序做完。
 //
 // 只解析、不擅自写：locate 打的是稀饭周表（免验证码、只读、不落库），拿到候选写进预览让用户看清；
-// 真正落库的 bind 要等确认那一下——xifan_binding 是**全局表**，认错了全站用户都跟着错。
+// 片源绑定在用户确认候选后才写入其账号。
 // 本文件做四件事：
 //   1. prepare —— 读本地 track 与片源绑定，补齐追番变更与认源候选，落一条 prepared 回执
 //   2. open / dispatch —— 用户点击那一下：认源 → 写追番 → 签发播放页地址
@@ -26,7 +26,7 @@ import type { ReadTool } from './run-service'
 // 播放预览比追番变更更「此刻」：换集、换源后旧预览没有意义，6 小时足够跨过一次犹豫。
 const ACTION_TTL_MS = 6 * 60 * 60_000
 const MAX_OPEN_ACTIONS = 50
-// 周表匹配低于这个分就不当成认源候选：宁可退回「去找片源」让用户自己挑，也不要把全局绑定写歪。
+// 周表匹配低于这个分就交给用户自己挑，避免确认错番。
 const BIND_MIN_SCORE = 0.75
 const SOURCE_LABEL = { xifan: '稀饭', girigiri: 'Girigiri' } as const
 export type PlaybackSource = keyof typeof SOURCE_LABEL
@@ -82,7 +82,7 @@ export interface PlaybackPreview {
   // 认源那一步：番剧还没绑过片源时，预览里带上周表匹配到的候选，让用户在同一张卡上看清要绑哪个。
   bindsSource: { id: string; name: string } | null
   // 周表没匹配上时，用户可以就地发起站内搜索。搜到的候选留在服务端，卡片按下标挑选 ——
-  // 让客户端直接把 id 传回来就等于让任何人往全局绑定表里写任意值。
+  // 客户端只能确认已经返回给本账号的候选。
   sourceCandidates: { name: string; note: string }[] | null
 }
 export interface PlaybackReceiptView {
@@ -119,8 +119,9 @@ export class AgentPlaybackStore {
     // 认源用的两个既有能力，由 run-runtime 注入而不在本文件里 import：store 保持可离线单测，
     // 「哪些外站请求允许发生」也就只在组装根一处可查。
     private readonly sources?: {
-      locate(bgmId: number, titles: string[]): Promise<{ bound?: SourceCandidate; candidates: SourceCandidate[] }>
-      bind(bgmId: number, id: string, name: string): void
+      binding(uid: number, bgmId: number, source: PlaybackSource): { id: string; epOffset: number } | null
+      locate(uid: number, bgmId: number, titles: string[]): Promise<{ bound?: SourceCandidate; candidates: SourceCandidate[] }>
+      bind(uid: number, bgmId: number, id: string, name: string): void
       // 站内搜索走用户自己的源站会话，可能要先过验证码；三个方法都只透传，不在这里解码或识别图片。
       search(uid: number, keyword: string): Promise<{ needsCaptcha: true } | { needsCaptcha: false; data: SourceHit[] }>
       captcha(uid: number): Promise<{ imageB64: string; mime: string }>
@@ -133,12 +134,8 @@ export class AgentPlaybackStore {
     if (!row) throw new AgentRunError('AUTH_REQUIRED', 401)
     return row
   }
-  // 片源绑定是全局事实（见 server/db.ts 建表注释），不按用户分；没绑过就是没绑过，不联网去认。
-  private binding(source: PlaybackSource, bgmId: number): string | null {
-    const row = source === 'xifan'
-      ? this.db.prepare("SELECT xifan_id AS id FROM xifan_binding WHERE bgm_id = ? AND source_version = 'next'").get(bgmId) as { id: number } | undefined
-      : this.db.prepare('SELECT girigiri_id AS id FROM girigiri_binding WHERE bgm_id = ?').get(bgmId) as { id: string } | undefined
-    return row ? String(row.id) : null
+  private binding(uid: number, source: PlaybackSource, bgmId: number): { id: string; epOffset: number } | null {
+    return this.sources?.binding(uid, bgmId, source) ?? null
   }
   private sessionRevision(uid: number, sessionId: string): number {
     const row = this.db.prepare('SELECT revision FROM agent_sessions WHERE user_id = ? AND id = ?').get(uid, sessionId) as { revision: number } | undefined
@@ -167,7 +164,7 @@ export class AgentPlaybackStore {
     // 模型没给集数就沿用页面「继续看」的算法：当前进度那一集，封顶总集数，至少第 1 集。
     const wanted = args.episode !== undefined ? Number(args.episode) : Number(track?.episode) || 1
     const episode = Math.max(1, total !== null && total > 0 ? Math.min(total, wanted) : wanted)
-    const boundId = this.binding(source, bgmId)
+    const boundId = this.binding(uid, source, bgmId)?.id ?? null
     const label = SOURCE_LABEL[source]
 
     // 与追番变更同理：同一会话里同番、同源、同集且仍在等确认的预览直接复用，不重复发卡。
@@ -272,11 +269,11 @@ export class AgentPlaybackStore {
   open(uid: number, actionId: string) {
     const pre = this.row(uid, actionId)
     this.assertOpenable(uid, pre)
-    // 第一步：认源。全局表写在看番之前 —— 它是后面两步的前提（没有 xifan_id 就签不出播放页地址），
+    // 第一步：认源。绑定写在看番之前 —— 它是后面两步的前提（没有 xifan_id 就签不出播放页地址），
     // 而且失败时还没有任何用户数据被改动。这里不再匹配一次：绑的就是预览上给用户看过的那个候选。
-    if (pre.bind_source_id && !this.binding(pre.source, pre.bgm_id)) {
+    if (pre.bind_source_id && !this.binding(uid, pre.source, pre.bgm_id)) {
       if (!this.sources) throw new AgentRunError('CAPABILITY_CHANGED', 409)
-      this.sources.bind(pre.bgm_id, pre.bind_source_id, pre.bind_source_name ?? '')
+      this.sources.bind(uid, pre.bgm_id, pre.bind_source_id, pre.bind_source_name ?? '')
     }
     // 第二步：组合动作里的「加入追番 / 改状态改进度」。走阶段 7 原来那条执行路径（事务、前置 revision、
     // 权威回读一个不少），凭证只在服务端之间传递，从不进模型也不进 URL。
@@ -296,9 +293,10 @@ export class AgentPlaybackStore {
       pre.target === 'web_player' ? 'user_click' : 'navigation', null, false)
     // 播放页地址按刚认下的绑定重算：预览生成时 bound_id 还是空的。
     const bound = pre.target === 'web_player' ? { ...pre, bound_id: pre.bound_id ?? pre.bind_source_id } : pre
+    const current = pre.target === 'web_player' ? this.binding(uid, pre.source, pre.bgm_id) : null
     return {
       action: receiptView(started), preview: previewView(started),
-      url: pre.target === 'web_player' ? playPageUrl(bound) : null,
+      url: pre.target === 'web_player' ? playPageUrl(bound, current && current.id === bound.bound_id ? current.epOffset : 0) : null,
       navigate: pre.target === 'source_search' ? { view: 'source_search' as const, bgmId: pre.bgm_id, source: pre.source } : null,
       // 追番那一步的权威回执一并返回：客户端据此就地更新那张卡与 revision，不必再拉快照。
       track: track ? { action: track.action, track: track.track } : null,
@@ -330,7 +328,7 @@ export class AgentPlaybackStore {
         .get(uid, r.bgm_id) as { title: string; title_cn: string; aliases: string } | undefined
       const titles = [r.title, t?.title_cn ?? '', t?.title ?? ''].concat(parseAliases(t?.aliases)).map(x => x.trim()).filter(Boolean)
       try {
-        const located = await this.sources!.locate(r.bgm_id, [...new Set(titles)])
+        const located = await this.sources!.locate(uid, r.bgm_id, [...new Set(titles)])
         const pick = located.bound ?? located.candidates[0]
         // 分数够高就直接认下来，用户不必再从一堆同名里挑
         if (pick && pick.score >= BIND_MIN_SCORE) {
@@ -363,7 +361,7 @@ export class AgentPlaybackStore {
 
   /**
    * 用户在候选里挑了一个。**按下标挑**，不接受客户端传回 id 或名字 ——
-   * xifan_binding 是全局表，让调用方指定值就等于开放任意写入。
+   * 调用方只能选择服务端已返回给当前账号的候选。
    * 这里仍然只是改预览：真正落库还是在 open() 那一下。
    */
   pickSource(uid: number, actionId: string, index: number) {
@@ -428,8 +426,8 @@ export class AgentPlaybackStore {
 }
 
 /** 同源播放页地址；与 src/api.ts 的 playPageUrl / girigiriPlayPageUrl 保持同一份拼法。 */
-function playPageUrl(r: PlaybackRow): string {
-  const query = new URLSearchParams({ src: r.source, id: r.bound_id ?? '', ep: String(r.episode), bgmId: String(r.bgm_id), agentAction: r.id })
+function playPageUrl(r: PlaybackRow, epOffset: number): string {
+  const query = new URLSearchParams({ src: r.source, id: r.bound_id ?? '', ep: String(r.episode + epOffset), bgmId: String(r.bgm_id), agentAction: r.id })
   return `/api/player/page?${query.toString()}`
 }
 

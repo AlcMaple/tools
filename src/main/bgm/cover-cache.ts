@@ -7,7 +7,7 @@
  */
 import { app, net, nativeImage } from 'electron'
 import { join } from 'path'
-import { mkdir, writeFile, access, rm } from 'fs/promises'
+import { mkdir, writeFile, access } from 'fs/promises'
 import { logInfo } from '../shared/logger'
 
 // 封面缩到这个宽度再存。实际只显示到 88~340px,而原图常有 800~1200px,全尺寸图每次组件
@@ -17,7 +17,7 @@ import { logInfo } from '../shared/logger'
 const COVER_THUMB_WIDTH = 480
 
 // `covers-v2`：从全尺寸缓存（旧 `covers` 目录）迁到缩略缓存。换目录名让
-// skip-if-exists 跨重启稳定（v2 目录存在 = 已迁移），旧的全尺寸图一次性作废。
+// 旧目录可能仍被历史追番引用，账号迁移会读取其中可恢复的原图。
 function coversDir(): string {
   return join(app.getPath('userData'), 'covers-v2')
 }
@@ -32,18 +32,6 @@ function ensureCoversDir(): Promise<void> {
       .catch((e) => { dirReady = null; throw e })
   }
   return dirReady
-}
-
-// 一次性清掉旧的全尺寸 `covers` 目录。幂等:删过之后再调是 force:true 的 noop,不用持久化标记。
-let oldDirCleaned = false
-async function cleanupLegacyCoversDir(): Promise<void> {
-  if (oldDirCleaned) return
-  oldDirCleaned = true
-  try {
-    await rm(join(app.getPath('userData'), 'covers'), { recursive: true, force: true })
-  } catch {
-    /* best-effort，删不掉无所谓 */
-  }
 }
 
 /**
@@ -150,7 +138,6 @@ export async function cacheCover(
   const t0 = Date.now()
   let outcome = 'dl'
   try {
-    void cleanupLegacyCoversDir()
     const dir = coversDir()
     await ensureCoversDir()
     // 文件名带尺寸,两档互不覆盖;统一存成 jpeg,免得原图扩展名不同(png/webp)让 skip-if-exists

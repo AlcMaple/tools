@@ -1,4 +1,5 @@
 import { EPISODE_LIMITS } from './catalog-planning'
+import { isCatalogAnimeId } from './shared-anime'
 
 export const CATALOG_POSITION_IDS = 12
 
@@ -23,7 +24,7 @@ export interface CatalogBookmark {
 
 export function isCatalogPositionIds(value: unknown): value is number[] {
   return Array.isArray(value) && value.length > 0 && value.length <= CATALOG_POSITION_IDS
-    && value.every(id => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
+    && value.every(id => typeof id === 'number' && isCatalogAnimeId(id))
 }
 
 export function isCatalogBookmark(value: unknown): value is CatalogBookmark {

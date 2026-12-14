@@ -2,6 +2,8 @@
 // 不需要拿；登录态靠 /me 探。极简 store：单个 user 值 + 订阅，够登录入口和后续追番用。
 import { useEffect, useState } from 'react'
 import { fetchApi } from './request'
+import type { AdminAuditPage } from '../shared/admin-audit'
+import type { AdminAccount, AdminChange } from '../shared/admin'
 
 const INVITE_STORAGE_KEY = 'mapletools-pending-invite'
 
@@ -26,6 +28,8 @@ export function clearPendingInvite(): void {
 export interface AuthUser {
   id: number
   username: string
+  admin: boolean
+  restrictedCatalog?: boolean
   createdAt: string
   /** Bangumi 数字 UID 或自定义用户名；空串表示尚未设置。 */
   bgmUid: string
@@ -72,8 +76,9 @@ class AuthRequestError extends Error {
 
 export class LoginConfirmationError extends Error {}
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
-  const res = await (path === '/me' ? fetchApi : fetch)(`/api/auth${path}`, {
+async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await (path === '/me' || signal ? fetchApi : fetch)(`/api/auth${path}`, {
+    signal,
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -87,6 +92,8 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 type MeRes = {
   id: number
   username: string
+  admin: boolean
+  restrictedCatalog?: boolean
   createdAt: string
   bgmUid: string
   email: string | null
@@ -147,6 +154,8 @@ export const auth = {
       setUser({
         id: me.id,
         username: me.username,
+        admin: me.admin === true,
+        restrictedCatalog: me.admin === true || me.restrictedCatalog === true,
         createdAt: me.createdAt,
         bgmUid: me.bgmUid,
         email: me.email,
@@ -218,6 +227,15 @@ export const auth = {
   },
   async resetUsers(): Promise<{ total: number; users: { username: string; self: boolean }[] }> {
     return request('/reset/users')
+  },
+  adminAudit(params: URLSearchParams, signal: AbortSignal): Promise<AdminAuditPage> {
+    return request('/admins/logs?' + params, undefined, signal)
+  },
+  adminAccounts(): Promise<{ users: AdminAccount[] }> {
+    return request('/admins')
+  },
+  saveAdminAccounts(expectedOwner: number, changes: AdminChange[]): Promise<{ users: AdminAccount[] }> {
+    return request('/admins', { expectedOwner, changes })
   },
   async checkReset(token: string): Promise<{ username: string }> {
     return request(`/reset/check?token=${encodeURIComponent(token)}`)

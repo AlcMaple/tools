@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { sniffCoverMime } from '../../shared/cover-image'
 import { dataDir } from '../data-dir'
 import { noteBgmRequest } from './bgm-health'
 
@@ -66,12 +67,24 @@ export function noteCoverRateLimit(): void {
   limitedUntil = Math.max(limitedUntil, Date.now() + 15 * 60_000)
 }
 
+// 只拦明显截断和伪图片，不把文件头尾检查当成完整解码
+function intact(body: Buffer, mime: string): boolean {
+  const type = sniffCoverMime(body)
+  if (!type || type !== (mime === 'image/jpg' ? 'image/jpeg' : mime)) return false
+  if (type === 'image/webp') return body.readUInt32LE(4) + 8 <= body.length
+  if (type === 'image/jpeg') return body.includes(Buffer.from([0xff, 0xd9]), Math.max(3, body.length - 32))
+  if (type === 'image/png') return body.includes(Buffer.from('IEND'), 8)
+  return body.length > 13 && body.includes(0x3b, 13)
+}
+
 async function readCached(base: string): Promise<CoverImage | null> {
-  for (const ext of Object.keys(TYPE_BY_EXT)) {
+  for (const [ext, contentType] of Object.entries(TYPE_BY_EXT)) {
     try {
-      return { contentType: TYPE_BY_EXT[ext], body: await readFile(`${base}.${ext}`) }
-    } catch {
-      // 没有这个扩展名的缓存，继续试下一个
+      const body = await readFile(base + '.' + ext)
+      if (intact(body, contentType)) return { contentType, body }
+      console.warn('[cover] invalid disk image', base.slice(-12), ext, body.length)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
   }
   return null
@@ -93,7 +106,7 @@ async function fetchUpstream(path: string): Promise<CoverImage> {
   if (upstream.status === 429) noteCoverRateLimit()
   if (!upstream.ok || !upstream.body) {
     await upstream.body?.cancel()
-    throw new CoverError(`upstream HTTP ${upstream.status}`, 502)
+    throw new CoverError(`upstream HTTP ${upstream.status}`, upstream.status === 404 ? 404 : 502)
   }
   const contentType = upstream.headers.get('content-type')?.split(';', 1)[0]?.toLowerCase() ?? ''
   if (!EXT[contentType]) {
@@ -117,7 +130,9 @@ async function fetchUpstream(path: string): Promise<CoverImage> {
     await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
-  return { contentType, body: Buffer.concat(chunks, size) }
+  const body = Buffer.concat(chunks, size)
+  if (!intact(body, contentType)) throw new CoverError('invalid cover bytes', 404)
+  return { contentType, body }
 }
 
 export function getBgmCover(path: string): Promise<CoverImage> {

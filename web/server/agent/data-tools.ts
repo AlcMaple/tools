@@ -5,6 +5,7 @@ import { AGENT_TOOLS,type AgentToolName,type JsonValue,type AgentErrorCode } fro
 import { matchesContract,validateToolResult } from './validation'
 import type { ReadTool } from './run-service'
 import type { CalendarWeekday } from '../bgm/calendar'
+import { indexedAnimeRestricted, publicAnimeCondition } from '../bgm/anime-search'
 
 export const READ_DATA_TOOLS = ['searchOfflineAnime','readCurrentAnimeContext','readCachedCalendar','readAiringSchedule','listMyTracks','listPublicReviews','aggregatePublicData'] as const
 export const GUEST_DATA_TOOLS = ['readCachedCalendar','listPublicReviews','aggregatePublicData'] as const
@@ -16,6 +17,7 @@ export interface DataDependencies {
   index:()=>Database.Database|null
   calendar:()=>{data:CalendarWeekday[];updatedAt:number}|null
   now?:()=>number
+  canSeeRestricted?:(uid:number)=>boolean
   // 仅 dev：本机没有离线索引时借线上离线结果（线上已模糊匹配），写入 bgm_search_additions 并返回命中。生产不接。
   devIndexFallback?:(query:string)=>Promise<{bgmId:number;name:string;nameCn:string;date:string;score:number}[]>
 }
@@ -49,6 +51,7 @@ export function createAgentDataTools(deps:DataDependencies,principal:DataPrincip
     try{
       guard(true)
       if(!matchesContract(AGENT_TOOLS[name].parameters,args))return fail('INVALID_ARGUMENT','查询参数不符合工具合同。')
+      const allowRestricted = principal.kind === 'user' && deps.canSeeRestricted?.(principal.uid) === true
       const f=(args.filters??{}) as Record<string,JsonValue>,limit=Number(f.limit??30)
       let result:unknown
       if(name==='searchOfflineAnime'){
@@ -76,18 +79,20 @@ export function createAgentDataTools(deps:DataDependencies,principal:DataPrincip
           result=success({items:out},'offline_index','BGM 离线索引与本地补充（开发环境借用）',borrowed.length>out.length)
         }else{
         const columns=index.prepare('PRAGMA table_info(anime)').all() as {name:string}[]
-        const query=`SELECT bgm_id,name,name_cn,aliases,date,score,${columns.some(c=>c.name==='tags')?'tags':"'[]' AS tags"},${columns.some(c=>c.name==='eps')?'eps':'0 AS eps'} FROM anime`
+        const query=`SELECT bgm_id,name,name_cn,aliases,date,score,${columns.some(c=>c.name==='tags')?'tags':"'[]' AS tags"},${columns.some(c=>c.name==='eps')?'eps':'0 AS eps'} FROM anime WHERE ${allowRestricted ? '1' : publicAnimeCondition(index)}`
         let similar:string[]=[]
-        if(f.similarToBgmId!==undefined){const base=index.prepare(query+' WHERE bgm_id=?').get(Number(f.similarToBgmId)) as Row|undefined;similar=list(base?.tags);if(!similar.length)return fail('CONTEXT_MISSING','目标番剧没有可用的离线标签。')}
+        if(f.similarToBgmId!==undefined){const base=index.prepare(query+' AND bgm_id=?').get(Number(f.similarToBgmId)) as Row|undefined;similar=list(base?.tags);if(!similar.length)return fail('CONTEXT_MISSING','目标番剧没有可用的离线标签。')}
         const seen=new Set<number>(),hits:{item:ReturnType<typeof anime>;score:number;rank:number}[]=[]
         let scanned=0
-        const collect=(rows:Iterable<unknown>)=>{for(const raw of rows){guard();if(++scanned>100000)throw fail('QUOTA_EXCEEDED','离线候选过多，请缩小范围。');const r=raw as Row,id=Number(r.bgm_id);if(!Number.isSafeInteger(id)||id<=0||seen.has(id))continue;seen.add(id);const item=anime(r);if(!item.title)continue
+        const collect=(rows:Iterable<unknown>, additions=false)=>{for(const raw of rows){guard();if(++scanned>100000)throw fail('QUOTA_EXCEEDED','离线候选过多，请缩小范围。');const r=raw as Row,id=Number(r.bgm_id);if(!Number.isSafeInteger(id)||id<=0||seen.has(id))continue;seen.add(id)
+          if(additions&&!allowRestricted&&indexedAnimeRestricted(index,id))continue
+          const item=anime(r);if(!item.title)continue
           const q=text(f.query,120).trim().toLowerCase(),hay=[item.title,item.titleCn,text(r.aliases,8192)].join(' ').toLowerCase()
           if(q&&!hay.includes(q)||!tagged(f.tags,item.tags)||f.similarToBgmId===id||similar.length&&!similar.some(t=>item.tags.includes(t)))continue
           if(!structuralOk(item))continue
           hits.push({item,score:Number(r.score)||0,rank:similar.filter(t=>item.tags.includes(t)).length+(q&&(item.title.toLowerCase()===q||item.titleCn.toLowerCase()===q)?100:0)})}}
         collect(index.prepare(query).iterate())
-        collect(deps.db.prepare("SELECT bgm_id,name,name_cn,aliases,date,score,'[]' AS tags,0 AS eps FROM bgm_search_additions").iterate())
+        collect(deps.db.prepare("SELECT bgm_id,name,name_cn,aliases,date,score,'[]' AS tags,0 AS eps FROM bgm_search_additions").iterate(),true)
         hits.sort((a,b)=>b.rank-a.rank||b.score-a.score||a.item.bgmId-b.item.bgmId)
         result=success({items:hits.slice(0,limit).map(h=>h.item)},'offline_index','BGM 离线索引与本地补充',hits.length>limit)
         }
@@ -96,6 +101,7 @@ export function createAgentDataTools(deps:DataDependencies,principal:DataPrincip
         const row=deps.db.prepare('SELECT current_bgm_id,page_context_json FROM agent_sessions WHERE user_id=? AND id=?').get(principal.uid,principal.sessionId) as {current_bgm_id:number|null;page_context_json:string}|undefined
         const page=row?.page_context_json?JSON.parse(row.page_context_json) as PageAnimeContext:null
         if(!page||page.bgmId!==row?.current_bgm_id||page.bgmId<=0)return fail('CONTEXT_MISSING','请先从番剧卡片带入当前资料。')
+        if (!allowRestricted && indexedAnimeRestricted(deps.index(), page.bgmId)) return fail('NOT_FOUND', '没有找到这部作品')
         const {summary,loadedAt,...item}=page
         result=success({anime:item,summary,loadedAt},'current_page','用户带入的当前页面资料')
       }else if(name==='readCachedCalendar'){
@@ -118,6 +124,7 @@ export function createAgentDataTools(deps:DataDependencies,principal:DataPrincip
         if(!airDate||!title){
           let row:Row|undefined
           const index=deps.index()
+          if (!allowRestricted && indexedAnimeRestricted(index, bgmId)) return fail('NOT_FOUND', '没有找到这部作品')
           if(index){try{row=index.prepare('SELECT name,name_cn,date FROM anime WHERE bgm_id=?').get(bgmId) as Row|undefined}catch{/* 索引损坏时退到补充表 */}}
           row??=deps.db.prepare('SELECT name,name_cn,date FROM bgm_search_additions WHERE bgm_id=?').get(bgmId) as Row|undefined
           if(row){

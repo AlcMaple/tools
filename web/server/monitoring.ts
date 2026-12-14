@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context, ErrorHandler, MiddlewareHandler } from 'hono'
 import { getSession } from './auth'
 import { sanitizeSentryUser } from '../shared/sentry-user'
+import type { CatalogPerformance } from '../shared/catalog-performance'
 
 const DEFAULT_TRACES_SAMPLE_RATE = 0.05
 const dsn = process.env.SENTRY_DSN?.trim()
@@ -117,6 +118,13 @@ export function captureClientLog(msg: string, userAgent?: string, tape?: string[
   })
 }
 
+export function captureCatalogPerformance(report: CatalogPerformance, userAgent?: string): void {
+  if (!enabled) return
+  Sentry.captureMessage('catalog browse performance', {
+    level: 'info', tags: { channel: 'catalog-performance' }, extra: { viewport: report.viewport, samples: report.samples, clientUserAgent: userAgent },
+  })
+}
+
 export function monitoringMiddleware(): MiddlewareHandler {
   return async (c, next) => {
     const requestId = randomUUID()
@@ -124,7 +132,7 @@ export function monitoringMiddleware(): MiddlewareHandler {
     c.header('X-Request-ID', requestId)
     const method = c.req.method
     const path = stablePath(c.req.path)
-    const logTiming = ['/api/search', '/api/tracks', '/api/auth/me', '/api/xifan/search', '/api/xifan/locate'].includes(c.req.path)
+    const logTiming = ['/api/catalog', '/api/search', '/api/tracks', '/api/auth/me', '/api/xifan/search', '/api/xifan/locate'].includes(c.req.path)
     const receivedAt = Date.now()
     if (logTiming) console.info(`[request:server] id=${requestId} ${method} ${path} receivedAt=${receivedAt}`)
     const logHeaders = (): void => {

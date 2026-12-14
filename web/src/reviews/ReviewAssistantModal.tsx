@@ -1,3 +1,4 @@
+import { ask, discard } from '../ConfirmAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Track } from '../api'
 import { useAuth, type AiConfig } from '../auth'
@@ -77,13 +78,17 @@ export function ReviewAssistantModal({
 
   const material = useRef<Material | null>(null)
 
+  const unsaved = useRef(false)
+  const close = async (): Promise<void> => {
+    if (!busy && (!unsaved.current || await discard())) onClose()
+  }
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') void close()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, busy])
 
   // 打开即拉服务端状态：有草稿就直接进对应步骤恢复（跨设备恢复靠这里）。
   useEffect(() => {
@@ -132,15 +137,28 @@ export function ReviewAssistantModal({
 
   // ── 自动保存草稿（防抖）──────────────────────────────────────────────────────
   const saveTimer = useRef<number | undefined>(undefined)
+  const saveGeneration = useRef(0)
+  const savingDraft = useRef(Promise.resolve())
+  // 已送出的自动保存须先收尾，避免删除草稿后又被迟到的写入重建
+  const finishAutosave = async (): Promise<void> => {
+    window.clearTimeout(saveTimer.current)
+    await savingDraft.current
+  }
   const scheduleSave = useCallback(
     (patch: Parameters<typeof saveDraft>[2]) => {
       if (!mode) return
+      unsaved.current = true
+      const generation = ++saveGeneration.current
       window.clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(() => {
-        void saveDraft(track.bgmId, mode, patch)
-          .then(() => setSavedTick((t) => t + 1))
-          .catch(() => {
-            /* 自动保存失败不打断编辑；下次输入会再试 */
+        savingDraft.current = savingDraft.current.then(() => saveDraft(track.bgmId, mode, patch))
+          .then(() => {
+            if (generation !== saveGeneration.current) return
+            unsaved.current = false
+            setSavedTick(t => t + 1)
+          })
+          .catch(error => {
+            if (generation === saveGeneration.current) toast(error instanceof Error ? error.message : '草稿自动保存失败', { err: true })
           })
       }, 800)
     },
@@ -166,8 +184,10 @@ export function ReviewAssistantModal({
 
   async function runQuestions(): Promise<void> {
     if (!mode) return
+    if (questions.length && !await ask('重新生成问题？', '当前问题和已填写的回答将被替换', '重新生成', false)) return
     setBusy(true)
     try {
+      await finishAutosave()
       let qs: ReviewQuestion[]
       if (aiConfig.provider === 'byok') {
         const m = await ensureMaterial()
@@ -181,9 +201,10 @@ export function ReviewAssistantModal({
       }
       // 换了一批问题，旧勾选和逐题补充对不上新选项，清掉。
       const nextAnswers: ReviewAnswers = { picks: {}, custom: {} }
+      await saveDraft(track.bgmId, mode, { ...settings, questions: qs, answers: nextAnswers })
+      unsaved.current = false
       setQuestions(qs)
       setAnswers(nextAnswers)
-      await saveDraft(track.bgmId, mode, { ...settings, questions: qs, answers: nextAnswers })
       setStep('questions')
     } catch (err) {
       toast(err instanceof Error ? err.message : '……没写出来，再让我试一次', { err: true })
@@ -229,6 +250,7 @@ export function ReviewAssistantModal({
 
   async function runDraft(): Promise<void> {
     if (!mode) return
+    if (body.trim() && !await ask('重新生成点评？', '新生成的内容将替换当前正文', '重新生成', false)) return
     setBusy(true)
     setStreaming(true)
     setReconnecting(null)
@@ -244,7 +266,9 @@ export function ReviewAssistantModal({
     const onRetry = (attempt: number): void => setReconnecting(attempt)
     try {
       // 先把当前勾选和补充落库，避免防抖没来得及保存就生成
+      await finishAutosave()
       await saveDraft(track.bgmId, mode, { ...settings, questions, answers })
+      unsaved.current = false
       let truncated = false
       if (aiConfig.provider === 'byok') {
         const m = await ensureMaterial()
@@ -272,7 +296,8 @@ export function ReviewAssistantModal({
     } catch (err) {
       toast(err instanceof Error ? err.message : '……没写出来，再让我试一次', { err: true })
       // 一个字都没有就退回问题步骤；有半截就留在正文让用户改
-      if (!acc) setStep(questions.length ? 'questions' : 'setup')
+      if (body) setBody(body)
+      else if (!acc) setStep(questions.length ? 'questions' : 'setup')
     } finally {
       setReconnecting(null)
       setStreaming(false)
@@ -283,10 +308,11 @@ export function ReviewAssistantModal({
   // ── 操作 ────────────────────────────────────────────────────────────────────
   async function onSaveDraft(): Promise<void> {
     if (!mode) return
-    window.clearTimeout(saveTimer.current)
     setBusy(true)
     try {
+      await finishAutosave()
       await saveDraft(track.bgmId, mode, { ...settings, questions, answers, body })
+      unsaved.current = false
       toast('存好了，别弄丢')
       onClose()
     } catch (err) {
@@ -296,15 +322,16 @@ export function ReviewAssistantModal({
     }
   }
 
-  const [confirmPublish, setConfirmPublish] = useState(false)
   async function onPublish(): Promise<void> {
     if (!mode) return
     if (!body.trim()) {
       toast('还什么都没写呢', { err: true })
       return
     }
+    if (!await ask('发布点评？', `将更新《${track.titleCn || track.title}》当前模式的点评，${user?.tracksPublic ? '其他用户可以看到' : '目前只有你自己可见'}`, '发布点评', false)) return
     setBusy(true)
     try {
+      await finishAutosave()
       const next = await publishReview(track.bgmId, mode, {
         ...settings,
         body,
@@ -317,12 +344,12 @@ export function ReviewAssistantModal({
       toast(err instanceof Error ? err.message : '没发出去……再试一次', { err: true })
     } finally {
       setBusy(false)
-      setConfirmPublish(false)
     }
   }
 
   async function onRetract(): Promise<void> {
     if (!mode) return
+    if (!await ask('收回点评？', `《${track.titleCn || track.title}》这篇点评将停止展示给其他用户`, '收回点评', false)) return
     setBusy(true)
     try {
       const next = await retractReview(track.bgmId, mode)
@@ -337,8 +364,10 @@ export function ReviewAssistantModal({
 
   async function onDeleteDraft(): Promise<void> {
     if (!mode) return
+    if (!await ask('删除点评草稿？', `《${track.titleCn || track.title}》当前模式的草稿和回答将被删除，不影响已发布的点评`, '删除草稿')) return
     setBusy(true)
     try {
+      await finishAutosave()
       const next = await deleteReview(track.bgmId, mode, 'draft')
       setState((s) => (s && mode ? { ...s, [mode]: next } : s))
       toast('扔掉了')
@@ -368,12 +397,12 @@ export function ReviewAssistantModal({
     <div
       className="dlg-backdrop open"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) void close()
       }}
     >
       <div role="dialog" aria-modal="true" aria-label="写点评" className="dlg" style={{ maxWidth: 560 }}>
         <span className="tape tl teal" />
-        <button type="button" className="dlg-close" onClick={onClose} aria-label="关闭" title="关闭">
+        <button type="button" className="dlg-close" disabled={busy} onClick={() => void close()} aria-label="关闭" title="关闭">
           <Ic name="x" cls="ic" />
         </button>
 
@@ -431,7 +460,7 @@ export function ReviewAssistantModal({
             onRegen={runDraft}
             onBackToQuestions={() => setStep('questions')}
             onSaveDraft={onSaveDraft}
-            onPublish={() => setConfirmPublish(true)}
+            onPublish={onPublish}
             onRetract={onRetract}
             onCopy={onCopy}
             onDeleteDraft={onDeleteDraft}
@@ -451,27 +480,6 @@ export function ReviewAssistantModal({
           </p>
         )}
 
-        {confirmPublish && (
-          <div className="dlg-backdrop open" onMouseDown={(e) => e.target === e.currentTarget && setConfirmPublish(false)}>
-            <div role="dialog" aria-modal="true" className="dlg" style={{ maxWidth: 380 }}>
-              <span className="tape tl sakura" />
-              <h3 className="dlg-title">真的要发出去了？</h3>
-              <p className="dlg-sub">
-                {user?.tracksPublic
-                  ? '哼……你的手帐是摊开的，发出去同好就看得到了，到时候别脸红。'
-                  : '现在只有你自己看得到。想让别人也看到，去设置里公开追番。'}
-              </p>
-              <div className="dlg-actions">
-                <button type="button" className="btn btn-ghost" onClick={() => setConfirmPublish(false)}>
-                  再想想
-                </button>
-                <button type="button" className="btn btn-primary" disabled={busy} onClick={onPublish}>
-                  发
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
       </div>
     </div>

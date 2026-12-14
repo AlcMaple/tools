@@ -18,6 +18,8 @@ import UpdateBanner from './components/UpdateBanner'
 import EditContextMenu from './components/EditContextMenu'
 import { downloadStore } from './stores/downloadStore'
 import { updateStore } from './stores/updateStore'
+import { desktopLibraryStore, useDesktopLibraryStatus } from './stores/desktopLibraryStore'
+import { DesktopLibraryStatus } from './components/DesktopLibraryStatus'
 
 function DownloadProgressListener(): null {
   useEffect(() => {
@@ -43,6 +45,10 @@ function UpdaterListener(): null {
  */
 function Shell(): JSX.Element {
   const location = useLocation()
+  const library = useDesktopLibraryStatus()
+  const viewingLibrary = ['/my-anime', '/calendar', '/anime-info', '/homework', '/miaoyu'].includes(location.pathname)
+  useEffect(desktopLibraryStore.start, [])
+  useEffect(() => desktopLibraryStore.monitor(viewingLibrary), [viewingLibrary])
   // /settings 渲染自己的分类 rail;/play 是沉浸式播放页 —— 两者都不要全局侧边栏
   const isFullscreen =
     location.pathname.startsWith('/settings') || location.pathname.startsWith('/play')
@@ -54,7 +60,9 @@ function Shell(): JSX.Element {
         id="page-scroll"
         className={`h-full overflow-y-auto custom-scrollbar ${isFullscreen ? '' : 'ml-0 md:ml-16 lg:ml-64'}`}
       >
-        <Routes>
+        {viewingLibrary && library.scope === 'starting' ? (
+          <div className="px-8 pt-20"><DesktopLibraryStatus /></div>
+        ) : <Routes key={library.scope}>
           <Route path="/" element={<LocalLibrary />} />
           <Route path="/search" element={<SearchDownload />} />
           <Route path="/queue" element={<DownloadQueue />} />
@@ -68,7 +76,7 @@ function Shell(): JSX.Element {
           <Route path="/order-judge" element={<OrderJudge />} />
           {/* 在线观看播放页,无侧边栏入口 —— 只从追番卡片「播放」按钮进入 */}
           <Route path="/play" element={<OnlinePlayer />} />
-        </Routes>
+        </Routes>}
       </div>
       {/* UpdateBanner 用 fixed 定位悬浮在 TopBar 下方居中，不参与 page-scroll
          的文档流，所以不会把任何页面内容推下去。挂在 Shell 顶层而不是

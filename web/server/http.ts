@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
-import { createConnection } from 'node:net'
+import { createConnection, isIP } from 'node:net'
+import { lookup } from 'node:dns'
 import { promisify } from 'node:util'
 import { Agent, EnvHttpProxyAgent, fetch as undiciFetch, ProxyAgent, setGlobalDispatcher } from 'undici'
 import { noteBgmRequest } from './bgm/bgm-health'
+import { publicAddress } from './public-address'
 
 const IS_PRODUCTION = process.env.NODE_ENV === 'production' || !!process.env.VERCEL
 const HAS_PROXY_ENV = !!(
@@ -28,6 +30,63 @@ if (HAS_PROXY_ENV) setGlobalDispatcher(new EnvHttpProxyAgent())
 const PROBE_URL = 'https://next.xifanacg.com/'
 const execFileAsync = promisify(execFile)
 const DIRECT_AGENT = new Agent()
+
+async function publicFallbackAddresses(host: string): Promise<{ address: string; family: 4 }[]> {
+  const query = new URL('https://dns.google/resolve')
+  query.searchParams.set('name', host)
+  query.searchParams.set('type', 'A')
+  const response = await fetch(query, { redirect: 'error', signal: AbortSignal.timeout(5000) })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error(`公网 DNS 返回 HTTP ${response.status}`)
+  }
+  const result = await response.json() as { Status?: number; Answer?: { type?: number; data?: string }[] }
+  return result.Status === 0 && Array.isArray(result.Answer) ? result.Answer.flatMap(record =>
+    record?.type === 1 && typeof record.data === 'string' && isIP(record.data) === 4 ? [{ address: record.data, family: 4 as const }] : []) : []
+}
+
+// 管理员填写的文件地址必须在真正连接时校验解析结果，避免二次 DNS 把请求转向内网
+const PUBLIC_FILE_AGENT = new Agent({ connect: { lookup(host, options, callback) {
+  lookup(host, { all: true, family: options.family }, (error, addresses) => {
+    if (error) { callback(error, '', 0); return }
+    const connectTo = (resolved: typeof addresses): void => {
+      if (!resolved.length || resolved.some(entry => !publicAddress(entry.address))) {
+        callback(Object.assign(new Error('文件地址解析到非公网地址'), { code: 'PRIVATE_FILE_ADDRESS' }), '', 0)
+        return
+      }
+      if (options.all) callback(null, resolved, 0)
+      else callback(null, resolved[0].address, resolved[0].family)
+    }
+    // Clash 本地会返回测试网段作为假地址。只对这种结果另查真实地址，连接仍固定到校验过的公网 IP
+    if (!IS_PRODUCTION && addresses.length && addresses.every(entry => /^198\.(?:18|19)\./.test(entry.address))) {
+      void publicFallbackAddresses(host).then(connectTo, cause => callback(new Error('无法取得文件地址的公网解析', { cause }), '', 0))
+    } else {
+      connectTo(addresses)
+    }
+  })
+} } })
+
+export async function fetchPublicFile(url: string, signal: AbortSignal): Promise<Response> {
+  let target = new URL(url)
+  for (let redirects = 0; redirects <= 4; redirects++) {
+    const host = target.hostname.replace(/^\[|\]$/g, '')
+    const allowedHost = isIP(host) ? publicAddress(host)
+      : host.includes('.') && !host.endsWith('.') && !/\.(?:test|local|localhost|internal|invalid)$/i.test(host)
+    if (target.protocol !== 'https:' || target.username || target.password || !allowedHost) throw new Error('仅支持公网 HTTPS 文件地址')
+    const options: RequestInit & { dispatcher: Agent } = {
+      dispatcher: PUBLIC_FILE_AGENT, redirect: 'manual', signal,
+      headers: { 'User-Agent': 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)', 'Accept-Encoding': 'identity' },
+    }
+    const response = await fetch(target, options)
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response
+    const location = response.headers.get('location')
+    await response.body?.cancel()
+    if (!location) throw new Error('文件地址的跳转缺少目标')
+    target = new URL(location, target)
+  }
+  throw new Error('文件地址的跳转次数过多')
+}
+
 const PROXY_REFRESH_COOLDOWN_MS = 5_000
 let activeProxyUrl: string | null = null
 let proxyRefreshAt = 0

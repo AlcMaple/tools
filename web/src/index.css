@@ -84,6 +84,43 @@
 .form-note { min-height: 18px; margin: 8px 0 2px; font-size: 12.5px; color: var(--teal); }
 .form-note.err { color: var(--sakura); }
 
+.admin-settings { display: grid; gap: 10px; max-width: 36rem; padding-top: 12px; }
+.admin-settings p { margin: 0; }
+.admin-settings-list { max-height: 18rem; overflow-y: auto; }
+.admin-settings-list::-webkit-scrollbar { width: 4px; }
+.admin-settings-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+.admin-settings-user { display: flex; align-items: center; gap: 10px; min-height: 44px; border-bottom: 1px dashed var(--line); cursor: pointer; }
+.admin-settings-user:has(input:disabled) { cursor: default; }
+.admin-settings-user input { width: 18px; height: 18px; accent-color: var(--teal); }
+.admin-settings-user > span { flex: 1; overflow-wrap: anywhere; }
+.admin-settings-user > small { flex: none; }
+.admin-settings > button { justify-self: start; }
+.admin-audit, .admin-audit-form { display: grid; gap: 12px; min-width: 0; }
+.admin-audit-line { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.admin-audit-line .field { min-width: 0; margin: 0; }
+.audit-calendar.dd { padding: 8px; overflow-y: auto; }
+.audit-month { display: flex; align-items: center; justify-content: space-between; }
+.audit-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; align-items: center; margin: 6px 0; }
+.audit-days span { color: var(--ink-sub); font-size: 12px; }
+.audit-calendar button { min-height: 34px; padding: 0; border: 0; border-radius: 7px; color: inherit; background: transparent; cursor: pointer; }
+.audit-month button { min-width: 38px; color: var(--teal); }
+.audit-month:first-child button[aria-label] { font-size: 24px; }
+.audit-calendar button[aria-pressed="true"], .audit-calendar button:active { background: var(--teal); color: white; }
+.audit-calendar button:disabled { opacity: .45; cursor: default; }
+.audit-time { display: flex; gap: 4px; }
+.audit-time button { min-width: 48px; background: var(--paper-2); border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.audit-time button[aria-expanded="true"] { border-color: var(--teal); }
+.audit-time-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 6px 0; font-variant-numeric: tabular-nums; }
+.admin-audit-validation { min-height: 1.4em; }
+.admin-audit-list { list-style: none; margin: 0; padding: 0; }
+.admin-audit-list li { display: grid; gap: 3px; padding: 10px 0; border-top: 1px dashed var(--line); overflow-wrap: anywhere; }
+.admin-audit-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.admin-audit-head strong { color: var(--teal); }
+.admin-audit-head time { color: var(--ink-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .admin-audit-line { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* AI 设置 */
 .ai-settings { display: grid; gap: 16px; max-width: 36rem; padding-top: 12px; }
 .ai-settings-source { align-self: flex-start; display: inline-grid; grid-template-columns: repeat(2, 1fr); }
@@ -579,6 +616,25 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 
 .catalog-details-status { position: absolute; bottom: calc(100% + 6px); left: 18px; right: 18px; margin: 0; padding: 10px 12px; background: var(--card); color: var(--sakura); border: 1px solid var(--sakura); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
 
+.shared-anime-entry { margin-bottom: 10px; }
+.shared-anime-form { display: grid; gap: 14px; }
+.shared-anime-cover { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; }
+.shared-anime-cover .shared-anime-cover-thumb { width: 72px; height: 100px; object-fit: contain; background: var(--field-bg); border-radius: 6px; }
+.shared-anime-cover-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.shared-anime-fields, .shared-anime-names, .shared-anime-lists { display: grid; gap: 10px; }
+.shared-anime-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.shared-anime-names, .shared-anime-lists { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.shared-anime-name-hint { grid-column: 1 / -1; }
+.shared-anime-form textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; resize: vertical; }
+.shared-anime-form textarea:focus-visible, .shared-anime-entry:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.shared-anime-form textarea::-webkit-scrollbar-track { margin-block: 6px; }
+@media (max-width: 480px) {
+  .shared-anime-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shared-anime-names, .shared-anime-lists { grid-template-columns: minmax(0, 1fr); }
+  .shared-anime-entry { min-height: 44px; }
+  .shared-anime-cover-actions .btn { min-height: 44px; }
+}
+
 .catalog-downloads ul { margin: 0; padding: 0; list-style: none; }
 .catalog-downloads section h3 { margin: 18px 0 2px; color: var(--teal); }
 .download-row { display: grid; gap: 5px; padding: 12px 0; overflow-wrap: anywhere; }
@@ -587,12 +643,35 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 .download-actions, .download-tools, .download-choices, .download-episodes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .download-tools { justify-content: space-between; }
 .download-tools:not(:empty), .download-warning { margin-bottom: 12px; }
+.download-search {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper-2);
+}
+.download-search-heading, .download-search-actions, .download-search-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.download-search-heading, .download-search-submit { justify-content: space-between; }
+.download-search h3 { margin: 0; font-size: 14px; }
+.download-search ul.download-search-terms { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.download-search-terms li { max-width: 100%; padding: 3px 7px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--ink-sub); font-size: 12px; overflow-wrap: anywhere; }
+.download-search-form { display: grid; gap: 8px; }
+.download-search textarea { width: 100%; max-height: 12em; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; font-size: 14px; resize: vertical; }
+.download-search textarea::-webkit-scrollbar-track { margin-block: 6px; }
+.download-search :is(button, textarea):focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.download-search-submit p { font-size: 12px; }
+.download-search-error { color: var(--sakura); }
 .download-actions { margin-top: 4px; }
 .download-text { padding: 4px 3px; color: var(--teal); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .download-filter { gap: 8px; color: var(--ink-sub); font-size: 13px; }
 .download-filter > input { width: 76px; min-height: 36px; padding: 5px 9px; }
 .download-more { margin-top: 16px; }
 .download-copy { min-width: 7em; }
+.download-share { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.download-share code { color: var(--ink); }
+.download-editor input[data-inferred=true] { color: var(--teal); }
 .download-help { margin-top: 14px; color: var(--ink-sub); font-size: 13px; }
 .download-help summary { cursor: pointer; width: fit-content; }
 .download-help p { margin-top: 6px; }
@@ -604,10 +683,39 @@ body:has(.catalog-details[open]), body:has(.catalog-cover-preview[open]) { overf
 .download-editor legend { margin-bottom: 6px; }
 .download-choices button { padding: 6px 12px; color: var(--ink-sub); border: 1px solid var(--line); border-radius: 16px; font-size: 13px; }
 .download-choices button[aria-pressed=true] { color: var(--teal); border-color: var(--teal-line); background: var(--teal-wash); }
+.download-coverage-hints { display: grid; gap: 4px; margin: 8px 0 0; }
+.download-coverage-hints > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
+.download-coverage-hints dt { color: var(--ink); font-weight: 600; }
+.download-coverage-hints dd { margin: 0; }
 .download-episodes > label { width: 100px; }
 .download-save { position: relative; margin-top: 14px; }
 .download-notice { position: absolute; bottom: calc(100% + 3px); left: 0; width: max-content; max-width: 100%; background: var(--card); color: var(--sakura); font-size: 13px; }
 @media (max-width: 600px) {
+  .download-search .btn { min-height: 44px; }
   .download-actions .btn, .download-choices button, .download-text { min-height: 40px; display: inline-flex; align-items: center; }
   .download-choices button { padding-inline: 9px; }
+}
+
+.catalog-art {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 8px;
+  font-size: 12px; line-height: 1.35; color: var(--teal);
+}
+.dlg-cover-btn .catalog-art { position: relative; overflow: hidden; gap: 4px; }
+.catalog-art[data-state="loading"] {
+  background: linear-gradient(115deg, #ebeae7 24%, #f6f5f2 48%, #ebeae7 72%);
+}
+.catalog-art[data-state="recovering"] { background: #eaf3f1; }
+.catalog-art[data-state="failed"] { color: #945049; background: #f8edeb; padding-bottom: 40px; }
+.catalog-art-retry {
+  position: absolute; z-index: 2; left: 50%; top: calc(50% + 10px);
+  transform: translateX(-50%); width: max-content; min-width: 64px; height: 40px;
+  background: transparent; border: 0; color: var(--teal); font-size: 13px;
+  text-decoration: underline; text-underline-offset: 4px; cursor: pointer;
+}
+.catalog-art-retry:focus-visible { outline: 2px solid var(--teal); border-radius: 8px; }
+.catalog-art-retry:active { opacity: .65; }
+.catalog-art[data-state="loading"]::after {
+  content: ''; width: 5px; height: 5px; border-radius: 50%;
+  background: #b6b4b0; box-shadow: -11px 0 #cac8c4, 11px 0 #cac8c4;
 }

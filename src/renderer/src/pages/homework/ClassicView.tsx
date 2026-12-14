@@ -4,7 +4,7 @@ import {
   Highlight, ModalShell, ModalButton, FormField, ModalInput,
   NoteChip, NoteChipList, NoteTagInput, useNoteTagState, copyTeamText, notesEqual,
   createTeamPasteHandler,
-  commonPrefixLen, matchesClassic, todayStr, cleanCharName,
+  commonPrefixLen, matchesClassic, formatHomeworkDay, cleanCharName,
   GroupMoreMenu,
 } from './shared'
 import { useIsPhone } from '../../hooks/useMediaQuery'
@@ -313,7 +313,7 @@ function DeleteClassicModal({
             </div>
             <div>
               <p className="font-label text-[9px] uppercase tracking-widest text-on-surface-variant/50 mb-0.5">最后更新</p>
-              <p className="text-xs font-mono">{group.updatedAt}</p>
+              <p className="text-xs font-mono">{formatHomeworkDay(group.updatedAt)}</p>
             </div>
           </div>
         </div>
@@ -453,7 +453,7 @@ const ClassicView = forwardRef<ClassicViewHandle, {
     const title = titleInput.trim()
     const team = teamInput.split('、').map(s => cleanCharName(s)).filter(Boolean)
     if (!title || !team.length) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => {
       const existing = prev.find(d => d.title === title)
       if (existing) {
@@ -473,14 +473,14 @@ const ClassicView = forwardRef<ClassicViewHandle, {
   const handleEditTitle = (newTitle: string) => {
     if (!editTitleGroup) return
     setData(prev => prev.map(d =>
-      d.id === editTitleGroup.id ? { ...d, title: newTitle, updatedAt: todayStr() } : d
+      d.id === editTitleGroup.id ? { ...d, title: newTitle, updatedAt: new Date().toISOString() } : d
     ))
     setEditTitleGroup(null)
   }
 
   const handleEditTeam = (team: string[], notes: string[]) => {
     if (!editTeamTarget) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => prev.map(d =>
       d.id === editTeamTarget.groupId
         ? { ...d, updatedAt: now, teams: d.teams.map(t => t.id === editTeamTarget.team.id ? { ...t, team, notes, updatedAt: now } : t) }
@@ -507,7 +507,7 @@ const ClassicView = forwardRef<ClassicViewHandle, {
 
   const handleAddTeam = (team: string[], notes: string[]) => {
     if (!addTeamTarget) return
-    const now = todayStr()
+    const now = new Date().toISOString()
     setData(prev => prev.map(d =>
       d.id === addTeamTarget.id
         ? { ...d, updatedAt: now, teams: [...d.teams, { id: Date.now(), team, notes, updatedAt: now }] }
@@ -622,7 +622,7 @@ const ClassicView = forwardRef<ClassicViewHandle, {
                       <Highlight text={item.title} query={query} />
                     </div>
                     {isPhone && (
-                      <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline">{item.updatedAt}</div>
+                      <div className="mt-1 font-label text-[10px] uppercase tracking-widest text-outline">{formatHomeworkDay(item.updatedAt)}</div>
                     )}
                   </div>
                   {isPhone ? (
@@ -634,7 +634,7 @@ const ClassicView = forwardRef<ClassicViewHandle, {
                     ]} />
                   ) : (
                     <div className="header-actions flex items-center gap-1 shrink-0">
-                      <span className="font-label text-[10px] uppercase tracking-widest text-outline mr-2">{item.updatedAt}</span>
+                      <span className="font-label text-[10px] uppercase tracking-widest text-outline mr-2">{formatHomeworkDay(item.updatedAt)}</span>
                       <button className="p-1.5 rounded-md hover:bg-surface-container-high transition-colors text-on-surface-variant hover:text-secondary" title="新增阵容" onClick={() => setAddTeamTarget(item)}>
                         <span className="material-symbols-outlined" style={{ fontSize: 16 }}>add</span>
                       </button>
@@ -668,7 +668,7 @@ const ClassicView = forwardRef<ClassicViewHandle, {
                             {i < t.team.length - 1 && <span className="sep">、</span>}
                           </span>
                         ))
-                        const meta = <>{t.updatedAt}<span className="text-outline-variant/40 mx-1.5">·</span>{t.team.length}/5</>
+                        const meta = <>{formatHomeworkDay(t.updatedAt)}<span className="text-outline-variant/40 mx-1.5">·</span>{t.team.length}/5</>
                         const menuItems = [
                           { icon: 'content_copy', label: '复制', tone: 'tertiary' as const, onClick: () => copyWithFeedback(`tm-${t.id}`, copyTeamText(t.team, t.notes)) },
                           { icon: 'edit', label: '编辑', tone: 'secondary' as const, onClick: () => setEditTeamTarget({ groupId: item.id, team: t, group: item }) },

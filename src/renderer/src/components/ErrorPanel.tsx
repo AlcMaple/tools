@@ -1,11 +1,38 @@
 import { useEffect, useState } from 'react'
 import { friendlyError } from '../utils/errorMessage'
+import { formatPlaybackWait, remainingPlaybackSeconds, xifanRateLimitStageName, type XifanPlaybackCooldown } from '../../../shared/playback-status'
 
 interface Props {
   error: unknown
   onRetry?: () => void
   retryLabel?: string
   compact?: boolean
+  playbackCooldown?: XifanPlaybackCooldown
+}
+
+function PlaybackCooldownRetryButton({ until, onRetry, retryLabel }: {
+  until: number
+  onRetry: () => void
+  retryLabel: string
+}): JSX.Element {
+  const [now, setNow] = useState(Date.now)
+  const remaining = remainingPlaybackSeconds(until, now)
+  const waiting = remaining > 0
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [waiting, until])
+  return (
+    <button
+      type="button"
+      disabled={waiting}
+      onClick={() => { if (Date.now() >= until) onRetry() }}
+      className="rounded-md border border-primary/30 px-3 py-1.5 font-label text-xs tabular-nums text-primary disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {waiting ? `${formatPlaybackWait(remaining)}后可重试` : retryLabel}
+    </button>
+  )
 }
 
 /**
@@ -105,6 +132,7 @@ export default function ErrorPanel({
   onRetry,
   retryLabel = 'Try again',
   compact = false,
+  playbackCooldown,
 }: Props): JSX.Element {
   const [showRaw, setShowRaw] = useState(false)
   // 每次 error 实例变化时 +1，用于驱动倒计时组件 reset。React 用对象 ===
@@ -118,6 +146,7 @@ export default function ErrorPanel({
   }
 
   const { title, hint, raw, retryAfterSec } = friendlyError(error)
+  const cooldownTitle = playbackCooldown && `稀饭${xifanRateLimitStageName[playbackCooldown.stage]}限流`
 
   const py = compact ? 'py-12' : 'py-24'
   const iconSize = compact ? 'text-4xl' : 'text-5xl'
@@ -126,12 +155,14 @@ export default function ErrorPanel({
     <div className={`flex flex-col items-center justify-center ${py} gap-4 px-6`}>
       <span className={`material-symbols-outlined text-error/70 ${iconSize}`}>error_outline</span>
       <div className="text-center space-y-1.5 max-w-md">
-        <p className="font-label text-sm font-bold text-error uppercase tracking-[0.2em]">{title}</p>
-        <p className="font-body text-sm text-on-surface-variant leading-relaxed">{hint}</p>
+        <p className="font-label text-sm font-bold text-error uppercase tracking-[0.2em]">{cooldownTitle || title}</p>
+        <p className="font-body text-sm text-on-surface-variant leading-relaxed">{playbackCooldown ? '等待结束后可手动重试' : hint}</p>
       </div>
       <div className="flex items-center gap-4 mt-1">
         {onRetry &&
-          (retryAfterSec ? (
+          (playbackCooldown ? (
+            <PlaybackCooldownRetryButton until={playbackCooldown.until} onRetry={onRetry} retryLabel={retryLabel} />
+          ) : retryAfterSec ? (
             <CountdownRetryButton
               totalSec={retryAfterSec}
               onRetry={onRetry}

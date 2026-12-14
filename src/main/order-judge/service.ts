@@ -1,13 +1,9 @@
 // 接单评估一律走网站：项目和版本只在网页账号里存一份，AI 跟随网页账号设置。
 // 材料预处理（截图缩放、长图切块、视频取帧、PDF / Word 取字）在渲染进程里做完，这里只转发文字、JPEG 和附件。
 
-import { app } from 'electron'
-import { existsSync } from 'fs'
-import { rm } from 'fs/promises'
-import { join } from 'path'
 import { authedRequest, onWebAccountChange, readWebAccount, webAccountLines } from '../ipc/webAccount'
 import { WebRequestError } from '../shared/net-lines'
-import { logError, logInfo } from '../shared/logger'
+import { logError } from '../shared/logger'
 import { MAX_IMAGES } from '../../../web/shared/order-judge'
 import { isChoosableClientType } from '../../../web/shared/order-judge-brief'
 import { normalizeQuote, type MarketStat } from '../../../web/shared/order-judge-sheet'
@@ -21,16 +17,6 @@ const BASE64_RE = /^[A-Za-z0-9+/=]*$/
 const active = new Set<AbortController>()
 export function stopJudgeRequests(): void { for (const controller of active) controller.abort(); active.clear() }
 onWebAccountChange(stopJudgeRequests)
-
-// 2026-11 重做前桌面在本机留的设置、历史、截图、迁移备份和同步状态；用户决定旧数据全部删除
-export async function removeRetiredJudgeData(): Promise<void> {
-  const dir = app.getPath('userData')
-  const names = ['order-judge-settings.json', 'order-judge-history.json', 'order-judge-sync.json', 'order-judge', 'order-judge-migration']
-  const found = names.map(name => join(dir, name)).filter(path => existsSync(path))
-  if (!found.length) return
-  await Promise.all(found.map(path => rm(path, { recursive: true, force: true })))
-  logInfo('order-judge', `已删除重做前的本机接单评估数据：${found.join(', ')}`)
-}
 
 async function remote<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await authedRequest('/api/order-judge' + path, { method, body: body === undefined ? undefined : JSON.stringify(body) })

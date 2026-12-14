@@ -14,6 +14,8 @@ import type { OrderJudgeView, OrderJudgeOrganizeInput, OrderJudgeOrganizeResult,
 import type { Project } from '../../../web/shared/order-judge-api'
 import type { QuoteState } from '../../../web/shared/order-judge-sheet'
 import type { Maintenance } from '../../../web/shared/order-judge-maintenance'
+import type { DesktopAccount, DesktopAccountScope, DesktopCredentials, DesktopLibraryBatch, DesktopLibraryJournal, DesktopLibrarySnapshot, DesktopRegistration } from '../../../web/shared/desktop-library'
+import type { MediaFailure, XifanPlaybackCooldown } from '../../shared/playback-status'
 
 export interface LibraryPath {
   path: string;
@@ -101,12 +103,8 @@ declare global {
       getCaptcha: () => Promise<{ image_b64: string }>
       verifyCaptcha: (code: string) => Promise<{ success: boolean }>
       search: (keyword: string) => Promise<GirigiriSearchResult[] | { needs_captcha: true }>
-      getWatch: (playUrl: string, preferCache?: boolean) => Promise<GirigiriWatchInfo>
-      /**
-       * 某一集的播放页 → 真实播放地址(m3u8 或 mp4)。与稀饭同一套 24h 地址缓存;
-       * video 已报错时传 true 强制回源刷新一次。
-       */
-      resolveEpUrl: (epPageUrl: string, forceRefresh?: boolean) => Promise<string>
+      getWatch: (playUrl: string) => Promise<GirigiriWatchInfo>
+      resolveEpUrl: (epPageUrl: string, forceRefresh?: boolean, episode?: number) => Promise<string>
       startDownload: (
         title: string,
         epList: GirigiriEpisode[],
@@ -141,6 +139,7 @@ declare global {
       getDiskFree: () => Promise<{ free: number; total: number }>
       /** 离开播放页时收掉在线播放的缓冲(mp4 后台流 + HLS 分片预取)。 */
       releaseMedia: () => void
+      getMediaFailure: (url: string, xifan?: boolean) => Promise<MediaFailure | null>
       pickFolder: () => Promise<string | null>
       /** 系统默认下载目录:没配自定义保存路径时所有下载器都回退到它,设置页要显示实际生效的路径。 */
       getDefaultDownloadsPath: () => Promise<string>
@@ -164,6 +163,7 @@ declare global {
       logError: (scope: string, message: string) => Promise<void>
       /** 性能探子数据,落到同一个 main.log(tag=perf)。 */
       logPerf: (message: string) => Promise<void>
+      logPlayback: (message: string, level?: 'info' | 'warn') => void
       /** 打开日志目录(设置→关于)。 */
       openLogDir: () => Promise<void>
     }
@@ -190,10 +190,6 @@ declare global {
       imagesBase: () => Promise<string>
       /** 存一张图（data URL）；主进程超宽则缩 + 转 JPEG，按内容 sha1 去重落盘，返回 {hash, ext}。 */
       saveImage: (dataUrl: string) => Promise<{ hash: string; ext: string }>
-      /** 坚果云同步：把一批图片（`hash.ext`）读成 base64，缺图跳过。 */
-      exportImages: (names: string[]) => Promise<Record<string, string>>
-      /** 坚果云同步：把 base64 图片写回本地（按文件名跳过已存在），返回写入张数。 */
-      importImages: (map: Record<string, string>) => Promise<number>
     }
     bgmApi: {
       /**
@@ -228,6 +224,7 @@ declare global {
       setCredentials: (email: string, password: string) => Promise<BgmCredentials>
     }
     xifanApi: {
+      playbackCooldown: () => Promise<XifanPlaybackCooldown | null>
       getCaptcha: () => Promise<{ image_b64: string }>
       verifyCaptcha: (code: string) => Promise<{ success: boolean }>
       /** 稀饭账号登录态(cookie 是否落地),不涉及令牌/密码明文。 */
@@ -402,44 +399,25 @@ declare global {
       onNotAvailable: (cb: (info: { version: string }) => void) => () => void
       onError: (cb: (info: { message: string }) => void) => () => void
     }
-    webdavApi: {
-      getConfig: () => Promise<{ account: string; appPassword: string; remotePath: string } | null>
-      saveConfig: (config: { account: string; appPassword: string; remotePath: string }) => Promise<boolean>
-      test: () => Promise<boolean>
-      /** 把一份 JSON 推到该类别对应的远端文件,`kind` 决定写基准目录下的哪一个。 */
-      push: (kind: 'homework' | 'anime' | 'miaoyu', jsonStr: string) => Promise<boolean>
-      pull: (kind: 'homework' | 'anime' | 'miaoyu') => Promise<string>
+    desktopLibraryApi: {
+      onAccountChanged: (listener: () => void) => () => void
+      load: (owner: DesktopAccountScope) => Promise<{ journal: DesktopLibraryJournal | null; legacyOwned: boolean | null }>
+      save: (owner: DesktopAccountScope, journal: DesktopLibraryJournal) => Promise<void>
+      installedSource: (owner: DesktopAccountScope) => Promise<Record<string, string>>
+      judgeSummary: (owner: DesktopAccountScope) => Promise<{ count: number; seq: number }>
+      claim: (owner: DesktopAccountScope) => Promise<void>
+      backup: (owner: DesktopAccountScope, sources: unknown, localImages: string[], webImages: string[], covers: [string, string][], selectedCovers: [string, string][]) => Promise<Record<string, string>>
+      snapshot: (owner: DesktopAccountScope, version?: { rev: number; viewRev: number }) => Promise<DesktopLibrarySnapshot | null>
+      write: (owner: DesktopAccountScope, batch: DesktopLibraryBatch) => Promise<number | false | 'too-large'>
+      image: (owner: DesktopAccountScope, name: string, action: 'put' | 'get') => Promise<boolean>
+      uploadLegacyCover: (owner: DesktopAccountScope, trackId: string, name: string) => Promise<void>
     }
     webAccountApi: {
-      status: () => Promise<{ loggedIn: boolean; username: string; origin: string; accountId: number; expired: boolean }>
-      login: (input: { username: string; password: string }) => Promise<{ loggedIn: true; username: string; origin: string; accountId: number; expired: false }>
-      logout: () => Promise<{ loggedIn: false; username: string; origin: string; accountId: number; expired: false }>
-      pullTracks: () => Promise<{
-        rev: number
-        data: unknown[]
-        syncSchema: number
-        accountId: number
-        username: string
-        origin: string
-      }>
-      pushTracks: (input: {
-        baseRev: number
-        force?: boolean
-        data: unknown[]
-      }) => Promise<
-        | {
-            ok: true
-            conflict: false
-            rev: number
-            count: number
-            data: unknown[]
-            syncSchema: number
-            accountId: number
-            username: string
-            origin: string
-          }
-        | { ok: false; conflict: true; rev: number; serverCount: number; error: string }
-      >
+      status: () => Promise<DesktopAccount>
+      login: (input: DesktopCredentials) => Promise<DesktopAccount>
+      register: (input: DesktopRegistration) => Promise<DesktopAccount>
+      logout: () => Promise<DesktopAccount>
+      trackCover: (reference: string) => Promise<string | undefined>
     }
     libraryApi: {
       getPaths: () => Promise<LibraryPath[]>

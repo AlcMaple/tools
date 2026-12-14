@@ -17,7 +17,10 @@ npm install
 npm run dev:web
 ```
 
-打开 http://localhost:5173。之后也可以在 `web/` 直接运行 `npm run dev`；下面的网页专用命令均在 `web/` 执行，无需重复安装
+打开 http://localhost:5174。之后也可以在 `web/` 直接运行 `npm run dev`；下面的网页专用命令均在 `web/` 执行，无需重复安装
+
+- **零配置起步**：本地开发会自动创建管理员测试账号 `admin888`（密码 `admin888`）；不配任何密钥也能跑通注册登录、周历、追番与基础界面。需要测试 AI、OAuth 或 SMTP 时，再把 [`web/.env.example`](.env.example) 复制为 `web/.env.local` 按需填写
+- **自有服务器部署**：在 `web/` 执行 `npm run build` 生成 `dist/`，再通过 `npm start` 启动；若需离线番剧搜索与全部番剧目录，首次部署需先执行 `DATA_DIR=<数据目录> npm run sync:index` 生成 `bgm_index.db`（完整步骤见 [`docs/web/唐人云部署.md`](../docs/web/唐人云部署.md)）
 
 ### 手动追番与 BGM 回填
 
@@ -44,12 +47,17 @@ npm run dev
 
 用户同时忘了密码和密保时，管理员在「反馈与建议 → 反馈管理」顶部输入用户名生成重置链接（「我自己」可给自己生成）。链接 30 分钟内有效、只能用一次；账号有已验证邮箱且 SMTP 已配置时会同时发到邮箱，否则复制链接转交用户。用户打开链接后同时设置新密码和新密保，成功后所有旧会话失效。邮箱验证码注册的账号没有密码，不能签发。
 
-管理员名单与反馈管理共用：`FEEDBACK_ADMIN_USER_IDS`（逗号分隔的用户 ID）或 `FEEDBACK_ADMIN_EMAIL`（该邮箱已验证的账号）。
+### 多管理员设置
+
+通过 `FEEDBACK_ADMIN_USER_IDS`（逗号分隔的用户 ID）或 `FEEDBACK_ADMIN_EMAIL`（已验证的邮箱）指定首位管理员。管理员在「设置 → 管理员」勾选或取消勾选账号，点「保存权限」后一起生效。已登录的用户刷新页面即可看到对应入口，网页授权随账号保存在数据库中
+
+自己和服务器配置的固定管理员在名单里只读。只有固定管理员可以给固定管理员签发重置链接。用户获得管理权限时，之前为该用户签发的待用重置链接作废；撤销其管理权限时，该用户签发的待用链接也作废
 
 本地回归：在 `web/` 执行
 
 ```bash
 npm run test:account-reset
+npm run test:admin-accounts
 ```
 
 测试用临时数据库直接驱动路由，覆盖权限、签发、旧链接作废、一次性、重置后旧密码和旧会话失效、新密保可用于自助找回；不发邮件、不连外部服务。手动试流程不依赖 SMTP：链接始终显示在生成它的页面上
@@ -76,33 +84,36 @@ Vercel / 生产 VPS 不走这套本地自动对齐；按部署环境显式配置
 
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
-| `AUTH_SECRET` | 生产必需 | 会话 JWT、验证码 HMAC、OAuth 跳转 cookie 共用的根密钥，至少 32 个随机字符；生产缺失会拒绝启动 |
+| `AUTH_SECRET` | 生产必需 | 会话 JWT、验证码 HMAC、OAuth 跳转 cookie 共用的根密钥，至少 32 个随机字符（可用 `openssl rand -hex 32` 生成）；生产缺失会拒绝启动 |
 | `DATA_DIR` | 生产建议 | SQLite（`web.db`）与周历缓存的目录，**必须在部署目录外**（重新部署会清空部署目录），如 `/opt/mapletools-data`；dev 默认 `web/data/` |
 | `NODE_ENV` | 生产设 `production` | 切换生产 cookie 名与关掉 dev 专用兜底 |
 | `PORT` / `HOST` | 可选 | 默认 `3000` / `127.0.0.1`；nginx 反代场景保持回环默认即可，别绑 `0.0.0.0` |
-| `SMTP_HOST` `SMTP_PORT` `SMTP_SECURE` `SMTP_USER` `SMTP_PASS` | 可选 | 邮箱验证码发信的 SMTP 凭证（如 Brevo 的 `smtp-relay.brevo.com:587`）。未配置时停用邮箱入口，不影响用户名 / 密码登录 |
-| `SMTP_FROM` `SMTP_FROM_NAME` | 可选 | 发件地址与显示名，如 `noreply@example.com` / `MapleTools`。`SMTP_FROM` 需先在发信服务完成自有域名的 DNS 验证（SPF / DKIM），步骤见 [docs/ideas/015](../docs/ideas/015-noreply发信与第三方登录接入指南.md) |
-| `GOOGLE_CLIENT_ID` `GOOGLE_CLIENT_SECRET` | 可选 | Google 登录（[Google Cloud 凭据页](https://console.cloud.google.com/apis/credentials)），**二者齐配登录按钮才出现**。OAuth 客户端登记的重定向 URI：`https://<你的域名>/api/auth/oauth/google/callback`；本地联调另加 `http://localhost:5173/api/auth/oauth/google/callback` |
-| `GITHUB_CLIENT_ID` `GITHUB_CLIENT_SECRET` | 可选 | GitHub OAuth App 登录，两项齐配才显示按钮。回调：`https://<你的域名>/api/auth/oauth/github/callback`；本地使用独立 OAuth App，回调 `http://localhost:5173/api/auth/oauth/github/callback` |
+| `CATALOG_COVER_DAILY_LIMIT` | 可选 | 每位管理员每天可更新封面的番剧部数，默认 `0` 为不限额。填正整数启用限额，例如 `31`。同一部当天只计一次，北京时间零点重新计数。改数字后重启网页服务生效 |
+| `CATALOG_COVER_BACKFILL` | 可选 | 设为 `0` 可关闭启动后的全站后台自动补封面任务；默认开启 |
+| `FEEDBACK_ADMIN_USER_IDS` `FEEDBACK_ADMIN_EMAIL` | 可选 | 任选其一指定固定管理员（逗号分隔用户 ID，或已验证邮箱）；之后可在「设置 → 管理员」授权其他账号 |
+| `FEEDBACK_NOTIFY_TO` | 可选 | 收到新用户反馈时发送通知邮件的收件邮箱（需同时配置 SMTP） |
+| `EMAIL_MODE` | 可选 | `console`（dev 默认，验证码打印到终端）或 `smtp`（生产默认，需配 SMTP） |
+| `SMTP_HOST` `SMTP_PORT` `SMTP_SECURE` `SMTP_USER` `SMTP_PASS` | 可选 | 邮箱验证码与反馈通知的 SMTP 凭证（如 Brevo 的 `smtp-relay.brevo.com:587`）。未配置时停用邮箱入口，不影响用户名 / 密码登录 |
+| `SMTP_FROM` `SMTP_FROM_NAME` | 可选 | 发件地址与显示名，如 `noreply@example.com`，显示名默认 `番外小站`。`SMTP_FROM` 需先在发信服务完成自有域名的 DNS 验证（SPF / DKIM），步骤见 [docs/ideas/015](../docs/ideas/015-noreply发信与第三方登录接入指南.md) |
+| `GOOGLE_CLIENT_ID` `GOOGLE_CLIENT_SECRET` | 可选 | Google 登录（[Google Cloud 凭据页](https://console.cloud.google.com/apis/credentials)），**二者齐配登录按钮才出现**。OAuth 客户端登记的重定向 URI：`https://<你的域名>/api/auth/oauth/google/callback`；本地联调另加 `http://localhost:5174/api/auth/oauth/google/callback` |
+| `GITHUB_CLIENT_ID` `GITHUB_CLIENT_SECRET` | 可选 | GitHub OAuth App 登录，两项齐配才显示按钮。回调：`https://<你的域名>/api/auth/oauth/github/callback`；本地使用独立 OAuth App，回调 `http://localhost:5174/api/auth/oauth/github/callback` |
+| `LINUXDO_CLIENT_ID` `LINUXDO_CLIENT_SECRET` | 可选 | LinuxDO Connect 登录，两项齐配才显示按钮。回调：`https://<你的域名>/api/auth/oauth/linuxdo/callback`；本地独立应用回调 `http://localhost:5174/api/auth/oauth/linuxdo/callback` |
 | `AI_API_KEY` | 服务器 AI 时必需 | DeepSeek / OpenAI-compatible 服务端 key；只在服务端进程环境中使用，不进入浏览器、数据库或日志。生产通过 `MAPLETOOLS_ENV_FILE` 从仓库外注入 |
 | `AI_BASE_URL` / `AI_MODEL` | 可选 | 服务器 AI 的兼容接口地址和模型；默认 `https://api.deepseek.com` / `deepseek-flash` |
 | `AGENT_AI_ENABLED` | 可选 | 不设时有 `AI_API_KEY` 就开启；`1` 强制开启，`0`（或任何非 `1` 的值）关闭全部 Agent AI（含 BYOK） |
-| `AGENT_LIMITS_JSON` | 可选 | Agent 额度上限（USD，须大于零），省略的字段用保守默认值；字段见 `server/agent/policy.ts` |
+| `AGENT_LIMITS_JSON` | 可选 | Agent 额度上限（USD，须大于零），省略的字段用保守默认值；字段见 `server/agent/external-quota.ts` |
 | `AGENT_TRUST_LOOPBACK_PROXY` | 生产可选 | 设 `1` 后访客限流才信任 nginx 的 `X-Real-IP`；仅当 node 只绑回环、且 nginx 用 `proxy_set_header X-Real-IP $remote_addr` 覆写（不是透传）时开启，否则忽略转发头 |
 | `AGENT_ANSWER_OUTPUT_TOKENS` | 可选 | 单次回答输出预留，256~8192，默认 8192；访客至多 2048 |
+| `AGENT_DEBUG` | 可选 | Agent 诊断日志；dev 默认开启，生产默认关闭，设 `1`/`0` 可显式覆盖 |
 | `AGENT_BYOK_PROFILES` | 维护者 | BYOK 白名单 JSON 数组，默认只允许 `api.deepseek.com` 基线模型；新增项由维护者核对域名、型号、上下文窗口和 USD 单价，字段 `endpoint` `model` `contextTokens` `maxOutputTokens` `price{currency,version,inputPerMillion,cachedInputPerMillion,outputPerMillion}` |
 | `AGENT_MODEL_APPROVAL` | 维护者 | 启用更强服务器模型的审批记录 JSON（`model` `baselineEvaluationId` `baselinePassed` `strongerModelVerified` `approvedBy` `approvedAt`）；对应模型须已在 `AGENT_BYOK_PROFILES` 中，不自动降档 |
 | `MAPLETOOLS_ENV_FILE` | 生产建议 | 绝对路径，指向仓库外的简单 `KEY=VALUE` 文件（如 `/opt/mapletools-data/.env.ai`）；生产设置后不再读取仓库内 `.env` |
-| `SLOW_PLAYBACK_MAX_VIEWERS` | 可选 | 公共慢源容量池的同时观看上限，默认 `2`；只能按真实出口带宽测试结果调整 |
-| `SLOW_PLAYBACK_QUEUE_ENABLED` | 可选 | 慢源候补开关，默认开启；关闭后已有空位仍可观看，满员时不再接受新候补 |
-| `WEB_PUBLIC_ORIGIN` | 生产建议 | 慢源空位邮件里的站点来源，如 `https://anime.alcmaple.cn`；默认使用该生产域名 |
-| `REWARDS_ENABLED` | 生产显式开启 | 积分、权益和兑换总开关；开发默认开启，生产默认关闭 |
-| `INVITES_ENABLED` | 生产显式开启 | 邀请码与邀请奖励开关，同时受 `REWARDS_ENABLED` 控制 |
-| `LOTTERY_ENABLED` | 生产显式开启 | 幸运扭蛋开关，同时受 `REWARDS_ENABLED` 控制 |
-| `REWARD_TEST_USERS` | 测试可选 | 逗号分隔的测试用户名；配置后只有名单账号能使用积分、邀请和扭蛋 |
+| `REWARDS_ENABLED` `INVITES_ENABLED` `LOTTERY_ENABLED` | 开发 / 测试 | 积分、邀请与扭蛋后端接口开关（dev 默认开启、生产默认关闭）；前端入口目前仅在开发环境露出（`src/router.ts`） |
+| `REWARD_TEST_USERS` | 测试可选 | 逗号分隔的测试用户名；配置后只有名单账号能调用奖励接口 |
 | `REWARD_TIME_ZONE` | 可选 | 每日首次登录与邮件时间使用的时区，默认 `Asia/Taipei` |
 | `DEV_SEARCH_ORIGIN` | 仅本地 dev | 本地没有离线索引时借哪个线上站提供离线结果；用户主动在线搜索仍走本地受控入口 |
 | `SENTRY_DSN` | 可选 | 服务端异常与 API 性能监控；不配置时不初始化 SDK、不上传数据 |
+| `PLAYER_SENTRY_DSN` | 可选 | 裸 HTML 播放页（`/api/player/page`）的浏览器监控 DSN；运行时注入，建议与 `VITE_SENTRY_DSN` 同一个浏览器项目 |
 | `VITE_SENTRY_DSN` | 可选、构建时 | 浏览器异常、React 可恢复错误、页面 / 请求性能与 Web Vitals；必须在 `npm run build` 时提供，构建后再改 pm2 环境不会生效 |
 | `SENTRY_ENVIRONMENT` / `VITE_SENTRY_ENVIRONMENT` | 可选 | 服务端 / 浏览器环境名；默认分别取 `NODE_ENV` / Vite mode |
 | `SENTRY_RELEASE` / `VITE_SENTRY_RELEASE` | 生产建议 | 两端使用同一个发布标识（如 Git commit），用于把同一版本的异常与性能数据归组 |
@@ -117,7 +128,7 @@ export GOOGLE_CLIENT_ID="xxx.apps.googleusercontent.com"
 export GOOGLE_CLIENT_SECRET="GOCSPX-xxx"
 ```
 
-Google 登录的重定向 URI 按环境各登记一条，同一客户端可登记多条，服务端按请求来源自动选用：本地 `http://localhost:5173/api/auth/oauth/google/callback`，生产 `https://<你的域名>/api/auth/oauth/google/callback`。
+Google 登录的重定向 URI 按环境各登记一条，同一客户端可登记多条，服务端按请求来源自动选用：本地 `http://localhost:5174/api/auth/oauth/google/callback`，生产 `https://<你的域名>/api/auth/oauth/google/callback`。
 
 ### 推荐与点评助手的密钥边界
 
@@ -127,7 +138,7 @@ Google 登录的重定向 URI 按环境各登记一条，同一客户端可登�
 
 ### 异常与性能监控（可选）
 
-> 跨项目复用、「哪些能抄哪些要单独生成」的完整说明见 [`docs/web/Sentry监控接入通用指南.md`](../docs/web/Sentry监控接入通用指南.md)。本机部署步骤见 [`docs/web/唐人云部署保姆教程.md`](../docs/web/唐人云部署保姆教程.md)。
+> 跨项目复用、「哪些能抄哪些要单独生成」的完整说明见 [`docs/web/Sentry监控接入通用指南.md`](../docs/web/Sentry监控接入通用指南.md)。本机部署步骤见 [`docs/web/唐人云部署.md`](../docs/web/唐人云部署.md)。
 
 浏览器与服务端建议放在两个 Sentry 项目，避免同名 issue 混在一起。前端监控按需动态加载；没有 `VITE_SENTRY_DSN` 的普通构建不会把浏览器 SDK 打进首屏包。`public/white-screen-probe.js` 是独立静态脚本（CSP 不允许内联），主包渲染失败、`#root` 4 秒后仍为空时兜底上报一条 `fatal`。两端都关闭默认 PII，事件发送前还会清掉 URL 查询串、Cookie、请求体和未主动设置的用户字段，请求头里**只保留 `User-Agent`**（Sentry 服务端据此还原 browser / os / device 上下文，排障常用；Cookie / Authorization / Referer 全丢）；已验证的登录账号只关联稳定主键与清理、限长的用户名，不上传邮箱、手机号、Cookie、JWT、IP 或请求体。退出、会话失效和账号切换会清空或更新用户；匿名事件没有 user。只把 trace 头传播给本站 `/api`，不发给视频源或图床，也不启用 Session Replay。服务端只采样 API，静态资源和 `/api/health` 健康探测不生成性能 span。
 
@@ -161,14 +172,20 @@ SENTRY_TRACES_SAMPLE_RATE=0.05
 
 ```
 web/
+├─ .env.example          # 环境变量模板（本地可复制为 .env.local）
 ├─ index.html            # Vite 入口
-├─ src/                  # 前端（React）
-│  ├─ main.tsx  App.tsx  api.ts  index.css
-├─ server/               # 后端（Hono，本地 + Vercel + VPS 共用）
+├─ src/                  # 前端（React、agent/、orderJudge/、reviews/、tracks/ 等）
+├─ shared/               # 前后端共享类型与纯逻辑合同
+├─ server/               # 后端（Hono，本地 + VPS + Vercel 共用）
 │  ├─ index.ts           # Hono 应用 = API 唯一真相源
-│  ├─ http.ts            # 可挂代理的 fetch + 单次瞬时重试
-│  └─ bgm/calendar.ts    # 拷自 app，只换传输层
-└─ api/[[...route]].ts   # Vercel serverless 适配（唯一平台胶水）
+│  ├─ node.ts            # 自有 VPS 生产服务入口（挂载静态产物 + API）
+│  ├─ agent/             # 纱雾 AI 助手运行时、额度与工具合同
+│  ├─ bgm/               # Bangumi 索引、周历、目录与外链维护
+│  ├─ player/            # 在线播放页与媒体代理
+│  ├─ order-judge.ts     # 接单评估接口与三端同步
+│  └─ http.ts            # 可挂代理的 fetch + 单次瞬时重试
+├─ scripts/              # 离线索引构建、各类回归测试与维护脚本
+└─ api/[[...route]].ts   # Vercel serverless 适配
 ```
 
 ### GitHub 快捷注册 / 登录
@@ -183,7 +200,7 @@ web/
 
 ### LinuxDO 快捷注册 / 登录
 
-1. 在 [LinuxDO Connect](https://connect.linux.do) 的「我的应用接入」申请应用，回调地址填写 `https://<你的域名>/api/auth/oauth/linuxdo/callback`。本地使用独立应用，回调填写 `http://localhost:5173/api/auth/oauth/linuxdo/callback`。
+1. 在 [LinuxDO Connect](https://connect.linux.do) 的「我的应用接入」申请应用，回调地址填写 `https://<你的域名>/api/auth/oauth/linuxdo/callback`。本地使用独立应用，回调填写 `http://localhost:5174/api/auth/oauth/linuxdo/callback`。
 2. 将 `LINUXDO_CLIENT_ID`、`LINUXDO_CLIENT_SECRET` 写入服务端进程环境或仓库外 `MAPLETOOLS_ENV_FILE`；本地可使用 `web/.env.local`。不要提交密钥，也不要加 `VITE_` 前缀。
 3. 重启服务并刷新页面。`/api/auth/oauth/providers` 返回 `linuxdo: true` 时，登录和注册窗口显示「使用 LinuxDO 继续」；缺任一凭据时隐藏入口。
 4. 首次授权自动创建账号，再次授权按 LinuxDO 不可变用户 ID 登录原账号。官方接口不提供已验证邮箱，因此不会按论坛用户名或响应中的邮箱合并本站账号。可以登录后在设置中绑定邮箱；绑定、换绑或解绑邮箱不删除 LinuxDO 身份。不会保存 access token 或论坛资料。

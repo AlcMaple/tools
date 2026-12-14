@@ -1,23 +1,16 @@
-import { FeedbackPanel } from './FeedbackPanel'
 import { ResetPasswordDialog } from './ResetPasswordDialog'
 import { openFeedback, feedbackApi } from './feedback'
 import type { FeedbackContext } from '../shared/feedback'
 // 应用外壳 —— 皮肤 = 原型稿的「书脊 + 内页」骨架：桌面左侧书脊侧栏（索引贴导航 + 用户卡），
 // 移动端顶栏 + 底部标签栏（CSS 切换，不写 JS 分支）。这里只管壳、固定页面路由、
 // 全局登录弹窗、密保提示和便签 Toast。
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, type ComponentType, useCallback, useEffect, useRef, useState } from 'react'
 import { AnnouncementModal } from './AnnouncementModal'
 import { auth, captureInviteFromLocation, useAuth } from './auth'
 import { AuthModal, type AuthMode } from './AuthModal'
 import { CalendarPage } from './CalendarPage'
-import { CatalogPage } from './CatalogPage'
-import { CalendarHistoryPage } from './CalendarHistoryPage'
-import { CommunityPage } from './CommunityPage'
 import { NagBar } from './NagBar'
 import { REWARDS_ENABLED, navigate, useRoute, type Route } from './router'
-import { RewardsPage } from './RewardsPage'
-import { SettingsPage } from './SettingsPage'
-import { TracksPage } from './TracksPage'
 import { tracksNavigationForOwner, type TracksNavigationMemory } from './tracks/navigationMemory'
 import { Ic, SketchSprite, type SketchIconName } from './SketchIcon'
 import { Splash } from './Splash'
@@ -25,9 +18,40 @@ import { Popover } from './Popover'
 import { toast, ToastRoot } from './Toast'
 import { AgentHost } from './agent/AgentHost'
 import { openAgent } from './agent/navigation'
-import { OrderJudgePage } from './orderJudge/OrderJudgePage'
-import { RoomPage } from './RoomPage'
 import { FindAnime, openFindAnime, cancelWatchLogin } from './FindAnime'
+
+// Vite 可能把 import 后的 then 移进预加载回调，必须在外层捕获 CSS 分片失败
+function lazyPage<P extends object>(load: () => Promise<ComponentType<P>>) {
+  return lazy<ComponentType<P>>(async () => {
+    try {
+      return { default: await load() }
+    } catch (error) {
+      return pageLoadFailed(error)
+    }
+  })
+}
+
+function pageLoadFailed(error: unknown) {
+  console.error('[route] 页面加载失败', error)
+  return {
+    default: () => (
+      <div role="alert">
+        {navigator.onLine ? '页面加载失败' : '网络已断开，联网后再刷新'}
+        <button type="button" className="btn btn-sm" onClick={() => location.reload()}>刷新页面</button>
+      </div>
+    ),
+  }
+}
+
+const FeedbackPanel = lazyPage(async () => (await import('./FeedbackPanel')).FeedbackPanel)
+const CatalogPage = lazyPage(async () => (await import('./CatalogPage')).CatalogPage)
+const CalendarHistoryPage = lazyPage(async () => (await import('./CalendarHistoryPage')).CalendarHistoryPage)
+const CommunityPage = lazyPage(async () => (await import('./CommunityPage')).CommunityPage)
+const RewardsPage = lazyPage(async () => (await import('./RewardsPage')).RewardsPage)
+const SettingsPage = lazyPage(async () => (await import('./SettingsPage')).SettingsPage)
+const TracksPage = lazyPage(async () => (await import('./TracksPage')).TracksPage)
+const OrderJudgePage = lazyPage(async () => (await import('./orderJudge/OrderJudgePage')).OrderJudgePage)
+const RoomPage = lazyPage(async () => (await import('./RoomPage')).RoomPage)
 
 // 各页书脊的小 accents：胶带色 / 印章 / 拟声词（原型稿逐页配置）
 const SPINE: Record<Route, { tape: string; stamp: string; stampCls: string; kira: string }> = {
@@ -99,6 +123,14 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
   const [announcementArmed, setAnnouncementArmed] = useState(false)
   const [introComplete, setIntroComplete] = useState(false)
   const sheetRef = useRef<HTMLElement>(null)
+  const prepareCatalogBackToTop = useRef<(() => void) | null>(null)
+  const backToTop = (): void => {
+    // 全部番剧滚动途中会按实测行高补位，这会打断浏览器的平滑滚动
+    const instant = route === 'catalog' || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (route === 'catalog') prepareCatalogBackToTop.current?.()
+    sheetRef.current?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0, behavior: instant ? 'instant' : 'smooth' })
+  }
 
   useEffect(() => {
     captureInviteFromLocation()
@@ -348,37 +380,42 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
         </aside>
 
         {/* 内页 */}
-        <main ref={sheetRef} className="sheet">
+        <main ref={sheetRef} className="sheet" tabIndex={-1}>
           <div className="sheet-wrap">
             <NagBar onGoSettings={() => go('settings')} />
-            {route === 'feedback' ? <FeedbackPanel key={user?.id ?? 'guest'} /> : route === 'settings'
-              ? <SettingsPage />
-              : route === 'tracks'
-                ? <TracksPage key={user?.id ?? 'guest'} navigation={tracksNavigation} />
-                : route === 'catalog'
-                  ? <CatalogPage key={user?.id ?? 'guest'} />
-                : route === 'history'
-                  ? <CalendarHistoryPage />
-                : route === 'community'
-                  ? <CommunityPage />
-                : route === 'judge'
-                  ? <OrderJudgePage key={user?.id ?? 'guest'} onLogin={openLogin} />
-                : route === 'room'
-                  ? <RoomPage />
-                : route === 'rewards'
-                  ? <RewardsPage />
-                  : <CalendarPage />}
+            <Suspense fallback={<div role="status">加载中…</div>}>
+              {route === 'feedback' ? <FeedbackPanel key={user?.id ?? 'guest'} /> : route === 'settings'
+                ? <SettingsPage />
+                : route === 'tracks'
+                  ? <TracksPage key={user?.id ?? 'guest'} navigation={tracksNavigation} />
+                  : route === 'catalog'
+                    ? <CatalogPage key={`${user?.id ?? 'guest'}:${user?.admin === true}:${user?.restrictedCatalog === true}`} prepareBackToTop={prepareCatalogBackToTop} />
+                  : route === 'history'
+                    ? <CalendarHistoryPage />
+                  : route === 'community'
+                    ? <CommunityPage />
+                  : route === 'judge'
+                    ? <OrderJudgePage key={user?.id ?? 'guest'} onLogin={openLogin} />
+                  : route === 'room'
+                    ? <RoomPage />
+                  : route === 'rewards'
+                    ? <RewardsPage />
+                    : <CalendarPage onBackToTop={backToTop} />}
+            </Suspense>
           </div>
         </main>
       </div>
 
+      <div className="page-fabs">
+        <BackToTop onClick={backToTop} />
+        {FIND_FAB_ROUTES.has(route) && (
+          <button type="button" className="m-find-fab" onClick={openFindAnime} aria-label="找番" title="找番">
+            <Ic name="search" cls="ic" />
+          </button>
+        )}
+      </div>
       {/* 移动端底部书签条 + 目录（桌面隐藏）：设计稿 docs/design-mockups/移动端导航-目录书签.html */}
       <MobileDirectory route={route} feedbackUnread={feedbackUnread} />
-      {FIND_FAB_ROUTES.has(route) && (
-        <button type="button" className="m-find-fab" onClick={openFindAnime} aria-label="找番" title="找番">
-          <Ic name="search" cls="ic" />
-        </button>
-      )}
       <FindAnime onLogin={openLogin} />
 
       <AuthModal
@@ -405,6 +442,25 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
       <ToastRoot />
     </>
   )
+}
+
+function BackToTop({ onClick }: { onClick: () => void }): JSX.Element | null {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const update = (): void => setVisible(window.scrollY >= window.innerHeight)
+    update()
+    window.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [])
+  return visible ? (
+    <button type="button" className="back-to-top" aria-label="回到顶部" onClick={onClick}>
+      <Ic name="arrow-up-to-line" />
+    </button>
+  ) : null
 }
 
 function IdxLink({

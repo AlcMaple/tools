@@ -59,8 +59,8 @@ legacy.close()
 mkdirSync(join(dir, 'data/covers'))
 writeFileSync(join(dir, 'data/covers/1_999'), PNG)
 
+const { db } = await import('../server/db')
 try {
-  const { db } = await import('../server/db')
   closeDatabase = () => { db.close() }
   const legacyRow = db.prepare('SELECT episode, cover, cover_mime, cover_revision FROM tracks WHERE user_id=1 AND bgm_id=999').get() as { episode: number; cover: string; cover_mime: string; cover_revision: string }
   assert.deepEqual(legacyRow, { episode: 4, cover: '/api/tracks/999/cover-file', cover_mime: 'image/png', cover_revision: '' })

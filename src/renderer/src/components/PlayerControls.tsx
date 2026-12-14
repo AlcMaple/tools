@@ -46,9 +46,8 @@ export default function PlayerControls({
   const [hoverRatio, setHoverRatio] = useState<number | null>(null)
   const [scrubbing, setScrubbing] = useState(false)
   const [speedOpen, setSpeedOpen] = useState(false)
-  // 缓冲中:自研控制条接管后就没有原生控件那个转圈了,地址解析完到真正出画面之间
-  // (稀饭冷启动要好几秒)整块是纯黑,看着像卡死 —— 这里自己补一个。
-  const [waiting, setWaiting] = useState(true)
+  const [waiting, setWaiting] = useState(false)
+  const [showWait, setShowWait] = useState(false)
 
   const barRef = useRef<HTMLDivElement | null>(null)
   const volRef = useRef<HTMLDivElement | null>(null)
@@ -143,8 +142,9 @@ export default function PlayerControls({
     setBuffered(readBuffered(video))
     setHoverRatio(null)
     setScrubbing(false)
-    // readyState < HAVE_FUTURE_DATA = 还不能连续播下去。换集时新元素一定是 0。
-    setWaiting(video.readyState < 3)
+    let started = false
+    setWaiting(false)
+    setShowWait(false)
 
     const onPlay = (): void => {
       setPlaying(true)
@@ -156,9 +156,13 @@ export default function PlayerControls({
       // 用户主动暂停时画面停在那一帧,不该再转圈(后台仍在继续缓冲,见 media-cache)
       setWaiting(false)
     }
-    const onWaiting = (): void => setWaiting(true)
-    const onSeeking = (): void => setWaiting(true)
+    const onWaiting = (): void => { if (started && !video.paused) setWaiting(true) }
+    const onSeeking = (): void => { if (started) setWaiting(true) }
     const onReady = (): void => setWaiting(false)
+    const onPlaying = (): void => {
+      started = true
+      onReady()
+    }
     const onTime = (): void => setCurrent(video.currentTime)
     const onDuration = (): void => setDuration(Number.isFinite(video.duration) ? video.duration : 0)
     const onProgress = (): void => setBuffered(readBuffered(video))
@@ -182,9 +186,9 @@ export default function PlayerControls({
     video.addEventListener('ratechange', onRate)
     video.addEventListener('click', onClick)
     video.addEventListener('waiting', onWaiting)
-    video.addEventListener('stalled', onWaiting)
     video.addEventListener('seeking', onSeeking)
-    video.addEventListener('playing', onReady)
+    video.addEventListener('seeked', onReady)
+    video.addEventListener('playing', onPlaying)
     video.addEventListener('canplay', onReady)
     return () => {
       video.removeEventListener('play', onPlay)
@@ -197,17 +201,15 @@ export default function PlayerControls({
       video.removeEventListener('ratechange', onRate)
       video.removeEventListener('click', onClick)
       video.removeEventListener('waiting', onWaiting)
-      video.removeEventListener('stalled', onWaiting)
       video.removeEventListener('seeking', onSeeking)
-      video.removeEventListener('playing', onReady)
+      video.removeEventListener('seeked', onReady)
+      video.removeEventListener('playing', onPlaying)
       video.removeEventListener('canplay', onReady)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoRef, videoKey])
 
-  // 几十毫秒的微小卡顿不该闪一下转圈:延迟 300ms 才真的显示,期间恢复就当没发生过。
-  // 首次进入等的是好几秒,这 300ms 无感。
-  const [showWait, setShowWait] = useState(false)
+  // 短暂重缓冲不用显示提示，避免进度条拖动时闪烁。
   useEffect(() => {
     if (!waiting) {
       setShowWait(false)

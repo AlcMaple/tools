@@ -45,6 +45,8 @@ export interface AnimeBinding {
   sourceKey: string
   /** 显式 URL;没有时由调用方按各站约定从 sourceKey 拼。 */
   sourceUrl?: string
+  epOffset?: number
+  webAccount?: string
 }
 
 export interface AnimeTrack {
@@ -293,8 +295,8 @@ function normalize(t: Partial<AnimeTrack> & { bgmId: number }): AnimeTrack {
   }
 }
 
-function readAll(): Map<number, AnimeTrack> {
-  const raw = localStorage.getItem(STORAGE_KEY)
+function readAll(storageKey: string): Map<number, AnimeTrack> {
+  const raw = localStorage.getItem(storageKey)
   if (!raw) return new Map()
   try {
     const arr = JSON.parse(raw) as unknown
@@ -309,7 +311,7 @@ function readAll(): Map<number, AnimeTrack> {
     return m
   } catch (err) {
     // 数据损坏时**绝不静默清空**:备份坏数据 + 落盘报错,至少能人工恢复。
-    backupCorrupt(STORAGE_KEY, raw)
+    backupCorrupt(storageKey, raw)
     reportError('animeTrackStore', err)
     return new Map()
   }
@@ -317,10 +319,13 @@ function readAll(): Map<number, AnimeTrack> {
 
 class AnimeTrackStore {
   private cache: Map<number, AnimeTrack> | null = null
+  private accountMode = false
+  private storageKey = STORAGE_KEY
+  private generation = 0
   private listeners = new Set<() => void>()
 
   private ensure(): Map<number, AnimeTrack> {
-    if (this.cache === null) this.cache = readAll()
+    if (this.cache === null) this.cache = readAll(this.storageKey)
     return this.cache
   }
 
@@ -329,10 +334,12 @@ class AnimeTrackStore {
     // 先同步通知订阅者让界面立刻更新,重的 stringify + setItem 丢给 idle 合并写盘
     // (追番上百条时这步要几百 ms,不能阻塞渲染)。
     this.listeners.forEach(cb => cb())
-    scheduleStorageWrite(STORAGE_KEY, () => {
-      if (this.cache === null) return
+    if (this.accountMode) return
+    const storageKey = this.storageKey
+    scheduleStorageWrite(storageKey, () => {
+      if (this.cache === null || this.accountMode || storageKey !== this.storageKey) return
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify([...this.cache.values()]))
+        localStorage.setItem(storageKey, JSON.stringify([...this.cache.values()]))
       } catch { /* ignore quota errors */ }
     })
   }
@@ -401,6 +408,7 @@ class AnimeTrackStore {
    * **失败不重试**(红线):下次 +追番 / 打开详情页 / 重启时自然会再触发一次。
    */
   async ensureBgmTagsFilled(bgmId: number): Promise<void> {
+    const generation = this.generation
     const existing = this.getByBgmId(bgmId)
     if (!existing) return
     const hasAirMetadata = existing.airDate !== undefined
@@ -408,6 +416,7 @@ class AnimeTrackStore {
     if (existing.bgmTags.length > 0 && hasAirMetadata) return
     const jitterMs = 800 + Math.random() * 1200
     await new Promise<void>((r) => setTimeout(r, jitterMs))
+    if (generation !== this.generation) return
 
     const recheck = this.getByBgmId(bgmId)
     if (!recheck) return
@@ -416,6 +425,7 @@ class AnimeTrackStore {
     if (recheck.bgmTags.length > 0 && recheckHasAirMetadata) return
     try {
       const detail = await window.bgmApi.detail(bgmId)
+      if (generation !== this.generation || !this.getByBgmId(bgmId)) return
       // 顺带把别名补上,零额外请求 —— 之后 MyAnime 本地搜索才能按别名命中
       const aliases = aliasesFromInfobox(detail.infobox)
       const patch: Partial<AnimeTrack> & { bgmId: number } = { bgmId }
@@ -535,6 +545,17 @@ class AnimeTrackStore {
     for (const t of tracks) next.set(t.bgmId, t)
     this.cache = next
     this.persist()
+  }
+
+  useAccount(tracks: AnimeTrack[] | null, storageKey: string): void {
+    if (!this.accountMode && this.cache && (tracks || this.storageKey !== storageKey)) {
+      localStorage.setItem(this.storageKey, JSON.stringify([...this.cache.values()]))
+    }
+    this.storageKey = storageKey
+    this.generation++
+    this.accountMode = tracks !== null
+    this.cache = tracks ? new Map(tracks.map(track => [track.bgmId, track])) : null
+    this.listeners.forEach(listener => listener())
   }
 
   subscribe(cb: () => void): () => void {

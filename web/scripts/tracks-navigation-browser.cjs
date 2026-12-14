@@ -76,6 +76,8 @@ async function main() {
     const expectedUploads = coverUploads.length + 1
     await click("document.querySelector('[aria-label=\"编辑追番\"] .dlg-cover-btn')")
     await read("(() => { const input = document.querySelector('[aria-label=\"编辑追番\"] input[type=\"file\"]'); const bytes = Uint8Array.from(atob(" + JSON.stringify(base64) + "), char => char.charCodeAt(0)); const transfer = new DataTransfer(); transfer.items.add(new File([bytes], " + JSON.stringify(filename) + ", { type: " + JSON.stringify(type) + " })); input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()")
+    await waitFor("Array.from(document.querySelectorAll('[role=\"alertdialog\"] button')).some(button => button.textContent.trim() === '更换封面')")
+    await click("Array.from(document.querySelectorAll('[role=\"alertdialog\"] button')).find(button => button.textContent.trim() === '更换封面')")
     const deadline = Date.now() + 10_000
     while (coverUploads.length < expectedUploads && Date.now() < deadline) await delay(25)
     assert.equal(coverUploads[expectedUploads - 1], 200, 'fixture upload must complete successfully')

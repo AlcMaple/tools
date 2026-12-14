@@ -1,5 +1,6 @@
 import { matchesPlanning } from '../../shared/catalog-planning'
 import type { CatalogPosition } from '../../shared/catalog-position'
+import { isSharedAnimeId } from '../../shared/shared-anime'
 // 全部番剧：把离线索引整张表做成可浏览的目录，外加一个慢慢补封面的后台任务。
 //
 // 离线档里没有封面字段，每部番只能问 BGM 一次 `/v0/subjects/:id` 拿图床路径，再把图下到服务器磁盘
@@ -8,19 +9,28 @@ import type { CatalogPosition } from '../../shared/catalog-position'
 // - 后台一部一部补，两部之间隔 BACKFILL_GAP_MS，和周历封面共用同一条错峰队列与 429 冷却
 // - 遇到 429 / 队列冷却当天就停，第二天再接着补，不在惩罚窗口里探测
 // - 结果存 web.db：索引每周整库重建，封面不跟着丢；新入库的番自然排进队尾
-import { mkdirSync } from 'node:fs'
-import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
 import { lookup as lookupAddress } from 'node:dns'
 import { join } from 'node:path'
 import { Agent, fetch as undiciFetch } from 'undici'
+import '../secrets'
 import { db } from '../db'
+import { isAdminUid } from '../admin'
+import { recordAdminAction } from '../admin-audit'
+import { commitCatalogFile } from '../catalog-file'
 import { dataDir } from '../data-dir'
 import { getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
 import { publicAddress } from '../agent/external-runtime'
+import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeCoverUrl, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
+import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES, sniffCoverMime } from '../../shared/cover-image'
 import { openOfflineIndex, searchAnime } from './anime-index'
+import { offlineAnimeColumns, publicAnimeCondition } from './anime-search'
+import { externalEpisodeTotals } from './external-watch'
 
 // 实测口径：约 3 万部 × 2 次请求（条目 + 图片），8 秒一部约 2.8 天补完，远低于 BGM 对单 IP 的容忍度
 const BACKFILL_GAP_MS = 8_000
@@ -30,6 +40,12 @@ const COVER_PATH_RE = /^\/pic\//
 // 不够人数的照样列出，只是排在够人数的后面
 const MIN_VOTES = 50
 const DAY = 86_400_000
+const COVER_DAILY_LIMIT = Number(process.env.CATALOG_COVER_DAILY_LIMIT ?? 0)
+const BEIJING_OFFSET = 8 * 60 * 60 * 1000
+
+if (!Number.isSafeInteger(COVER_DAILY_LIMIT) || COVER_DAILY_LIMIT < 0) {
+  throw new Error('CATALOG_COVER_DAILY_LIMIT 必须是非负整数，0 表示不限制')
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS anime_cover (
@@ -57,6 +73,14 @@ if (!(db.prepare('PRAGMA table_info(catalog_override)').all() as { name: string 
   db.exec("ALTER TABLE catalog_override ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
 }
 export const catalogCoversDir = join(dataDir, 'catalog-covers')
+db.exec(`
+  CREATE TABLE IF NOT EXISTS catalog_cover_updates (
+    day INTEGER NOT NULL,
+    admin_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    bgm_id INTEGER NOT NULL,
+    PRIMARY KEY (day, admin_id, bgm_id)
+  );
+`)
 mkdirSync(catalogCoversDir, { recursive: true })
 
 // 从浏览器开发者工具里复制的地址，中间会被省略成「…」，这种地址在哪都打不开。
@@ -72,8 +96,15 @@ const saveCover = db.prepare(`
   ON CONFLICT(bgm_id) DO UPDATE SET path = excluded.path, status = excluded.status, checked_at = excluded.checked_at
 `)
 const countDone = db.prepare('SELECT COUNT(*) AS n FROM anime_cover WHERE status = \'ok\'')
+const defaultCoverIds = db.prepare<[], { bgm_id: number }>("SELECT bgm_id FROM anime_cover WHERE status = 'ok' AND path <> ''")
+const sharedCoverIds = db.prepare<[], { bgm_id: number }>('SELECT bgm_id FROM shared_anime_covers')
+const overrideCovers = db.prepare<[], { bgm_id: number; cover_mime: string; cover_url: string }>(
+  "SELECT bgm_id, cover_mime, cover_url FROM catalog_override WHERE cover_mime <> '' OR cover_url <> ''",
+)
+const legacyCoverUrl = (url: string): string => isTruncatedUrl(url) ? '' : url
 
 export interface CatalogItem {
+  downloadBlocked?: boolean
   bgmId: number
   name: string
   nameCn: string
@@ -82,6 +113,7 @@ export interface CatalogItem {
   eps: number
   tags: string[]
   cover: string
+  shared?: { canEdit: boolean }
   // 只回给管理员：哪几项被手改过，编辑弹窗据此显示「恢复默认」
   edited?: { nameCn: boolean; tags: boolean; cover: boolean }
 }
@@ -118,35 +150,40 @@ function parseTags(raw: string, max: number): string[] {
 
 function toItem(row: IndexRow, admin: boolean): CatalogItem {
   const ov = overrideRow.get(row.bgm_id) as OverrideRow | undefined
-  // R18 条目只给登录用户列出，索引里的标签多是露骨字眼，不展示；封面不去补，管理员手动上传的除外
+  // 受限条目的归档标签不展示，后台也不补它们的封面
   const tags = ov?.tags != null ? parseTags(ov.tags, MAX_TAGS) : row.adult ? [] : parseTags(row.tags, 6)
-  const legacyUrl = ov && !isTruncatedUrl(ov.cover_url) ? ov.cover_url : ''
-  const cover = ov?.cover_mime ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}`
-    : legacyUrl ? legacyUrl
+  const legacyUrl = ov ? legacyCoverUrl(ov.cover_url) : ''
+  // 受限封面的旧地址可能还在浏览器缓存里。
+  const cover = ov && (ov.cover_mime || legacyUrl) ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
     : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
-  const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps: Number(row.eps) || 0, tags, cover }
+  const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
+  const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps, tags, cover }
+  if (row.adult) item.downloadBlocked = true
   if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!legacyUrl }
   return item
+}
+
+function toSharedItem(row: SharedAnimeRow, viewerId?: number, admin = false): CatalogItem {
+  return { bgmId: row.bgm_id, name: row.name || row.name_cn, nameCn: row.name_cn, date: row.date, score: 0,
+    eps: row.eps ?? 0, tags: parseTags(row.tags, 12), cover: sharedAnimeCoverUrl(row.bgm_id),
+    shared: { canEdit: admin || (viewerId !== undefined && viewerId === row.author_id) } }
 }
 
 // 索引文件可能存在但是空的（构建中断 / 新机器上的占位文件），当成「还没整理好」，别让查询 500
 function hasAnimeTable(): boolean {
   const h = openOfflineIndex()
-  return !!h && !!h.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'anime'").get()
+  return !!h && offlineAnimeColumns(h).has('bgm_id')
 }
 
 function hasColumn(name: string): boolean {
   const h = openOfflineIndex()
   if (!h) return false
-  return (h.prepare('PRAGMA table_info(anime)').all() as { name: string }[]).some((c) => c.name === name)
+  return offlineAnimeColumns(h).has(name)
 }
 
-// R18 条目只列给登录用户，且从不补封面（未登录的 BGM 接口对它们本来就返回 404）。
-// 标签过滤一直要带：2026-10-27 的档里有 259 部打了「里番」标签却没标 nsfw。
-// nsfw / votes 列是后加的，代码上线到下次周四重建索引之间索引还是旧结构，没有就只靠标签
 function visibleSql(): string {
-  const tags = `tags NOT LIKE '%"R18"%' AND tags NOT LIKE '%"里番"%' AND tags NOT LIKE '%"18禁"%'`
-  return hasColumn('nsfw') ? `nsfw = 0 AND ${tags}` : tags
+  const h = openOfflineIndex()
+  return h ? publicAnimeCondition(h) : '0'
 }
 
 function scoreOrderSql(): string {
@@ -166,15 +203,26 @@ export function getCatalogItem(id: number): CatalogItem | null {
   return row ? toItem(row, true) : null
 }
 
+function catalogTitle(id: number): string {
+  const item = getCatalogItem(id)
+  return item?.nameCn || item?.name || '番剧'
+}
+
 // 详情沿用目录可见性和管理员覆写，只按需读取公开归档文本，不经过私人鉴赏材料或在线详情
-export function getCatalogDetails(id: number, adult: boolean): { ready: boolean; detail: { item: CatalogItem; aliases: string[]; endDate: string; summary: string; summaryStatus: 'available' | 'empty' | 'unavailable' } | null } {
+export function getCatalogDetails(id: number, restricted: boolean, viewerId?: number, admin = false): { ready: boolean; indexedEpisodes?: number; detail: { item: CatalogItem; aliases: string[]; endDate: string; summary: string; summaryStatus: 'available' | 'empty' | 'unavailable' } | null } {
+  if (isSharedAnimeId(id)) {
+    const row = findSharedAnime(id)
+    if (!row || (row.adult && viewerId === undefined)) return { ready: true, detail: null }
+    return { ready: true, detail: { item: toSharedItem(row, viewerId, admin), aliases: parseTags(row.aliases, 12),
+      endDate: row.end_date, summary: row.summary, summaryStatus: 'available' } }
+  }
   const h = openOfflineIndex()
   if (!h || !hasAnimeTable()) return { ready: false, detail: null }
   const summaryReady = hasColumn('summary')
-  const row = h.prepare(`SELECT ${colsSql()}, aliases, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, ${summaryReady ? 'summary' : "'' AS summary"} FROM anime WHERE bgm_id = ? ${adult ? '' : `AND (${visibleSql()})`}`).get(id) as (IndexRow & { aliases: string; end_date: string; summary: string }) | undefined
+  const row = h.prepare(`SELECT ${colsSql()}, aliases, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, ${summaryReady ? 'summary' : "'' AS summary"} FROM anime WHERE bgm_id = ? ${restricted ? '' : `AND (${visibleSql()})`}`).get(id) as (IndexRow & { aliases: string; end_date: string; summary: string }) | undefined
   if (!row) return { ready: true, detail: null }
   const summary = typeof row.summary === 'string' ? row.summary.trim().slice(0, 20_000) : ''
-  return { ready: true, detail: {
+  return { ready: true, indexedEpisodes: Number(row.eps) || 0, detail: {
     item: toItem(row, false), aliases: parseTags(row.aliases, 20).map(alias => alias.slice(0, 200)), endDate: row.end_date, summary,
     summaryStatus: !summaryReady ? 'unavailable' : summary ? 'available' : 'empty',
   } }
@@ -182,9 +230,15 @@ export function getCatalogDetails(id: number, adult: boolean): { ready: boolean;
 
 // 目录快照：3 万行每次请求都在 SQLite 里全表扫两遍（计数 + 排序取页）再在 JS 里按题材扫一遍，
 // 线上一次切换要等几百毫秒到秒级。排序键、可见性和生效标签只在索引换新（句柄变了）或管理员改标签时才变，
-// 所以整表只读一次、两种排序预排好，请求里只做内存过滤，再按 id 取这一页 48 行
+// 整表两种排序预排好，同一组条件复用匹配的 ID，卡片资料每页从当前数据读取
 interface SnapshotEntry { id: number; eps: number; endDate: string; year: string; visible: boolean; tags: string[] }
-interface CatalogSnapshot { handle: object; overrides: number; byScore: SnapshotEntry[]; byDate: SnapshotEntry[]; scoreRank: Map<number, number>; dateRank: Map<number, number>; genres: { guest: TagCount[]; adult: TagCount[] } }
+interface CatalogSnapshot {
+  episodeTotals: ReadonlyMap<number, number>
+  handle: object | null; overrides: number; sharedVersion: number; byScore: SnapshotEntry[]; byDate: SnapshotEntry[]
+  scoreRank: Map<number, number>; dateRank: Map<number, number>; genres: { guest: TagCount[]; signedIn: TagCount[]; restricted: TagCount[] }
+  matchedIds: Map<string, number[]>
+}
+const MATCHED_VIEWS_MAX = 12
 
 // 快捷题材：收录部数够门槛的标签才露出来，按部数从多到少。频次最高的有一大半是 TV / 短片 / 年份 / 制作公司这类形式标签，
 // 不是题材，所以由管理员逐个决定显示还是隐藏；纯年份标签默认隐藏，其余默认显示，管理员改过的以表里为准。
@@ -199,9 +253,10 @@ db.exec(`
   );
 `)
 let genreRules: Map<string, boolean> | null = null
+const defaultGenreVisible = (tag: string): boolean => !/^\d{4}$/.test(tag)
 function genreVisible(tag: string): boolean {
   genreRules ??= new Map((db.prepare('SELECT tag, visible FROM catalog_genre').all() as { tag: string; visible: number }[]).map((r) => [r.tag, !!r.visible]))
-  return genreRules.get(tag) ?? !/^\d{4}$/.test(tag)
+  return genreRules.get(tag) ?? defaultGenreVisible(tag)
 }
 
 type TagCount = [tag: string, count: number]
@@ -215,17 +270,26 @@ export interface GenreRow { tag: string; count: number; visible: boolean }
 
 // 管理员看的是全部条目（含只给登录用户的）的计数，与他自己在目录里看到的一致
 export function listGenresForAdmin(): GenreRow[] {
-  const h = openOfflineIndex()
-  if (!h || !hasAnimeTable()) return []
-  return catalogSnapshot(h).genres.adult.map(([tag, count]) => ({ tag, count, visible: genreVisible(tag) }))
+  const h = hasAnimeTable() ? openOfflineIndex() : null
+  return catalogSnapshot(h).genres.restricted.map(([tag, count]) => ({ tag, count, visible: genreVisible(tag) }))
 }
 
-export function saveGenreVisibility(input: unknown): void {
+export function saveGenreVisibility(input: unknown, actor: number): void {
   if (!Array.isArray(input) || input.length > 1000) throw new CatalogEditError('题材列表格式不对')
   const rows = input.map((r: unknown) => r as { tag?: unknown; visible?: unknown })
-  if (rows.some((r) => typeof r.tag !== 'string' || !r.tag.trim() || r.tag.length > 40 || typeof r.visible !== 'boolean')) throw new CatalogEditError('题材列表格式不对')
+  if (rows.some((r) => !r || typeof r.tag !== 'string' || !r.tag.trim() || r.tag.length > 40 || typeof r.visible !== 'boolean')) throw new CatalogEditError('题材列表格式不对')
   const upsert = db.prepare('INSERT INTO catalog_genre (tag, visible) VALUES (?, ?) ON CONFLICT(tag) DO UPDATE SET visible = excluded.visible')
-  db.transaction(() => { for (const r of rows) upsert.run(r.tag as string, r.visible ? 1 : 0) })()
+  const previous = db.prepare<[string], { visible: number }>('SELECT visible FROM catalog_genre WHERE tag = ?')
+  const changes = new Map(rows.map(r => [r.tag as string, r.visible as boolean]))
+  db.transaction(() => {
+    for (const [tag, visible] of changes) {
+      const old = previous.get(tag)
+      upsert.run(tag, Number(visible))
+      if ((old ? !!old.visible : defaultGenreVisible(tag)) !== visible) {
+        recordAdminAction(actor, visible ? 'genre.show' : 'genre.hide', '', tag)
+      }
+    }
+  }).immediate()
   genreRules = null
 }
 
@@ -234,30 +298,58 @@ let overrideVersion = 0
 
 const cmp = (a: string | number, b: string | number): number => (a < b ? -1 : a > b ? 1 : 0)
 
-function catalogSnapshot(h: NonNullable<ReturnType<typeof openOfflineIndex>>): CatalogSnapshot {
-  if (snapshot && snapshot.handle === h && snapshot.overrides === overrideVersion) return snapshot
+function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapshot {
+  const sharedVersion = sharedAnimeVersion()
+  const episodeTotals = externalEpisodeTotals()
+  if (snapshot && snapshot.handle === h && snapshot.overrides === overrideVersion && snapshot.sharedVersion === sharedVersion && snapshot.episodeTotals === episodeTotals) return snapshot
   const overrides = new Map((db.prepare('SELECT bgm_id, tags FROM catalog_override WHERE tags IS NOT NULL').all() as { bgm_id: number; tags: string }[]).map((row) => [row.bgm_id, row.tags]))
   const enough = hasColumn('votes') ? `votes >= ${MIN_VOTES}` : '1'
-  const rows = h.prepare(`SELECT bgm_id, date, score, tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number }[]
+  const rows = h ? h.prepare(`SELECT bgm_id, date, score, tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number }[] : []
   const keyed = rows.map((row) => ({
-    entry: { id: row.bgm_id, eps: Number(row.eps) || 0, endDate: row.end_date, year: row.date.slice(0, 4), visible: !!row.visible, tags: parseTags(overrides.get(row.bgm_id) ?? row.tags, Number.MAX_SAFE_INTEGER) },
+    entry: { id: row.bgm_id, eps: episodeTotals.get(row.bgm_id) ?? (Number(row.eps) || 0), endDate: row.end_date, year: row.date.slice(0, 4), visible: !!row.visible, tags: parseTags(overrides.get(row.bgm_id) ?? row.tags, Number.MAX_SAFE_INTEGER) },
     date: row.date, score: row.score, enough: row.enough,
   }))
+  for (const row of allSharedAnime()) keyed.push({
+    entry: { id: row.bgm_id, eps: row.eps ?? 0, endDate: row.end_date, year: row.date.slice(0, 4), visible: !row.adult, tags: parseTags(row.tags, 12) },
+    date: row.date, score: 0, enough: 0,
+  })
   // 与原 SQL 排序逐键一致：评分 = 够人数优先、分高、有日期、日期新；最新 = 有日期、日期新、分高
   const byScore = [...keyed].sort((a, b) => b.enough - a.enough || b.score - a.score || cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date)).map((k) => k.entry)
   const byDate = [...keyed].sort((a, b) => cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date) || b.score - a.score).map((k) => k.entry)
   const rank = (list: SnapshotEntry[]): Map<number, number> => new Map(list.map((e, i) => [e.id, i]))
-  snapshot = { handle: h, overrides: overrideVersion, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate), genres: { guest: tagCounts(byScore.filter((e) => e.visible)), adult: tagCounts(byScore) } }
+  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, episodeTotals, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate),
+    genres: { guest: tagCounts(byScore.filter(e => e.visible)), signedIn: tagCounts(byScore.filter(e => e.visible || isSharedAnimeId(e.id))), restricted: tagCounts(byScore) },
+    matchedIds: new Map() }
   return snapshot
 }
 
-export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; offset: number; limit: number; adult: boolean; admin: boolean; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }): { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady: boolean; position?: CatalogPosition | null } {
-  const h = openOfflineIndex()
+function cacheMatches(cache: Map<string, number[]>, key: string, matches: number[]): void {
+  cache.delete(key)
+  cache.set(key, matches)
+  if (cache.size > MATCHED_VIEWS_MAX) cache.delete(cache.keys().next().value!)
+}
+
+const renamedCatalogTitles = db.prepare('SELECT bgm_id, name_cn FROM catalog_override WHERE name_cn IS NOT NULL')
+
+function locateByName(h: ReturnType<typeof openOfflineIndex>, entries: number[], keyword: string, adult: boolean, year: number): number[] {
+  if (!entries.length) return []
+  const indexed = h ? searchAnime(keyword, 30, year, entries, true) : []
+  const shared = searchSharedAnime(keyword, 30, adult, year, entries)
+  const needle = keyword.toLowerCase()
+  const allowed = new Set(entries)
+  const renamed = (renamedCatalogTitles.all() as { bgm_id: number; name_cn: string }[])
+    .filter(row => allowed.has(row.bgm_id) && row.name_cn.toLowerCase().includes(needle))
+    .map(row => row.bgm_id)
+  return [...new Set([...renamed, ...indexed.map(hit => hit.bgmId), ...shared.map(hit => hit.bgmId)])].slice(0, 60)
+}
+
+export function listCatalog(opts: { q: string; locate?: string; year: number; sort: CatalogSort; offset: number; limit: number; adult: boolean; admin: boolean; restricted: boolean; missingCovers: boolean; viewerId?: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }): { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady: boolean; position?: CatalogPosition | null } {
+  const h = hasAnimeTable() ? openOfflineIndex() : null
   const covered = (countDone.get() as { n: number }).n
-  if (!h || !hasAnimeTable()) return { ready: false, total: 0, items: [], covered, admin: opts.admin, genres: [], planningReady: false }
-  const planningReady = hasColumn('eps') && hasColumn('end_date')
   const snap = catalogSnapshot(h)
-  const genres = (opts.adult ? snap.genres.adult : snap.genres.guest).map(([tag]) => tag).filter(genreVisible)
+  if (!h && !snap.byScore.some(entry => opts.adult || entry.visible)) return { ready: false, total: 0, items: [], covered, admin: opts.admin, genres: [], planningReady: false }
+  const planningReady = !h || (hasColumn('eps') && hasColumn('end_date'))
+  const genres = (opts.restricted ? snap.genres.restricted : opts.adult ? snap.genres.signedIn : snap.genres.guest).map(([tag]) => tag).filter(genreVisible)
   const cols = colsSql()
   const include = opts.include ?? [], exclude = opts.exclude ?? []
   const maxEps = opts.maxEps ?? 0, finished = opts.finished ?? false
@@ -266,13 +358,21 @@ export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; 
   const hasPlanning = maxEps > 0 || finished
   const hasTags = include.length > 0 || exclude.length > 0
   const tagMatch = (e: SnapshotEntry): boolean => include.every((tag) => e.tags.includes(tag)) && !exclude.some((tag) => e.tags.includes(tag))
-  const windowOf = <T,>(entries: T[], idOf: (entry: T) => number): { page: T[]; position?: CatalogPosition | null } => {
+  const coverIds = opts.missingCovers ? {
+    defaults: new Set(defaultCoverIds.all().map(row => row.bgm_id)),
+    overrides: new Set(overrideCovers.all().filter(row => row.cover_mime || legacyCoverUrl(row.cover_url)).map(row => row.bgm_id)),
+    shared: new Set(sharedCoverIds.all().map(row => row.bgm_id)),
+  } : null
+  const visible = (e: SnapshotEntry): boolean => e.visible || (isSharedAnimeId(e.id) ? opts.adult : opts.restricted)
+  const coverMatch = (e: SnapshotEntry): boolean => !coverIds || (isSharedAnimeId(e.id)
+    ? !coverIds.shared.has(e.id) : !coverIds.overrides.has(e.id) && (!e.visible || !coverIds.defaults.has(e.id)))
+  const asItem = (row: IndexRow | SharedAnimeRow): CatalogItem => 'author_id' in row ? toSharedItem(row, opts.viewerId, opts.admin) : toItem(row, opts.admin)
+  const windowOf = (entries: number[]): { page: number[]; position?: CatalogPosition | null } => {
     if (!opts.around) return { page: entries.slice(opts.offset, opts.offset + opts.limit) }
     // 先做与普通翻页完全相同的可见性、筛选和排序，再按书签顺序找第一个仍在列表里的作品
     const candidates = new Set(opts.around)
     const ranks = new Map<number, number>()
-    for (const [rank, entry] of entries.entries()) {
-      const id = idOf(entry)
+    for (const [rank, id] of entries.entries()) {
       if (candidates.has(id)) ranks.set(id, rank)
       if (ranks.size === candidates.size) break
     }
@@ -284,39 +384,45 @@ export function listCatalog(opts: { q: string; year: number; sort: CatalogSort; 
     }
     return { page: [], position: null }
   }
-  if (opts.q.trim()) {
-    const shown = opts.adult ? '1' : visibleSql()
-    // 题材和篇幅条件都在搜索截断 120 条之前收窄，避免不相干的高分条目挤掉目标
-    const candidateIds = hasTags || hasPlanning ? snap.byScore.filter((e) => (opts.adult || e.visible) && tagMatch(e) && planningMatch(e)).map((e) => e.id) : undefined
-    const one = h.prepare(`SELECT ${cols} FROM anime WHERE bgm_id = ? AND ${shown}`)
-    const rows = searchAnime(opts.q, 120, opts.year, candidateIds)
-      .map((hit) => one.get(hit.bgmId) as IndexRow | undefined)
-      .filter((row): row is IndexRow => !!row)
-    // 搜索先按相关度截出前 120 条候选，再按用户选的排序重排，否则「最新」在搜索时没有效果
+  const q = opts.q.trim()
+  const key = JSON.stringify([opts.adult, opts.restricted, opts.sort, q, opts.year, maxEps, finished ? today : '', [...include].sort(), [...exclude].sort()])
+  let matched = coverIds ? undefined : snap.matchedIds.get(key)
+  if (!matched && q) {
+    // 题材和篇幅先收窄，再按相关度截候选，最后按用户的排序重排。
+    const candidateIds = hasTags || hasPlanning || coverIds
+      ? snap.byScore.filter(e => visible(e) && tagMatch(e) && planningMatch(e) && coverMatch(e)).map(e => e.id) : undefined
+    const indexIds = h ? searchAnime(q, 120, opts.year, candidateIds, opts.restricted).map(hit => hit.bgmId) : []
+    const sharedIds = searchSharedAnime(q, 120, opts.adult, opts.year, candidateIds).map(hit => hit.bgmId)
     const order = opts.sort === 'date' ? snap.dateRank : snap.scoreRank
-    rows.sort((a, b) => (order.get(a.bgm_id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.bgm_id) ?? Number.MAX_SAFE_INTEGER))
-    const { page, position } = windowOf(rows, r => r.bgm_id)
-    return { ready: true, total: rows.length, items: page.map((r) => toItem(r, opts.admin)), covered, admin: opts.admin, genres, planningReady, position }
+    matched = [...indexIds, ...sharedIds].sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER))
+  } else if (!matched) {
+    const year = opts.year > 0 ? String(opts.year) : ''
+    matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
+      .filter(e => visible(e) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e) && coverMatch(e))
+      .map(e => e.id)
   }
-  const year = opts.year > 0 ? String(opts.year) : ''
-  const matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
-    .filter((e) => (opts.adult || e.visible) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e))
-  const { page, position } = windowOf(matched, e => e.id)
-  const ids = page.map(e => e.id)
-  const byId = new Map((h.prepare(`SELECT ${cols} FROM anime WHERE bgm_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as IndexRow[]).map((r) => [r.bgm_id, r]))
-  const rows = ids.map((id) => byId.get(id)).filter((r): r is IndexRow => !!r)
-  return { ready: true, total: matched.length, items: rows.map((r) => toItem(r, opts.admin)), covered, admin: opts.admin, genres, planningReady, position }
+  if (!coverIds) cacheMatches(snap.matchedIds, key, matched)
+  const locate = opts.locate?.trim()
+  if (locate) {
+    const locateKey = JSON.stringify([key, locate])
+    matched = (coverIds ? undefined : snap.matchedIds.get(locateKey)) ?? locateByName(h, matched, locate, opts.adult, opts.year)
+    if (!coverIds) cacheMatches(snap.matchedIds, locateKey, matched)
+  }
+  const { page: ids, position } = windowOf(matched)
+  const indexRows = h ? h.prepare(`SELECT ${cols} FROM anime WHERE bgm_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as IndexRow[] : []
+  const byId = new Map(indexRows.map((r) => [r.bgm_id, r]))
+  const rows = ids.map(id => isSharedAnimeId(id) ? findSharedAnime(id) : byId.get(id)).filter((r): r is IndexRow | SharedAnimeRow => !!r)
+  return { ready: true, total: matched.length, items: rows.map(asItem), covered, admin: opts.admin, genres, planningReady, position }
 }
 
 // ── 管理员编辑 ───────────────────────────────────────────────────────────────
 
 export class CatalogEditError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) { super(message) }
+  constructor(message: string, readonly status: 400 | 403 | 404 | 429 = 400, readonly code?: string) { super(message) }
 }
 
 const MAX_TAGS = 10
-const COVER_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-const COVER_MAX_BYTES = 4 * 1024 * 1024
+const COVER_MIME = new Set<string>(COVER_IMAGE_TYPES)
 const COVER_FETCH_UA = 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)'
 const coverFile = (id: number): string => join(catalogCoversDir, String(id))
 
@@ -325,19 +431,15 @@ function existsInIndex(id: number): boolean {
   return !!h && hasAnimeTable() && !!h.prepare('SELECT 1 FROM anime WHERE bgm_id = ?').get(id)
 }
 
-export function isAdultEntry(id: number): boolean {
+function indexedAnimeAdultFlag(id: number): number | undefined {
   const h = openOfflineIndex()
-  if (!h || !hasAnimeTable()) return false
-  return !!h.prepare(`SELECT 1 FROM anime WHERE bgm_id = ? AND NOT (${visibleSql()})`).get(id)
+  if (!h || !hasAnimeTable()) return undefined
+  const row = h.prepare(`SELECT NOT (${visibleSql()}) AS adult FROM anime WHERE bgm_id = ?`).get(id) as { adult: number | null } | undefined
+  return row?.adult ?? undefined
 }
 
-// 同一部番的上传 / 删除按顺序来，否则先发的删除可能晚于后发的上传落盘，把刚传的图删掉
-const locks = new Map<number, Promise<unknown>>()
-function withLock<T>(id: number, task: () => Promise<T>): Promise<T> {
-  const run = (locks.get(id) ?? Promise.resolve()).catch(() => undefined).then(task)
-  locks.set(id, run)
-  void run.finally(() => { if (locks.get(id) === run) locks.delete(id) }).catch(() => undefined)
-  return run
+export function isPublicIndexedAnime(id: number): boolean {
+  return indexedAnimeAdultFlag(id) === 0
 }
 
 const upsertText = db.prepare(`
@@ -347,7 +449,7 @@ const upsertText = db.prepare(`
 const dropEmpty = db.prepare("DELETE FROM catalog_override WHERE bgm_id = ? AND name_cn IS NULL AND tags IS NULL AND cover_mime = '' AND cover_url = ''")
 
 // null = 恢复成索引里的；标签按顺序去重，空数组也是一种手改（明确不要任何标签）
-export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unknown }): void {
+export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unknown }, actor: number): void {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   let nameCn: string | null = null
   if (input.nameCn != null) {
@@ -362,30 +464,76 @@ export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unkn
     tags = JSON.stringify(list)
   }
   db.transaction(() => {
+    const old = overrideRow.get(id) as OverrideRow | undefined
+    const nameChanged = (old?.name_cn ?? null) !== nameCn
+    const tagsChanged = (old?.tags ?? null) !== tags
+    if (!nameChanged && !tagsChanged) return
+    const previousName = nameChanged ? catalogTitle(id) : ''
     upsertText.run({ id, name_cn: nameCn, tags, now: Date.now() })
     dropEmpty.run(id)
-  })()
+    const title = catalogTitle(id)
+    const detail = [nameChanged && `中文名：${previousName} → ${title}`, tagsChanged && (tags === null ? '恢复默认标签' : '修改标签')].filter(Boolean).join('；')
+    recordAdminAction(actor, 'anime.edit', id, title, detail)
+  }).immediate()
   overrideVersion++
 }
 
-function storeCover(id: number, bytes: Uint8Array, mime: string): Promise<void> {
-  return withLock(id, async () => {
-    // 先写临时文件再改名：读取端要么读到旧图、要么读到新图，不会读到写了一半的
-    const tmp = `${coverFile(id)}.tmp`
-    await writeFile(tmp, bytes)
-    await rename(tmp, coverFile(id))
-    db.prepare(`
-      INSERT INTO catalog_override (bgm_id, cover_mime, cover_url, updated_at) VALUES (?, ?, '', ?)
-      ON CONFLICT(bgm_id) DO UPDATE SET cover_mime = excluded.cover_mime, cover_url = '', updated_at = excluded.updated_at
-    `).run(id, mime, Date.now())
-  })
+const priorCoverUpdate = db.prepare<[number, number, number]>('SELECT 1 FROM catalog_cover_updates WHERE day = ? AND admin_id = ? AND bgm_id = ?')
+const coverUpdateCount = db.prepare<[number, number], { n: number }>('SELECT count(*) AS n FROM catalog_cover_updates WHERE day = ? AND admin_id = ?')
+const recordCoverUpdate = db.prepare('INSERT OR IGNORE INTO catalog_cover_updates (day, admin_id, bgm_id) VALUES (?, ?, ?)')
+const pruneCoverUpdates = db.prepare('DELETE FROM catalog_cover_updates WHERE day < ?')
+const upsertCoverOverride = db.prepare(`
+  INSERT INTO catalog_override (bgm_id, cover_mime, cover_url, updated_at) VALUES (?, ?, '', ?)
+  ON CONFLICT(bgm_id) DO UPDATE SET cover_mime = excluded.cover_mime, cover_url = '', updated_at = excluded.updated_at
+`)
+
+function checkCoverQuota(adminId: number, id: number): number {
+  if (!isAdminUid(adminId)) throw new CatalogEditError('只有管理员能编辑', 403)
+  const day = Math.floor((Date.now() + BEIJING_OFFSET) / DAY)
+  if (
+    COVER_DAILY_LIMIT > 0 &&
+    !priorCoverUpdate.get(day, adminId, id) &&
+    (coverUpdateCount.get(day, adminId)?.n ?? 0) >= COVER_DAILY_LIMIT
+  ) {
+    throw new CatalogEditError(`今天已更新 ${COVER_DAILY_LIMIT} 部番剧的封面，北京时间零点恢复额度`, 429, 'CATALOG_COVER_DAILY_LIMIT')
+  }
+  return day
 }
 
-export async function saveCatalogCover(id: number, file: File): Promise<void> {
+async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null): Promise<void> {
+  const file = coverFile(id)
+  const tmp = `${file}.${randomUUID()}.tmp`
+  try {
+    if (image) await writeFile(tmp, image.bytes, { flag: 'wx' })
+    commitCatalogFile(file, image ? tmp : null, () => {
+      const current = overrideRow.get(id) as OverrideRow | undefined
+      const hadCover = !!(current?.cover_mime || current?.cover_url)
+      if (!image && !hadCover) return false
+      const day = checkCoverQuota(adminId, id)
+      pruneCoverUpdates.run(day)
+      recordCoverUpdate.run(day, adminId, id)
+      upsertCoverOverride.run(id, image?.mime ?? '', Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
+      if (!image) dropEmpty.run(id)
+      recordAdminAction(adminId, !image ? 'cover.remove' : hadCover ? 'cover.update' : 'cover.upload', id, catalogTitle(id),
+        image ? '目录封面' : '恢复默认封面')
+      return true
+    })
+  } finally {
+    if (image) {
+      try { rmSync(tmp, { force: true }) } catch (error) { console.warn('[catalog] 封面临时文件清理失败', error) }
+    }
+  }
+}
+
+export async function saveCatalogCover(id: number, file: File, adminId: number): Promise<void> {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   if (!COVER_MIME.has(file.type)) throw new CatalogEditError('只支持 PNG / JPEG / WebP / GIF')
-  if (file.size > COVER_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
-  await storeCover(id, new Uint8Array(await file.arrayBuffer()), file.type)
+  if (file.size > COVER_IMAGE_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
+  checkCoverQuota(adminId, id)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const mime = sniffCoverMime(bytes)
+  if (!mime) throw new CatalogEditError('图片格式不支持')
+  await storeCover(adminId, id, { bytes, mime })
 }
 
 const COVER_URL_MAX = 1000
@@ -394,16 +542,6 @@ const IS_DEV = process.env.NODE_ENV !== 'production' && !process.env.VERCEL
 // 本地开发走 Clash fake-ip 时 DNS 给的是 198.18.x，直连它就是走 TUN，开发环境放行
 function allowedAddress(address: string): boolean {
   return publicAddress(address) || (IS_DEV && isIP(address) === 4 && /^198\.(18|19)\./.test(address))
-}
-
-// 图床回的 Content-Type 不可靠（百科图床按 Accept 换格式），按文件头认
-function sniffImage(b: Uint8Array): string {
-  const at = (i: number, ...sig: number[]): boolean => sig.every((v, k) => b[i + k] === v)
-  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return 'image/png'
-  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg'
-  if (at(0, 0x47, 0x49, 0x46, 0x38)) return 'image/gif'
-  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp'
-  return ''
 }
 
 // 地址是管理员填的，仍要挡住内网：每一跳都解析并校验，再把连接固定到校验过的那个地址上。
@@ -441,11 +579,12 @@ async function downloadCover(start: string): Promise<{ bytes: Uint8Array; mime: 
       let size = 0
       for await (const part of res.body) {
         size += part.byteLength
-        if (size > COVER_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
+        if (size > COVER_IMAGE_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
         chunks.push(part)
       }
       const bytes = Buffer.concat(chunks, size)
-      const mime = sniffImage(bytes)
+      // 图床会按 Accept 换格式，响应的 Content-Type 不一定和实际图片一致。
+      const mime = sniffCoverMime(bytes)
       if (!mime) throw new CatalogEditError('这个地址不是 PNG / JPEG / WebP / GIF 图片')
       return { bytes, mime }
     } finally {
@@ -457,7 +596,7 @@ async function downloadCover(start: string): Promise<{ bytes: Uint8Array; mime: 
 
 // 网图在保存时就下载到服务器，之后和本地上传走同一条路。直接把外链交给浏览器会裂：
 // 百科图床按 Referer 防盗链，维基图床国内直连不通
-export async function saveCatalogCoverUrl(id: number, raw: unknown): Promise<void> {
+export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: number): Promise<void> {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   if (typeof raw !== 'string' || !raw.trim()) throw new CatalogEditError('请填写图片地址')
   if (isTruncatedUrl(raw)) throw new CatalogEditError('这个地址中间被「…」省略了一段，请复制完整的图片地址')
@@ -466,6 +605,7 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown): Promise<voi
   if (url.protocol === 'http:') url.protocol = 'https:'
   const value = url.toString()
   if (value.length > COVER_URL_MAX) throw new CatalogEditError('图片地址太长')
+  checkCoverQuota(adminId, id)
   let image: { bytes: Uint8Array; mime: string }
   try {
     image = await downloadCover(value)
@@ -475,25 +615,46 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown): Promise<voi
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     throw new CatalogEditError(timedOut ? '服务器 20 秒内没下载完这张图，可以先存到本地再上传' : '服务器连不上图片所在网站，可以先存到本地再上传')
   }
-  await storeCover(id, image.bytes, image.mime)
+  await storeCover(adminId, id, image)
 }
 
-const unlinkCover = (id: number): Promise<void> =>
-  unlink(coverFile(id)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-
-export async function clearCatalogCover(id: number): Promise<void> {
-  await withLock(id, async () => {
-    db.transaction(() => {
-      db.prepare("UPDATE catalog_override SET cover_mime = '', cover_url = '', updated_at = ? WHERE bgm_id = ?").run(Date.now(), id)
-      dropEmpty.run(id)
-    })()
-    await unlinkCover(id)
-  })
+export async function clearCatalogCover(id: number, adminId: number): Promise<void> {
+  await storeCover(adminId, id, null)
 }
 
-export async function readCatalogCover(id: number): Promise<{ bytes: Buffer; mime: string } | null> {
+// 历史外链也必须先经过条目鉴权，浏览器不再需要直连第三方图床
+type LegacyImage = Awaited<ReturnType<typeof downloadCover>>
+const legacyJobs = new Map<string, Promise<LegacyImage>>()
+const legacyImages = new Map<string, LegacyImage>()
+const legacyFailures = new Map<string, number>()
+
+async function readLegacyCover(id: number, ov: OverrideRow): Promise<LegacyImage> {
+  const key = id + ':' + ov.updated_at
+  const hit = legacyImages.get(key)
+  if (hit) return hit
+  const pending = legacyJobs.get(key)
+  if (pending) return pending
+  if (legacyJobs.size >= 4 || (legacyFailures.get(key) ?? 0) > Date.now()) throw new Error('legacy cover unavailable')
+  const job = downloadCover(ov.cover_url.replace(/^http:/i, 'https:')).then(image => {
+    // 最多保留 8 × 4 MiB，不写入公共 BGM 缓存，也不在 GET 时改用户数据
+    if (legacyImages.size >= 8) legacyImages.delete(legacyImages.keys().next().value!)
+    legacyImages.set(key, image)
+    return image
+  }).catch((error: unknown) => {
+    if (legacyFailures.size >= 256) legacyFailures.delete(legacyFailures.keys().next().value!)
+    legacyFailures.set(key, Date.now() + 15 * 60_000)
+    const reason = error instanceof CatalogEditError ? error.message : error instanceof Error ? error.name : 'unknown'
+    console.warn('[catalog:legacy-cover]', id, reason)
+    throw error
+  }).finally(() => { legacyJobs.delete(key) })
+  legacyJobs.set(key, job)
+  return job
+}
+
+export async function readCatalogCover(id: number): Promise<LegacyImage | null> {
   const ov = overrideRow.get(id) as OverrideRow | undefined
-  if (!ov?.cover_mime) return null
+  if (!ov) return null
+  if (!ov.cover_mime) return legacyCoverUrl(ov.cover_url) ? readLegacyCover(id, ov) : null
   try {
     return { bytes: await readFile(coverFile(id)), mime: ov.cover_mime }
   } catch (error) {

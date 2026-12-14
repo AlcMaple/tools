@@ -30,14 +30,17 @@ export interface Maintenance {
   // 仅兼容没有系统判定的旧项目；新报价不再写入人工选择
   plan: CooperationPlan | ''
   monthHours: number
+  estimatedMonthHours: number | null
   reply: MonthlyReply
   replyNote: string
   clientBudget: number
 }
 
-export const EMPTY_MAINTENANCE: Maintenance = { state: '不做', fee: 0, start: '', expenses: [], months: [], plan: '', monthHours: 0, reply: '未报价', replyNote: '', clientBudget: 0 }
+export const EMPTY_MAINTENANCE: Maintenance = { state: '不做', fee: 0, start: '', expenses: [], months: [], plan: '', monthHours: 0, estimatedMonthHours: null, reply: '未报价', replyNote: '', clientBudget: 0 }
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+export const isReviewMonth = (value: string): boolean => MONTH_RE.test(value)
+export const hasMonthReview = (record: MonthRecord): boolean => record.hours > 0 || !!record.delivered.trim() || record.feeling !== '待定'
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 const amount = (v: unknown, max: number): number => {
   const n = Number(v)
@@ -50,14 +53,15 @@ const halfHours = (v: unknown): number => {
 
 export function normalizeMaintenance(raw: unknown): Maintenance {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const month = (v: unknown): string => (typeof v === 'string' && MONTH_RE.test(v) ? v : '')
-  const state = MAINTENANCE_STATES.includes(o.state as MaintenanceState) ? o.state as MaintenanceState : '不做'
+  const month = (v: unknown): string => (typeof v === 'string' && isReviewMonth(v) ? v : '')
+  const storedState = MAINTENANCE_STATES.includes(o.state as MaintenanceState) ? o.state as MaintenanceState : '不做'
   const months = (Array.isArray(o.months) ? o.months : []).slice(0, MAX_MONTHS).map(m => {
     const r = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>
     return { month: month(r.month), delivered: str(r.delivered, 200), hours: halfHours(r.hours), feeling: FEELINGS.includes(r.feeling as Feeling) ? r.feeling as Feeling : '待定' }
   }).filter(m => m.month)
-  // 老记录只有开工或履约证据才代表同意；单独填了月费或开始月份还不是成交
-  const reply = state !== '不做' || months.some(r => r.hours > 0 || r.delivered || r.feeling !== '待定') ? '同意'
+  const state = storedState === '不做' && months.some(hasMonthReview) ? '在做' : storedState
+  // 单独填月费或开始月份还不是成交
+  const reply = state !== '不做' ? '同意'
     : MONTHLY_REPLIES.includes(o.reply as typeof MONTHLY_REPLIES[number]) ? o.reply as MonthlyReply : '未报价'
   return {
     state, months, reply,
@@ -71,6 +75,7 @@ export function normalizeMaintenance(raw: unknown): Maintenance {
     }).filter(e => e.name && e.amount > 0),
     plan: COOPERATION_PLANS.includes(o.plan as CooperationPlan) ? o.plan as CooperationPlan : '',
     monthHours: halfHours(o.monthHours),
+    estimatedMonthHours: o.estimatedMonthHours == null ? null : halfHours(o.estimatedMonthHours),
   }
 }
 
@@ -83,6 +88,13 @@ export function monthRate(m: Maintenance, r: MonthRecord): number | null {
   return m.fee > 0 && r.hours > 0 ? (m.fee - expenseSum(m)) / r.hours : null
 }
 
+function uniqueReviewedMonths(m: Maintenance): MonthRecord[] {
+  const reviewed = m.months.filter(r => isReviewMonth(r.month) && hasMonthReview(r))
+  const counts = new Map<string, number>()
+  for (const r of reviewed) counts.set(r.month, (counts.get(r.month) ?? 0) + 1)
+  return reviewed.filter(r => counts.get(r.month) === 1)
+}
+
 export interface FeeSuggestion { hours: number | null; source: string; rate: number; fee: number | null }
 
 // 建议月费 = 一个月要花的小时 × 新做时间值 + 支出。维护的是你自己交付的代码，按新做算（021「第三阶段的计算口径」）。
@@ -92,7 +104,7 @@ export function suggestFee(projects: MaintProject[], projectId: string, s: Quote
   const self = projects.find(p => p.id === projectId)
   const withFee = (hours: number | null, source: string): FeeSuggestion =>
     ({ hours, source, rate, fee: hours == null ? null : Math.round(hours * rate) + (self ? expenseSum(self.maintenance) : 0) })
-  const months = projects.filter(p => p.id !== projectId).flatMap(p => p.maintenance.months).filter(r => r.hours > 0).map(r => r.hours)
+  const months = projects.filter(p => p.id !== projectId).flatMap(p => uniqueReviewedMonths(p.maintenance)).filter(r => r.hours > 0).map(r => r.hours)
   if (months.length) return withFee(median(months), `过去 ${months.length} 个月维护记录的实际小时中位数`)
   if (!self) return withFee(null, '没有数据，自己定')
   const firstDeal = self.versions.find(v => v.quote.status === '已成交')
@@ -110,6 +122,7 @@ export function suggestFee(projects: MaintProject[], projectId: string, s: Quote
 
 const ROUGH_MONTHS = 3
 const MIN_MONTH_HOURS = 8
+const MONTHLY_SAMPLE_MIN = 3
 
 // 项目版本只追加，不修改。以最早的系统判定为准，后来追加需求和查看旧版都不重新选合作方式
 export function projectDecision(versions: { n: number; brief: { engagement?: Engagement } }[], m: Maintenance): Pick<Engagement, 'mode' | 'reason'> {
@@ -130,8 +143,9 @@ export function longTermFee(projects: MaintProject[], projectId: string, m: Main
   const notes = [counts.length ? `其他同类项目的月报价：${counts.join('，')}` : '还没有其他同类项目的月报价反馈']
   let rate = s.rates['新做']
   // 每个项目只投一票；交付月份多的一个客户不该盖过其他客户
-  const ratesFor = (feeling: Feeling): number[] => offers.filter(p => p.reply === '同意').flatMap(p => {
-    const rates = p.months.filter(r => r.feeling === feeling).map(r => monthRate(p, r)).filter((n): n is number => n !== null && n > 0)
+  const reviews = offers.filter(p => p.reply === '同意').map(p => ({ plan: p, months: uniqueReviewedMonths(p) }))
+  const ratesFor = (feeling: Feeling): number[] => reviews.flatMap(({ plan, months }) => {
+    const rates = months.filter(r => r.feeling === feeling).map(r => monthRate(plan, r)).filter((n): n is number => n !== null && n > 0)
     return rates.length ? [median(rates)] : []
   })
   const fair = ratesFor('刚好'), poor = ratesFor('亏'), good = ratesFor('值')
@@ -140,14 +154,28 @@ export function longTermFee(projects: MaintProject[], projectId: string, m: Main
   // 预算是每月而非总价。只有明确嫌贵、给了更低预算且有报价工时，才可比较
   const limits = offers.filter(p => p.reply === '嫌贵' && p.monthHours > 0 && p.clientBudget > expenseSum(p) && p.clientBudget < p.fee)
     .map(p => (p.clientBudget - expenseSum(p)) / p.monthHours)
-  if (limits.length >= 3) rate = Math.min(rate, median(limits))
+  if (limits.length >= MONTHLY_SAMPLE_MIN) rate = Math.min(rate, median(limits))
   if (poor.length) rate = Math.max(rate, median(poor))
   rate = Math.max(1, Math.round(rate))
-  if (limits.length) notes.push(`有明确月预算的嫌贵反馈 ${limits.length} 单，${limits.length < 3 ? '满 3 单后再用于估价' : '已按扣除支出后的每小时预算中位数作参考'}`)
+  if (limits.length) notes.push(`有明确月预算的嫌贵反馈 ${limits.length} 单，${limits.length < MONTHLY_SAMPLE_MIN ? '满 3 单后再用于估价' : '已按扣除支出后的每小时预算中位数作参考'}`)
   if (poor.length || fair.length || good.length) notes.push('已参考实际交付的小时和感受，建议不低于做完觉得亏的每小时收入中位数')
   notes.push(`本次按每小时 ¥${rate} 估算，待回复和没回音都不参与调价`)
   let hours = m.monthHours || aiHours
   let source = m.monthHours ? '已填的每月投入' : 'AI 估的每月投入'
+  if (!m.monthHours && aiHours > 0) {
+    const ratios = reviews.flatMap(({ plan, months }) => {
+      const actual = months.map(r => r.hours).filter(n => n > 0)
+      // 用原始预估做分母，已经校正过的报价工时会把长期偏差掩盖掉
+      const estimate = plan.estimatedMonthHours ?? plan.monthHours
+      return estimate > 0 && actual.length ? [median(actual) / estimate] : []
+    })
+    if (ratios.length >= MONTHLY_SAMPLE_MIN) {
+      const factor = median(ratios)
+      hours = Math.max(0.5, halfHours(aiHours * factor))
+      source = `AI 估的 ${aiHours} 小时，按 ${ratios.length} 个同类项目的实际投入校正`
+      notes.push('已按同类项目实际与原始预估的工时比值校正每月投入')
+    }
+  }
   if (!hours) {
     const history = suggestFee(self ? [...peers, self] : [], projectId, s)
     hours = history.hours ?? Math.max(MIN_MONTH_HOURS, Math.ceil(scopeHours / ROUGH_MONTHS))

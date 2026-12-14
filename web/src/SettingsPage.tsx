@@ -1,3 +1,4 @@
+import { ask } from './ConfirmAction'
 // 设置页 —— 皮肤 = 原型稿 settings.html：借书卡身份页 + 纸口袋手风琴（hash 深链），
 // 键值行两列紧挨着（标签固定窄宽 + 值紧跟其后），表单限宽、稿纸输入框。
 // 模块导航按可独立加载的面板组织，后续还能继续增加追番偏好等设置。
@@ -27,14 +28,16 @@ import { PasswordInput } from './PasswordInput'
 import { Select } from './Select'
 import { keyEndpoint, readByokKey, writeByokKey } from './ai-key'
 import { BackupModule } from './BackupModule'
+import { AdminSettings } from './AdminSettings'
 import { SketchSheet } from './SketchSheet'
 import { LegacyRig, setSpriteStyle, useSpriteStyle } from './sprites'
 
-type Module = 'profile' | 'security' | 'xifan' | 'privacy' | 'ai' | 'backup' | 'cache' | 'look'
+type Module = 'profile' | 'security' | 'admins' | 'xifan' | 'privacy' | 'ai' | 'backup' | 'cache' | 'look'
 
 function moduleFromHash(): Module {
   if (window.location.hash === '#/settings/xifan') return 'xifan'
   if (window.location.hash === '#/settings/security') return 'security'
+  if (window.location.hash === '#/settings/admins') return 'admins'
   if (window.location.hash === '#/settings/privacy') return 'privacy'
   if (window.location.hash === '#/settings/ai') return 'ai'
   if (window.location.hash === '#/settings/backup') return 'backup'
@@ -159,6 +162,17 @@ export function SettingsPage(): JSX.Element | null {
                 <Ic name="chev" cls="ic chev" />
               </button>
               <div className="pocket-body">{module === 'security' && <SecurityModule />}</div>
+            </section>
+          )}
+
+          {user.admin && (
+            <section className={`pocket${module === 'admins' ? ' open' : ''}`} data-mod="admins">
+              <button className="pocket-tab" type="button" aria-expanded={module === 'admins'} onClick={() => selectModule('admins')}>
+                <Ic name="user" />
+                管理员
+                <Ic name="chev" cls="ic chev" />
+              </button>
+              <div className="pocket-body">{module === 'admins' && <AdminSettings key={user.id} owner={user.id} />}</div>
             </section>
           )}
 
@@ -313,6 +327,7 @@ function PrivacyModule(): JSX.Element | null {
 
   const toggle = async (): Promise<void> => {
     if (busy) return
+    if (!user.tracksPublic && !await ask('公开追番手帐？', '其他用户将可以查看你的公开追番内容', '公开手帐', false)) return
     setBusy(true)
     setError(null)
     try {
@@ -395,6 +410,12 @@ function AiModule({ user }: { user: AuthUser }): JSX.Element {
     if (provider === 'byok' && (!config.endpoint || !config.model)) {
       toast('请先填写接口地址和模型', { err: true })
       return
+    }
+    const oldKey = provider === 'byok' && (readByokKey(user.id, config.endpoint) || readByokKey(user.id, user.aiConfig.endpoint))
+    if (oldKey && (oldKey !== key.trim() || keyEndpoint(config.endpoint) !== keyEndpoint(user.aiConfig.endpoint))) {
+      const action = key.trim() ? '替换密钥' : '删除密钥'
+      if (!await ask(action + '？', '此设备上原有的 API Key 将被移除，需要重新填写才能再用旧密钥', action)) return
+      if (auth.user?.id !== user.id) return
     }
     saving.current = true
     setBusy(true)

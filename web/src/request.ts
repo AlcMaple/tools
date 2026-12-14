@@ -1,3 +1,9 @@
+export class RequestTransportError extends Error {
+  constructor(readonly kind: 'timeout' | 'offline' | 'connection', message: string, cause: unknown) {
+    super(message, { cause })
+  }
+}
+
 export async function readApi<T>(
   url: string,
   init: RequestInit,
@@ -26,9 +32,10 @@ export async function readApi<T>(
     reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
     outcome = init.signal?.aborted ? 'cancelled' : controller.signal.aborted ? 'timeout' : 'failed'
     if (outcome === 'cancelled') throw error
-    if (outcome === 'timeout') throw new Error('请求超时，请检查网络后重试')
+    if (outcome === 'timeout') throw new RequestTransportError('timeout', '请求超时，请检查网络后重试', error)
     if (headersMs !== null) throw error
-    throw new Error(navigator.onLine === false ? '网络已断开，请联网后重试' : '无法连接服务器，请检查网络后重试', { cause: error })
+    if (navigator.onLine === false) throw new RequestTransportError('offline', '网络已断开，请联网后重试', error)
+    throw new RequestTransportError('connection', '无法连接服务器，请检查网络后重试', error)
   } finally {
     clearTimeout(timer)
     init.signal?.removeEventListener('abort', abort)

@@ -11,6 +11,7 @@ import { watchEp } from './tracks/common'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { clearWatchIntent, readWatchIntent, rememberWatchIntent } from './watchIntent'
 import { Ic, Spinner } from './SketchIcon'
+import { externalWatchHref, useExternalWatch } from './externalWatch'
 
 // 新用户还没有追番列表，不会想到去「我的追番」里找加番；很多人也只是想搜到就看。
 // 所以找番挂在全站壳上，任何页面都能打开，结果行同时给「试看」和「追番」。
@@ -22,8 +23,8 @@ export function openFindAnime(): void {
   window.dispatchEvent(new Event(OPEN_EVENT))
 }
 
-export function requestAnimeWatch(item: CalendarItem): void {
-  window.dispatchEvent(new CustomEvent(WATCH_EVENT, { detail: item }))
+export function requestAnimeWatch(item: CalendarItem, episode?: number): void {
+  window.dispatchEvent(new CustomEvent(WATCH_EVENT, { detail: { ...item, watchEpisode: episode } }))
 }
 
 export function cancelWatchLogin(): void {
@@ -50,6 +51,7 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
   const [tracksError, setTracksError] = useState<string | null>(null)
   const [tracksById, setTracksById] = useState<Map<number, Track>>(new Map())
   const { bindings, locating, continueWatch, modals } = useSourceWatch((message) => toast(message, { err: true }))
+  const external = useExternalWatch()
 
   const closePending = (): void => { setPendingWatch(null); clearWatchIntent() }
   useEffect(() => {
@@ -58,8 +60,16 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
 
   useEffect(() => {
     const onWatch = (event: Event): void => {
-      const anime = rememberWatchIntent((event as CustomEvent<CalendarItem>).detail)
+      const detail = (event as CustomEvent<CalendarItem & { watchEpisode?: number }>).detail
+      const anime = rememberWatchIntent(detail)
       if (!anime) return
+      if (user && external.phase === 'ready' && external.ids.has(anime.id)) {
+        clearWatchIntent()
+        setOpen(false); setPendingWatch(null)
+        const episode = detail.watchEpisode
+        window.open(externalWatchHref(anime.id, Number.isSafeInteger(episode) && episode! > 0 ? episode! : 'current'), '_blank', 'noopener')
+        return
+      }
       setOpen(false); setTracksReady(false); setTracksError(null); setPendingWatch(anime)
     }
     const onCancel = (): void => { setPendingWatch(null); clearWatchIntent() }
@@ -69,7 +79,7 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
       window.removeEventListener(WATCH_EVENT, onWatch)
       window.removeEventListener(CANCEL_WATCH_EVENT, onCancel)
     }
-  }, [])
+  }, [user, external.phase, external.ids])
 
   useEffect(() => {
     const onOpen = (): void => (user ? setOpen(true) : onLogin())
@@ -108,6 +118,7 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
     }
     return (
       <ContinueWatchAction
+        bgmId={t.bgmId}
         className="btn btn-sm btn-ghost find-try"
         label={tracksById.has(hit.bgmId) ? '继续看' : '试看'}
         ep={watchEp(t)}
@@ -137,15 +148,21 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
           onClose={() => setOpen(false)}
         />
       )}
-      {pendingWatch && pendingTrack && (tracksReady ? (
+      {pendingWatch && pendingTrack && (tracksReady && external.phase === 'ready' && external.ids.has(pendingWatch.id) ? createPortal(
+        <div className="dlg-backdrop open"><div className="dlg" role="dialog" aria-modal="true" aria-label="观看番剧">
+          <button type="button" className="dlg-close" aria-label="关闭" onClick={closePending}><Ic name="x" /></button>
+          <h3 className="dlg-title">{pendingWatch.name_cn || pendingWatch.name}</h3>
+          <a className="btn btn-primary" href={externalWatchHref(pendingWatch.id, watchEp(pendingTrack))} target="_blank" rel="noreferrer" onClick={closePending}>观看第 {watchEp(pendingTrack)} 集</a>
+        </div></div>, document.body
+      ) : tracksReady && external.phase === 'ready' ? (
         <WatchSourceDialog title={pendingWatch.name_cn || pendingWatch.name} ep={watchEp(pendingTrack)} layout={pendingTrack.episodeLayout} bound={pendingBound}
           onClose={closePending} onPick={(source, mode, rebind) => continueWatch(sourceById(source), pendingTrack, mode, rebind)} />
       ) : createPortal(
         <div className="dlg-backdrop open"><div className="dlg" role="dialog" aria-modal="true" aria-label="读取观看进度">
           <button type="button" className="dlg-close" aria-label="关闭" onClick={closePending}><Ic name="x" /></button>
           <h3 className="dlg-title">{pendingWatch.name_cn || pendingWatch.name}</h3>
-          <p role="status">{tracksError || '正在读取观看进度…'}</p>
-          {tracksError ? <button type="button" className="btn btn-sm" onClick={() => { setTracksError(null); reloadTracks(user.username) }}>重新读取</button> : <Spinner size={24} />}
+          <p role="status">{tracksError || external.error || '正在读取观看进度…'}</p>
+          {tracksError ? <button type="button" className="btn btn-sm" onClick={() => { setTracksError(null); reloadTracks(user.username) }}>重新读取</button> : external.phase === 'error' ? <button type="button" className="btn btn-sm" onClick={external.retry}>重新读取</button> : <Spinner size={24} />}
         </div></div>, document.body
       ))}
       {modals}

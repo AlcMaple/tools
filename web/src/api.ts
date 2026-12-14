@@ -1,11 +1,13 @@
-import { fetchApi, readApi } from './request'
-import type { DownloadPanelData, DownloadResults, ManualDownloads } from '../shared/catalog-downloads'
+import { fetchApi, readApi, RequestTransportError } from './request'
+import type { DownloadPanelData, DownloadResults, DownloadSource, ManualDownloads } from '../shared/catalog-downloads'
+import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
 import type { CatalogPosition } from '../shared/catalog-position'
-import { applyGoodEpisodeEdit, type GoodEpisodeEdit, type GoodEpisodeState } from '../shared/good-episodes'
+import type { GoodEpisodeBatch, GoodEpisodeReceipt, GoodEpisodeState } from '../shared/good-episodes'
 import type { EpisodeDetails, EpisodeLayout } from '../shared/episode-layout'
 // 前端与后端 server/bgm/calendar.ts 的返回结构对应。网页版前端不共享后端代码（后端有
 // undici 等 Node 依赖，不能进浏览器包），这里独立声明一份同形状类型。
 export interface CalendarItem {
+  downloadBlocked?: boolean
   id: number
   name: string
   name_cn: string
@@ -40,7 +42,7 @@ export function coverUrl(raw: string, bgmId?: number): string {
     (raw.startsWith('/api/tracks/') || raw.startsWith('/api/community/'))
     && raw.endsWith('/cover-file')
   ) return raw
-  if (/^\/api\/catalog\/\d+\/cover-file(\?v=\d+)?$/.test(raw)) return raw
+  if (/^\/api\/catalog\/-?\d+\/cover-file(?:\?v=[0-9a-f-]+)?$/.test(raw)) return raw
   try {
     const url = new URL(raw)
     if (url.username || url.password) return ''
@@ -62,6 +64,7 @@ export function coverImageProps(raw: string, bgmId?: number): { referrerPolicy?:
 }
 
 export interface CatalogItem {
+  downloadBlocked?: boolean
   bgmId: number
   name: string
   nameCn: string
@@ -70,10 +73,11 @@ export interface CatalogItem {
   eps: number
   tags: string[]
   cover: string
+  shared?: { canEdit: boolean }
   edited?: { nameCn: boolean; tags: boolean; cover: boolean }
 }
 
-export interface CatalogResult { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; genres: string[]; planningReady?: boolean; position?: CatalogPosition | null }
+export interface CatalogResult { ready: boolean; total: number; items: CatalogItem[]; covered: number; admin: boolean; restrictedCatalog?: boolean; genres: string[]; planningReady?: boolean; position?: CatalogPosition | null; locate?: string }
 
 export interface RelatedAnimeResult { ready: boolean; source: CatalogItem; items: (CatalogItem & { relation: string })[]; truncated: boolean }
 
@@ -97,8 +101,7 @@ export function fetchCatalogDetails(bgmId: number, signal: AbortSignal): Promise
 }
 
 export class DownloadConflict extends Error {}
-async function catalogDownloadApi<T>(id: number, params: Record<string, string>, init: RequestInit, season?: string): Promise<T> {
-  const query = new URLSearchParams(params)
+async function catalogDownloadApi<T>(id: number, query: URLSearchParams, init: RequestInit, season?: string): Promise<T> {
   if (season) query.set('season', season)
   const search = query.toString()
   return readApi(`/api/catalog/${id}/downloads${search ? '?' + search : ''}`, init, async res => {
@@ -110,13 +113,15 @@ async function catalogDownloadApi<T>(id: number, params: Record<string, string>,
     return res.json() as Promise<T>
   }, 40_000)
 }
-export const fetchDownloadReleases = (id: number, source: 'garden' | 'ani', page: number, signal: AbortSignal, season?: string): Promise<DownloadResults> =>
-  catalogDownloadApi(id, { source, page: String(page) }, { signal }, season)
+export function fetchDownloadReleases(id: number, source: DownloadSource, page: number, signal: AbortSignal, season?: string, keywords?: string[]): Promise<DownloadResults> {
+  const query = new URLSearchParams({ source, page: String(page) })
+  for (const word of keywords ?? []) query.append('keyword', word)
+  return catalogDownloadApi(id, query, { signal }, season)
+}
 export const fetchManualDownloads = (id: number, signal: AbortSignal, season?: string): Promise<DownloadPanelData> =>
-  catalogDownloadApi(id, {}, { signal }, season)
+  catalogDownloadApi(id, new URLSearchParams(), { signal }, season)
 export const saveManualDownloads = (id: number, data: ManualDownloads, season?: string): Promise<DownloadPanelData> =>
-  catalogDownloadApi(id, {}, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, season)
-
+  catalogDownloadApi(id, new URLSearchParams(), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, season)
 async function catalogEdit(path: string, init: RequestInit): Promise<CatalogItem> {
   const res = await fetch(`/api/catalog/${path}`, init)
   const body = (await res.json().catch(() => ({}))) as { error?: string; item?: CatalogItem | null }
@@ -160,19 +165,39 @@ export function saveCatalogGenres(genres: { tag: string; visible: boolean }[]): 
   return catalogGenres({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ genres }) })
 }
 
-export async function fetchCatalog(params: { q: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[] }, signal?: AbortSignal): Promise<CatalogResult> {
+export async function fetchCatalog(params: { q: string; locate?: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[]; missingCovers?: boolean }, signal?: AbortSignal): Promise<CatalogResult> {
   const query = new URLSearchParams({ q: params.q, year: String(params.year), sort: params.sort, offset: String(params.offset), limit: String(params.limit) })
+  const locate = params.locate?.trim().slice(0, 80)
+  if (locate) query.set('locate', locate)
   if (params.maxEps) query.set('maxEps', String(params.maxEps))
   if (params.finished) query.set('finished', '1')
   if (params.include?.length) query.set('include', JSON.stringify(params.include))
   if (params.exclude?.length) query.set('exclude', JSON.stringify(params.exclude))
   if (params.around) query.set('around', JSON.stringify(params.around))
-  const res = await fetch(`/api/catalog?${query}`, { signal })
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || `全部番剧读取失败（HTTP ${res.status}）`)
-  }
-  return res.json() as Promise<CatalogResult>
+  if (params.missingCovers) query.set('missingCovers', '1')
+  return readApi(`/api/catalog?${query}`, { signal, priority: 'high' }, async res => {
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null
+      const code = typeof body?.code === 'string' ? body.code : ''
+      if (typeof body?.error === 'string' && body.error) throw new Error(code ? `${body.error}（${code}）` : body.error)
+      if (code) throw new Error(`${code}（HTTP ${res.status}）`)
+      const message = res.status === 429 ? '目录请求过于频繁，请稍后再试'
+        : res.status === 504 ? '目录服务响应超时'
+        : res.status >= 500 ? '目录服务暂时不可用' : '目录请求失败'
+      throw new Error(`${message}（HTTP ${res.status}）`)
+    }
+    const result = await res.json().catch((error: unknown) => {
+      if (error instanceof SyntaxError) throw new Error('目录返回的数据无法读取', { cause: error })
+      throw error
+    }) as CatalogResult
+    if (!result || typeof result.ready !== 'boolean' || !Number.isSafeInteger(result.total) || result.total < 0 || !Array.isArray(result.items)) {
+      throw new Error('目录返回的数据不完整')
+    }
+    if (locate && result.locate !== locate) throw new Error('定位搜索暂不可用，请刷新后再试')
+    if (!result.ready) throw new Error('番剧目录暂未就绪')
+    if (!params.around && result.items.length === 0 && result.total > params.offset) throw new Error('没有收到这一批番剧')
+    return result
+  }, 12_000)
 }
 
 export async function fetchCalendar(force = false): Promise<CalendarResult> {
@@ -228,6 +253,7 @@ export type TrackStatus = 'watching' | 'plan' | 'considering' | 'done'
 export type TrackSubjectType = 'anime' | 'manga' | 'novel' | 'other'
 
 export interface Track {
+  downloadBlocked?: boolean
   // 正数 = BGM 条目；负数 = 尚未对上 BGM 的手动条目。
   bgmId: number
   status: TrackStatus
@@ -240,6 +266,7 @@ export interface Track {
   titleCn: string
   cover: string
   coverRevision?: string
+  publicCover?: string
   airWeekday: number
   airDate: string
   score: number
@@ -473,7 +500,19 @@ export class SearchTrackAddHttpError extends Error {
   }
 }
 
-let activeAddKeepaliveBytes = 0
+let activeTrackKeepaliveBytes = 0
+
+async function keepTrackWriteAlive<T>(body: string, send: (keepalive: boolean) => Promise<T>): Promise<T> {
+  const bytes = new TextEncoder().encode(body).length
+  // keepalive 共用浏览器的 64 KiB 在途限额，留出余量给其他请求。
+  const keepalive = activeTrackKeepaliveBytes + bytes <= 48 * 1024
+  if (keepalive) activeTrackKeepaliveBytes += bytes
+  try {
+    return await send(keepalive)
+  } finally {
+    if (keepalive) activeTrackKeepaliveBytes -= bytes
+  }
+}
 
 export async function addSearchTrack(
   expectedOwner: number,
@@ -484,12 +523,7 @@ export async function addSearchTrack(
     expectedOwner, bgmId: hit.bgmId, title: hit.name, titleCn: hit.nameCn,
     airDate: hit.date, score: hit.score, searchAdditionToken: hit.searchAdditionToken, ...calendar,
   })
-  const bytes = new TextEncoder().encode(body).length
-  // keepalive 共用浏览器的 64 KiB 在途限额；给其他请求留余量，超出时仍正常发请求。
-  const keepalive = activeAddKeepaliveBytes + bytes <= 48 * 1024
-  if (keepalive) activeAddKeepaliveBytes += bytes
-  try {
-    return await readApi('/api/tracks/add', {
+  return keepTrackWriteAlive(body, keepalive => readApi('/api/tracks/add', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive,
     }, async response => {
       if (!response.ok) {
@@ -503,61 +537,103 @@ export async function addSearchTrack(
       const track = await response.json() as Track
       if (track?.bgmId !== hit.bgmId || !track.status) throw new Error('加番回执不完整')
       return track
-    })
-  } finally {
-    if (keepalive) activeAddKeepaliveBytes -= bytes
-  }
+    }))
 }
 
 export async function fetchTrackChapters(bgmId: number, signal: AbortSignal): Promise<EpisodeDetails> {
   return json<EpisodeDetails>(await fetchApi(`/api/tracks/${bgmId}/chapters`, { signal }, 10_000))
 }
 
-export async function editTrackGoodEpisodes(
-  bgmId: number, ownerId: number, edit: GoodEpisodeEdit, timeoutMs: number,
-): Promise<{ marks: GoodEpisodeState; track?: Track; issue?: string }> {
-  if (navigator.onLine === false) throw new Error('没保存，网络已断开，请联网后重试')
-  const url = `/api/tracks/${bgmId}/good-episodes`
-  let rejected = false
-  let failure: unknown
-  try {
-    const response = await fetchApi(url, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ownerId, edit }),
-    }, timeoutMs)
-    rejected = response.status >= 400 && response.status < 500 && response.status !== 408
-    const track = await json<Track>(response)
-    if (track?.bgmId !== bgmId || !Array.isArray(track.goodEpisodes) || !track.goodEpisodeNotes) throw new Error('保存回执不完整')
-    return { marks: track, track }
-  } catch (error) {
-    failure = error
-  }
-  const detail = failure instanceof Error ? failure.message : String(failure)
-  if (rejected) throw new Error(`没保存，${detail}`, { cause: failure })
+type GoodEpisodeSaveResult = { receipt: GoodEpisodeReceipt } | { reason: string; marks?: GoodEpisodeState; uncertain: boolean }
 
-  // 响应丢失时事务可能已提交，回读实际标记才能判断，重复写会覆盖用户之后的操作。
-  let marks: GoodEpisodeState
+export async function editTrackGoodEpisodes(
+  bgmId: number, ownerId: number, batch: GoodEpisodeBatch, timeoutMs = 30_000,
+): Promise<GoodEpisodeSaveResult> {
+  const offline = (): boolean => navigator.onLine === false
+  if (offline()) return { reason: '网络已断开', uncertain: false }
+  const url = `/api/tracks/${bgmId}/good-episodes`
+  const body = JSON.stringify({ ownerId, batchId: batch.id, edits: batch.edits })
+  let status = 0
+  const send = (): Promise<GoodEpisodeReceipt> => keepTrackWriteAlive(body, keepalive => readApi(url, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body, keepalive,
+  }, async response => {
+    status = response.status
+    const receipt = await json<GoodEpisodeReceipt>(response)
+    if (!Array.isArray(receipt?.marks?.goodEpisodes) || !receipt.marks.goodEpisodeNotes || !Array.isArray(receipt.rejected)) {
+      throw new Error('保存回执不完整')
+    }
+    return receipt
+  }, timeoutMs))
+  const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
+  const rejected = (): boolean => status >= 400 && status < 500 && status !== 408
+
   try {
-    marks = await json<GoodEpisodeState>(await fetchApi(`${url}?ownerId=${ownerId}`, { cache: 'no-store' }, 2_000))
-    if (!Array.isArray(marks?.goodEpisodes) || !marks.goodEpisodeNotes) throw new Error('标记读取不完整')
+    return { receipt: await send() }
   } catch (error) {
-    throw new Error('暂未确认是否保存，请稍后刷新核对', { cause: new AggregateError([failure, error]) })
+    if (rejected()) return { reason: message(error), uncertain: false }
+    let marks: GoodEpisodeState | undefined
+    if (!offline()) {
+      try {
+        const check = await readApi(`${url}?ownerId=${ownerId}&batchId=${batch.id}`, { cache: 'no-store' },
+          json<{ marks: GoodEpisodeState; rejected: GoodEpisodeReceipt['rejected'] | null }>, timeoutMs)
+        if (Array.isArray(check?.marks?.goodEpisodes) && check.marks.goodEpisodeNotes) {
+          if (Array.isArray(check.rejected)) return { receipt: { marks: check.marks, rejected: check.rejected } }
+          marks = check.marks
+        }
+      } catch { /* readApi 已记录失败，后续校验仍等待权威快照 */ }
+      // 只有传输层没收到 HTTP 状态时重送一次，同一编号的回执让它无法覆盖更新的修改。
+      if (marks && status === 0 && error instanceof RequestTransportError && !offline()) {
+        try { return { receipt: await send() } } catch (retryError) {
+          return { marks, reason: message(retryError), uncertain: !rejected() }
+        }
+      }
+    }
+    return { marks, reason: message(error), uncertain: true }
   }
-  const matches = edit.kind === 'set-note'
-    ? marks.goodEpisodes.includes(edit.episode) && (marks.goodEpisodeNotes[edit.episode] ?? '') === edit.text.trim()
-    : applyGoodEpisodeEdit(marks, edit) === marks
-  return { marks, issue: matches ? undefined : `暂未确认保存，${detail}` }
 }
 
-// 把负数手动条目归并到用户从搜索结果选中的真实 BGM 条目；服务端会重新取权威详情。
-export async function backfillTrack(customBgmId: number, bgmId: number): Promise<Track> {
+export async function backfillTrack(customBgmId: number, bgmId: number, expectedOwner?: number): Promise<Track> {
   const res = await fetch(`/api/tracks/${customBgmId}/backfill`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ bgmId }),
+    body: JSON.stringify({ bgmId, expectedOwner }),
   })
   return json<Track>(res)
+}
+
+export class SharedAnimeConflict extends Error {
+  constructor(message: string, readonly existingId: number) { super(message) }
+}
+
+const SHARED_ANIME_COVER_UPLOAD_TIMEOUT_MS = 20 * 60_000
+
+function sharedAnimePayload(data: SharedAnimeFields & { expectedOwner: number; revision?: string }, cover?: File | null): RequestInit {
+  if (!cover) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, ...(cover === null ? { removeCover: true } : {}) }) }
+  const form = new FormData()
+  form.append('data', JSON.stringify(data))
+  form.append('cover', cover)
+  return { body: form }
+}
+
+export async function publishTrackAnime(privateId: number, expectedOwner: number, fields: SharedAnimeFields, cover?: File | null): Promise<Track> {
+  return readApi(`/api/tracks/${privateId}/publish`, {
+    method: 'POST', ...sharedAnimePayload({ ...fields, expectedOwner }, cover),
+  }, async response => {
+    if (response.ok) return response.json() as Promise<Track>
+    const body = await response.json().catch(() => ({})) as { error?: string; existingId?: number }
+    if (response.status === 409 && typeof body.existingId === 'number') throw new SharedAnimeConflict(body.error ?? '已有公开条目', body.existingId)
+    throw new Error(body.error || `发布失败（HTTP ${response.status}）`)
+  }, cover ? SHARED_ANIME_COVER_UPLOAD_TIMEOUT_MS : undefined)
+}
+
+export async function fetchSharedAnime(id: number, signal: AbortSignal): Promise<SharedAnime> {
+  return json<SharedAnime>(await fetchApi(`/api/catalog/${id}/shared`, { signal }))
+}
+
+export async function saveSharedAnime(id: number, expectedOwner: number, revision: string, fields: SharedAnimeFields, cover?: File | null): Promise<SharedAnime> {
+  return json<SharedAnime>(await fetchApi(`/api/catalog/${id}/shared`, {
+    method: 'PUT', ...sharedAnimePayload({ ...fields, expectedOwner, revision }, cover),
+  }, cover ? SHARED_ANIME_COVER_UPLOAD_TIMEOUT_MS : undefined))
 }
 
 export async function deleteTrack(bgmId: number): Promise<void> {
@@ -802,6 +878,7 @@ export interface XifanCandidate {
   day: number
   remarks: string // 如 "03|周一21:30"，更新到第几集
   score: number
+  epOffset?: number
 }
 export interface XifanBinding {
   xifanId: number
@@ -862,9 +939,8 @@ export async function logoutXifanAccount(): Promise<void> {
 }
 
 /** 追番页加载时一次拿齐当前用户的绑定 —— 绑过的「继续看」直接渲染成链接，无需再定位。 */
-export async function fetchXifanBindings(): Promise<Record<number, XifanBinding>> {
-  const res = await fetchApi('/api/xifan/bindings')
-  if (!res.ok) return {}
+export async function fetchXifanBindings(signal?: AbortSignal): Promise<Record<number, XifanBinding>> {
+  const res = await fetchApi('/api/xifan/bindings', { signal })
   return (await json<{ data: Record<number, XifanBinding> }>(res)).data
 }
 
@@ -941,6 +1017,7 @@ export interface GirigiriCandidate {
   day: number
   remarks: string
   score: number
+  epOffset?: number
 }
 
 export interface GirigiriBinding {
@@ -963,9 +1040,8 @@ export type GirigiriSearchResponse =
   | { needsCaptcha: true }
   | { needsCaptcha: false; data: GirigiriSearchHit[] }
 
-export async function fetchGirigiriBindings(): Promise<Record<number, GirigiriBinding>> {
-  const res = await fetchApi('/api/girigiri/bindings')
-  if (!res.ok) return {}
+export async function fetchGirigiriBindings(signal?: AbortSignal): Promise<Record<number, GirigiriBinding>> {
+  const res = await fetchApi('/api/girigiri/bindings', { signal })
   return (await json<{ data: Record<number, GirigiriBinding> }>(res)).data
 }
 
@@ -1034,6 +1110,7 @@ export interface AnimeHit {
   nameCn: string // 中文译名
   date: string // 放送日期
   score: number
+  cover?: string
   /** 只在 BGM 在线候选上存在；加番成功后由服务端验签，客户端不能自行构造共享数据。 */
   searchAdditionToken?: string
 }
@@ -1088,6 +1165,7 @@ export interface SourceCandidate {
   day: number
   remarks: string
   score: number
+  epOffset?: number
 }
 export interface SourceBinding {
   id: string
@@ -1111,7 +1189,7 @@ export interface OnlineSource {
   label: string
   /** 仅稀饭：跨标签验证码作废用的 storage key（Girigiri 没有这套会话联动）。 */
   captchaEventKey?: string
-  fetchBindings(): Promise<Record<number, SourceBinding>>
+  fetchBindings(signal?: AbortSignal): Promise<Record<number, SourceBinding>>
   locate(bgmId: number, titles: string[], rebind?: boolean, signal?: AbortSignal): Promise<{ bound?: SourceCandidate; candidates: SourceCandidate[] }>
   bind(bgmId: number, id: string, name: string, epOffset: number): Promise<void>
   search(keyword: string, signal?: AbortSignal): Promise<SourceSearchResult>
@@ -1125,14 +1203,14 @@ const XIFAN_SOURCE: OnlineSource = {
   id: 'xifan',
   label: '稀饭',
   captchaEventKey: XIFAN_CAPTCHA_EVENT_KEY,
-  fetchBindings: async () => {
-    const raw = await fetchXifanBindings()
+  fetchBindings: async (signal) => {
+    const raw = await fetchXifanBindings(signal)
     const out: Record<number, SourceBinding> = {}
     for (const [bgmId, b] of Object.entries(raw)) out[Number(bgmId)] = { id: String(b.xifanId), name: b.xifanName, epOffset: b.epOffset ?? 0, episodes: b.episodes ?? null }
     return out
   },
   locate: async (bgmId, titles, rebind, signal) => {
-    const toCand = (c: XifanCandidate): SourceCandidate => ({ id: String(c.xifanId), name: c.xifanName, day: c.day, remarks: c.remarks, score: c.score })
+    const toCand = (c: XifanCandidate): SourceCandidate => ({ id: String(c.xifanId), name: c.xifanName, day: c.day, remarks: c.remarks, score: c.score, epOffset: c.epOffset })
     const r = await locateXifan(bgmId, titles, rebind, signal)
     return { bound: r.bound ? toCand(r.bound) : undefined, candidates: r.candidates.map(toCand) }
   },
@@ -1151,14 +1229,14 @@ const XIFAN_SOURCE: OnlineSource = {
 const GIRIGIRI_SOURCE: OnlineSource = {
   id: 'girigiri',
   label: 'Girigiri',
-  fetchBindings: async () => {
-    const raw = await fetchGirigiriBindings()
+  fetchBindings: async (signal) => {
+    const raw = await fetchGirigiriBindings(signal)
     const out: Record<number, SourceBinding> = {}
     for (const [bgmId, b] of Object.entries(raw)) out[Number(bgmId)] = { id: b.girigiriId, name: b.girigiriName, epOffset: b.epOffset ?? 0, episodes: b.episodes ?? null }
     return out
   },
   locate: async (bgmId, titles, rebind, signal) => {
-    const toCand = (c: GirigiriCandidate): SourceCandidate => ({ id: c.girigiriId, name: c.girigiriName, day: c.day, remarks: c.remarks, score: c.score })
+    const toCand = (c: GirigiriCandidate): SourceCandidate => ({ id: c.girigiriId, name: c.girigiriName, day: c.day, remarks: c.remarks, score: c.score, epOffset: c.epOffset })
     const r = await locateGirigiri(bgmId, titles, rebind, signal)
     return { bound: r.bound ? toCand(r.bound) : undefined, candidates: r.candidates.map(toCand) }
   },
