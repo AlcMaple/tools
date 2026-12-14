@@ -62,7 +62,7 @@ const YEAR_OPTIONS = [
 ]
 
 function asCalendarItem(item: CatalogItem): CalendarItem {
-  return { id: item.bgmId, name: item.name, name_cn: item.nameCn, url: '', cover: item.cover, airDate: item.date, episodes: item.eps, score: item.score }
+  return { id: item.bgmId, downloadBlocked: item.downloadBlocked, name: item.name, name_cn: item.nameCn, url: '', cover: item.cover, airDate: item.date, episodes: item.eps, score: item.score }
 }
 
 function metaOf(item: CatalogItem): string[] {

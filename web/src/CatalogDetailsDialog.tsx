@@ -54,10 +54,10 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
           {canTrack && onTrack && <button type="button" className="btn" disabled={tracked} onClick={() => onTrack(item)}>{tracked ? '已在追番' : '加入想看'}</button>}
           {item.shared?.canEdit && <button type="button" className="btn" onClick={() => setEditingShared(true)}><Ic name="pencil" cls="ic ic-sm" />编辑公开资料</button>}
         </>}
-        {item && <button type="button" className="btn" onClick={() => downloads ? exit.request(() => setDownloads(false)) : setDownloads(true)}><Ic name={downloads ? 'back' : 'download'} cls="ic ic-sm" />{downloads ? '返回简介' : '下载资源'}</button>}
+        {item && !item.downloadBlocked && <button type="button" className="btn" onClick={() => downloads ? exit.request(() => setDownloads(false)) : setDownloads(true)}><Ic name={downloads ? 'back' : 'download'} cls="ic ic-sm" />{downloads ? '返回简介' : '下载资源'}</button>}
       </>}>
         {exit.confirmation}
-        {downloads && item ? <CatalogDownloads title={item.nameCn || item.name} exit={exit} id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <div className={cover ? 'shared-anime-cover' : undefined}>
+        {downloads && item && !item.downloadBlocked ? <CatalogDownloads title={item.nameCn || item.name} exit={exit} id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <div className={cover ? 'shared-anime-cover' : undefined}>
           {cover && <img className="dlg-cover shared-anime-cover-thumb" alt="公开封面" {...cover} />}
           <div>
             {(originalTitle || detail.aliases.length > 0) && <dl className="catalog-details-names">

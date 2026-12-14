@@ -168,6 +168,7 @@ function subjectTypeOf(extra: Record<string, unknown>): 'anime' | 'manga' | 'nov
 function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown> & { bgmId: number; status: string; subjectType: string; airWeekday: number; airDate: string } {
   const extra = parseExtra(r.extra)
   const subjectType = subjectTypeOf(extra)
+  const restricted = subjectType === 'anime' && isRestrictedIndexedAnime(r.bgm_id, chapters?.index)
   const layout = chapters?.layouts.get(r.bgm_id)
   const shared = findSharedAnime(r.bgm_id)
   return {
@@ -176,8 +177,9 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
     episode: r.episode,
     // NULL → null(= 连载中)。**别在这里悄悄折成 0** —— 那会把「不知道总共几集」变成「总共 0 集」。
     totalEpisodes: r.total_episodes,
+    ...(restricted ? { downloadBlocked: true } : {}),
     ...(subjectType === 'anime' && layout && r.total_episodes === layout.main + layout.specials.length
-      && (!isRestrictedIndexedAnime(r.bgm_id, chapters?.index ?? null) || canSeeRestrictedCatalog(r.user_id))
+      && (!restricted || canSeeRestrictedCatalog(r.user_id))
       ? { episodeLayout: layout, ...(extra.episodeTotalMode === 'manual' ? { episodeTotalManual: true } : {}) } : {}),
     title: shared ? (shared.name || shared.name_cn) : r.title,
     titleCn: shared?.name_cn ?? r.title_cn,

@@ -385,7 +385,7 @@ function TrackMenu({
             </button>
           ))}
           <div className="trk-menu-sep" />
-          {isCatalogAnimeId(t.bgmId) && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
+          {!t.downloadBlocked && isCatalogAnimeId(t.bgmId) && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('download')}>下载</button>}
           {canEditExternalWatch && t.bgmId > 0 && <button type="button" role="menuitem" className="trk-menu-item" aria-haspopup="dialog" onClick={() => setPanel('external-watch')}>{EXTERNAL_WATCH_EDIT_LABEL}</button>}
           <button type="button" role="menuitem" className="trk-menu-item trk-menu-shortcut" onClick={run(onMarkGood)}>
             {t.goodEpisodes.length > 0 ? `鉴赏神回（${t.goodEpisodes.length}）` : '鉴赏神回'}
@@ -407,7 +407,7 @@ function TrackMenu({
         </div>
       </Popover>
       {/* 菜单项随浮层卸载，关闭弹窗时把焦点交回卡片上的「更多」 */}
-      {panel === 'download' && isCatalogAnimeId(t.bgmId) && trigger.current &&
+      {panel === 'download' && !t.downloadBlocked && isCatalogAnimeId(t.bgmId) && trigger.current &&
         <CatalogDownloadDialog id={t.bgmId} title={t.titleCn || t.title} trigger={trigger.current} onClose={() => setPanel(null)} />}
       {panel === 'external-watch' && canEditExternalWatch && t.bgmId > 0 &&
         <CatalogExternalWatch bgmId={t.bgmId} title={t.titleCn || t.title} onClose={closePanel} />}

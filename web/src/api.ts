@@ -7,6 +7,7 @@ import type { EpisodeDetails, EpisodeLayout } from '../shared/episode-layout'
 // 前端与后端 server/bgm/calendar.ts 的返回结构对应。网页版前端不共享后端代码（后端有
 // undici 等 Node 依赖，不能进浏览器包），这里独立声明一份同形状类型。
 export interface CalendarItem {
+  downloadBlocked?: boolean
   id: number
   name: string
   name_cn: string
@@ -62,6 +63,7 @@ export function coverImageProps(raw: string, bgmId?: number): { referrerPolicy?:
 }
 
 export interface CatalogItem {
+  downloadBlocked?: boolean
   bgmId: number
   name: string
   nameCn: string
@@ -250,6 +252,7 @@ export type TrackStatus = 'watching' | 'plan' | 'considering' | 'done'
 export type TrackSubjectType = 'anime' | 'manga' | 'novel' | 'other'
 
 export interface Track {
+  downloadBlocked?: boolean
   // 正数 = BGM 条目；负数 = 尚未对上 BGM 的手动条目。
   bgmId: number
   status: TrackStatus

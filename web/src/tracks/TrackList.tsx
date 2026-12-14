@@ -53,7 +53,7 @@ export function TrackListRow({
         {isSharedAnimeId(t.bgmId) ? (
           <>
             <button type="button" className="btn btn-sm" onClick={onSharedDetails}>作品资料</button>
-            <CatalogDownloadButton id={t.bgmId} title={title} />
+            {!t.downloadBlocked && <CatalogDownloadButton id={t.bgmId} title={title} />}
           </>
         ) : t.bgmId < 0 ? (
           <button type="button" className="btn btn-sm btn-primary" onClick={onBackfill} title="从这条标题回填 BGM 条目">
@@ -71,7 +71,7 @@ export function TrackListRow({
               onPick={onContinue}
             />
             {canEditExternalWatch && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
-            <CatalogDownloadButton id={t.bgmId} title={title} />
+            {!t.downloadBlocked && <CatalogDownloadButton id={t.bgmId} title={title} />}
             <a
               className="btn btn-sm btn-ghost"
               href={`https://bgm.tv/subject/${t.bgmId}`}

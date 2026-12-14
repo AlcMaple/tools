@@ -396,6 +396,15 @@ if (process.argv.includes('--serve')) {
     await editTrack.getByRole('button', { name: '关闭' }).click()
     await page.setViewportSize({ width: 360, height: 740 })
     await page.goto(fixture.browserOrigin + '/#/anime')
+    const hiddenTitle = page.getByRole('button', { name: '查看 隐藏作品 的简介', exact: true }).first()
+    await hiddenTitle.waitFor()
+    await downloadButton('银河之旅').waitFor()
+    assert.equal(await downloadButton('隐藏作品').count(), 0)
+    await hiddenTitle.click()
+    await dialog.getByRole('button', { name: '观看', exact: true }).waitFor()
+    assert.equal(await dialog.getByRole('button', { name: '下载资源' }).count(), 0)
+    await page.keyboard.press('Escape')
+    console.log('PASS 全部番剧：受限作品卡片和简介隐藏下载，普通作品保留下载')
     await title.click()
     await dialog.getByRole('button', { name: '下载资源' }).click()
     await dialog.getByRole('button', { name: '补充链接' }).click()
@@ -554,7 +563,14 @@ if (process.argv.includes('--serve')) {
       body: JSON.stringify({ expectedOwner: fixture.alice, changes: [{ id: fixture.bob, restrictedCatalog: true }] }),
     })
     assert.equal(grant.status, 200)
-    assert.equal((await get(7104, '', { headers: { cookie: member } })).status, 200)
+    for (const cookie of [member, admin]) {
+      const headers = { cookie }
+      const details = await fixture.originalFetch(fixture.origin + '/api/catalog/7104/details', { headers })
+      assert.equal(details.status, 200)
+      assert.equal((await details.json()).item.downloadBlocked, true)
+      assert.equal((await get(7104, '', { headers })).status, 404)
+      assert.equal((await get(7104, '?source=garden&season=2023-07', { headers })).status, 404)
+    }
     const add = { ...empty, links: [link] }
     const historySave = await put(7111, add, admin, '?season=2023-07')
     assert.equal(historySave.status, 200)

@@ -104,6 +104,7 @@ const overrideCovers = db.prepare<[], { bgm_id: number; cover_mime: string; cove
 const legacyCoverUrl = (url: string): string => isTruncatedUrl(url) ? '' : url
 
 export interface CatalogItem {
+  downloadBlocked?: boolean
   bgmId: number
   name: string
   nameCn: string
@@ -157,6 +158,7 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
     : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
   const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
   const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps, tags, cover }
+  if (row.adult) item.downloadBlocked = true
   if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!legacyUrl }
   return item
 }

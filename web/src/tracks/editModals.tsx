@@ -184,7 +184,7 @@ export function EditModal({
                   <button className="btn btn-sm" type="button" onClick={onPublish}>补充公开资料</button>
                 </div>
               : <div className="track-edit-resources">
-                  <CatalogDownloadButton id={t.bgmId} title={title} />
+                  {!t.downloadBlocked && <CatalogDownloadButton id={t.bgmId} title={title} />}
                   {isSharedAnimeId(t.bgmId) && <button type="button" className="btn btn-sm" onClick={onSharedDetails}>作品资料</button>}
                   {canEditExternalWatch && t.bgmId > 0 && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
                 </div>}

@@ -880,7 +880,7 @@ export function Poster({
     ? deferCover ? previewTrigger(<span className="catalog-art" data-state="loading" />)
       : <CatalogCover scope={coverScope} raw={item.cover} id={item.id} role="card" trigger={previewTrigger} />
     : <img className="cover-img" src={coverUrl(item.cover)} alt={`${displayTitle} 封面`} loading="lazy" decoding="async" draggable={false} />
-  const download = <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
+  const download = !item.downloadBlocked && <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
   const on = tracked
   const watchTrack = watch?.tracksById.get(item.id) ?? trialTrack(item)
   const bound: Partial<Record<SourceId, SourceBinding>> = {}

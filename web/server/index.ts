@@ -11,7 +11,7 @@ import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
 // 否则将来任何一个自动 integration 被重新打开都会因为加载顺序而静默失效。
 import { captureCatalogPerformance, monitoringErrorHandler, monitoringMiddleware } from './monitoring'
-import { getCalendar } from './bgm/calendar'
+import { getCalendar, type CalendarWeekday } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
@@ -575,6 +575,13 @@ app.post('/api/request-log', async (c) => {
   return c.body(null, 204)
 })
 
+function calendarDownloads(days: CalendarWeekday[]) {
+  return days.map(day => ({
+    ...day,
+    items: day.items.map(item => isRestrictedIndexedAnime(item.id) ? { ...item, downloadBlocked: true } : item),
+  }))
+}
+
 app.get('/api/calendar', async (c) => {
   const force = c.req.query('force') === '1'
   try {
@@ -582,7 +589,7 @@ app.get('/api/calendar', async (c) => {
     // 边缘缓存 1 天、过期后 7 天内后台再验 —— 周期表一季度才变，对缓存极友好，
     // 也进一步减轻对 BGM 的请求压力。
     c.header('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800')
-    return c.json(result)
+    return c.json({ ...result, data: calendarDownloads(result.data) })
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知错误'
     return c.json({ error: message }, 502)
@@ -612,7 +619,7 @@ app.get('/api/calendar/seasons/:key', async (c) => {
   }
   if (!snapshot) return c.json({ error: '这个季度还没有周历记录' }, 404)
   c.header('Cache-Control', current ? 'public, max-age=300' : 'public, max-age=86400')
-  return c.json({ key, data: snapshot.data, updatedAt: snapshot.updatedAt, current, derived: snapshot.derived })
+  return c.json({ key, data: calendarDownloads(snapshot.data), updatedAt: snapshot.updatedAt, current, derived: snapshot.derived })
 })
 
 // 封面代理 —— BGM 图床 lain.bgm.tv 在国内被墙，国内免魔法用户浏览器直连拿不到（实测大陆机 curl
