@@ -147,6 +147,8 @@ body[data-page='catalog'] .spine .sparkle { animation-iteration-count: 1; }
 .m-agent-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 34px; margin-right: 10px; padding: 0 12px 0 4px; border: 1.5px solid var(--sakura-mid); border-radius: 17px; background: var(--card); color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer; }
 .m-agent-btn .m-dir-avatar { width: 26px; height: 26px; }
 .m-user-btn { position: relative; flex: none; padding: 0; background: none; border: none; border-radius: 50%; cursor: pointer; line-height: 0; }
+.feedback-entry{position:relative}
+.feedback-unread{position:absolute;right:4px;top:-8px;width:max-content;border-radius:12px;background:var(--teal);color:white;padding:2px 7px;font-size:10px;line-height:1.4}
 .m-user-badge, .m-user-count { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--sakura); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; font-family: inherit; }
 .m-user-badge { position: absolute; top: -5px; right: -6px; border: 1.5px solid var(--paper); line-height: 13px; }
 .m-user-pop {

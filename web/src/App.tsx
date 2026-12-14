@@ -21,29 +21,45 @@ import { openAgent } from './agent/navigation'
 import { FindAnime, openFindAnime, cancelWatchLogin } from './FindAnime'
 
 // Vite 可能把 import 后的 then 移进预加载回调，必须在外层捕获 CSS 分片失败
-function lazyPage<P extends object>(load: () => Promise<ComponentType<P>>) {
+function lazyPage<P extends object>(load: () => Promise<ComponentType<P>>, Failure: ComponentType<P> = PageLoadError) {
   return lazy<ComponentType<P>>(async () => {
     try {
       return { default: await load() }
     } catch (error) {
-      return pageLoadFailed(error)
+      console.error('[route] 页面加载失败', error)
+      return { default: Failure }
     }
   })
 }
 
-function pageLoadFailed(error: unknown) {
-  console.error('[route] 页面加载失败', error)
-  return {
-    default: () => (
-      <div role="alert">
-        {navigator.onLine ? '页面加载失败' : '网络已断开，联网后再刷新'}
-        <button type="button" className="btn btn-sm" onClick={() => location.reload()}>刷新页面</button>
-      </div>
-    ),
-  }
+function PageLoadError() {
+  return (
+    <div role="alert">
+      {navigator.onLine ? '页面加载失败' : '网络已断开，联网后再刷新'}
+      <button type="button" className="btn btn-sm" onClick={() => location.reload()}>刷新页面</button>
+    </div>
+  )
 }
 
-const FeedbackPanel = lazyPage(async () => (await import('./FeedbackPanel')).FeedbackPanel)
+function FeedbackLoadError({ dialog, onClose }: { dialog?: boolean; onClose?: () => void }) {
+  if (!dialog) return <PageLoadError />
+  return (
+    <div className="dlg-backdrop open">
+      <div className="dlg" role="dialog" aria-modal="true" aria-label="反馈与建议"
+        onKeyDown={event => { if (event.key === 'Escape') onClose?.() }}>
+        <div role="alert">
+          {navigator.onLine ? '反馈与建议加载失败' : '网络已断开，联网后再刷新'}
+          <div className="dlg-actions">
+            <button type="button" className="btn btn-sm" autoFocus aria-label="关闭反馈" onClick={onClose}>关闭</button>
+            <button type="button" className="btn btn-sm" onClick={() => location.reload()}>刷新页面</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const FeedbackPanel = lazyPage(async () => (await import('./FeedbackPanel')).FeedbackPanel, FeedbackLoadError)
 const CatalogPage = lazyPage(async () => (await import('./CatalogPage')).CatalogPage)
 const CalendarHistoryPage = lazyPage(async () => (await import('./CalendarHistoryPage')).CalendarHistoryPage)
 const CommunityPage = lazyPage(async () => (await import('./CommunityPage')).CommunityPage)
@@ -438,7 +454,18 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
         />
       )}
       <AgentHost enabled={introComplete} userId={ready ? user?.id ?? null : undefined} onLogin={openLogin} />
-      {feedbackOpen && <FeedbackPanel key={user?.id ?? 'guest'} context={feedbackOpen} dialog onClose={() => setFeedbackOpen(null)} />}
+      {feedbackOpen && (
+        <Suspense fallback={
+          <div className="dlg-backdrop open">
+            <div className="dlg">
+              <span role="status">正在加载反馈与建议…</span>
+              <button type="button" className="btn btn-sm" onClick={() => setFeedbackOpen(null)}>取消</button>
+            </div>
+          </div>
+        }>
+          <FeedbackPanel key={user?.id ?? 'guest'} context={feedbackOpen} dialog onClose={() => setFeedbackOpen(null)} />
+        </Suspense>
+      )}
       <ToastRoot />
     </>
   )
