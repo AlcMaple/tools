@@ -74,6 +74,7 @@ interface TrackRow {
   updated_at: number
   created_at: number
   cover_mime: string
+  cover_revision: string
 }
 
 // 本地上传封面：文件按 `<uid>_<bgmId>` 落 coversDir，不带扩展名 —— 负数 bgmId 也可用，实际类型看 cover_mime 那一列。
@@ -165,7 +166,7 @@ function subjectTypeOf(extra: Record<string, unknown>): 'anime' | 'manga' | 'nov
     : 'anime'
 }
 
-function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown> & { bgmId: number; status: string; subjectType: string; airWeekday: number; airDate: string } {
+function toJson(r: TrackRow, chapters = chapterIndex(), includeCoverRevision = true): Record<string, unknown> & { bgmId: number; status: string; subjectType: string; airWeekday: number; airDate: string } {
   const extra = parseExtra(r.extra)
   const subjectType = subjectTypeOf(extra)
   const restricted = subjectType === 'anime' && isRestrictedIndexedAnime(r.bgm_id, chapters?.index)
@@ -184,6 +185,7 @@ function toJson(r: TrackRow, chapters = chapterIndex()): Record<string, unknown>
     title: shared ? (shared.name || shared.name_cn) : r.title,
     titleCn: shared?.name_cn ?? r.title_cn,
     cover: r.cover,
+    ...(includeCoverRevision ? { coverRevision: r.cover_revision } : {}),
     ...(shared ? { publicCover: sharedAnimeCoverUrl(r.bgm_id) } : {}),
     airWeekday: r.air_weekday,
     airDate: shared?.date || r.air_date,
@@ -214,7 +216,7 @@ function toSyncJson(r: TrackRow, chapters: ReturnType<typeof chapterIndex>): Rec
     observeCount: r.observe_count,
   }
   return {
-    ...toJson(r, chapters),
+    ...toJson(r, chapters, false),
     status: r.status === 'considering' ? 'plan' : r.status,
     extra: wireExtra,
   }
@@ -1569,7 +1571,7 @@ tracks.get('/:bgmId/cover-file', async (c) => {
   try {
     const bytes = await readFile(coverFilePath(uid, bgmId))
     c.header('Content-Type', row.cover_mime)
-    c.header('Cache-Control', 'private, max-age=3600')
+    c.header('Cache-Control', 'private, no-store')
     return c.body(bytes)
   } catch {
     return c.json({ error: '封面文件丢失' }, 404)
@@ -1879,7 +1881,7 @@ export const trackInternals = {
   coverSentinel,
   withCoverFileLocks,
   bumpRev,
-  toJson: (row: TrackRow) => toJson(row, null),
+  toJson: (row: TrackRow) => toJson(row, null, false),
   parseExtra,
   listByInsertStmt,
   insertStmt,
