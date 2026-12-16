@@ -80,9 +80,25 @@ try {
     assert.equal(await name.inputValue(), '还没保存')
     assert.equal(writes.length, 2)
     const trigger = editor.locator('.dlg-cover-btn')
-    const input = editor.getByPlaceholder('网图 URL')
+    assert.equal(await editor.locator('.catalog-edit-fields button').count(), 0)
+    assert(await editor.locator('.catalog-edit-actions').evaluate(row => {
+      const [left, right] = Array.from(row.children, child => child.getBoundingClientRect())
+      const bounds = row.getBoundingClientRect()
+      return left.left === bounds.left && right.right === bounds.right && left.right < right.left
+        && left.top === right.top && left.height === right.height
+    }))
+    const input = editor.getByPlaceholder('粘贴图片链接')
     await trigger.click()
+    const source = editor.locator('.catalog-cover-source')
+    assert(await source.evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert(await editor.getByText('导入封面').isDisabled())
     await input.fill('https://example.test/cover.png')
+    if (process.env.DOWNLOAD_SCREENSHOT_DIR) await editor.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, `cover-link-${width}.png`) })
+    await source.getByText('本地文件').click()
+    if (process.env.DOWNLOAD_SCREENSHOT_DIR) await editor.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, `cover-file-${width}.png`) })
+    assert.equal(await input.count(), 0)
+    await source.getByText('图片链接', { exact: true }).click()
+    assert.equal(await input.inputValue(), 'https://example.test/cover.png')
     if (width === 360) await editor.locator('.dlg-title').tap()
     else await name.click()
     await input.waitFor({ state: 'hidden' })
@@ -94,9 +110,12 @@ try {
     assert.equal(writes.length, 2)
     await trigger.click()
     if (width === 360) {
-      await editor.getByText('应用网图').click()
+      await editor.getByText('导入封面').click()
     } else {
-      await editor.locator('input[type=file]').setInputFiles(image)
+      await source.getByText('本地文件').click()
+      const picker = page.waitForEvent('filechooser')
+      await source.getByText('选择图片并上传').click()
+      await (await picker).setFiles(image)
     }
     await reset.waitFor()
     assert.equal(writes.length, 3)
@@ -104,18 +123,20 @@ try {
     await cancel.click()
     assert.equal(writes.length, 3)
     await trigger.click()
-    if (width === 1280) assert.equal(await input.inputValue(), 'https://example.test/cover.png')
+    if (width === 1280) {
+      await source.getByText('选择图片并上传').waitFor()
+      await source.getByText('图片链接', { exact: true }).click()
+      assert.equal(await input.inputValue(), 'https://example.test/cover.png')
+    }
     await input.fill('https://example.test/cover.png')
     await input.press('Enter')
     await cancel.click()
     assert.equal(await input.inputValue(), 'https://example.test/cover.png')
     await input.press('Escape')
-    await editor.locator('.field-reset').first().click()
-    await editor.getByText('撤销恢复').click()
     assert.equal(await name.inputValue(), '还没保存')
     await editor.locator('.dlg-close').click()
     await cancel.click()
-    await editor.locator('.field-reset').last().click()
+    assert.equal(await editor.locator('.catalog-edit-fields input').last().inputValue(), '手填标签')
     await editor.getByText('保存', { exact: true }).click()
     await cancel.click()
     assert.equal(await name.inputValue(), '还没保存')
@@ -124,9 +145,9 @@ try {
     await accept.click()
     await editor.waitFor({ state: 'hidden' })
     assert.deepEqual(writes.slice(2), ['POST /api/catalog/101/cover', 'PUT /api/catalog/101'])
-    assert.deepEqual(fixture.db.prepare('SELECT name_cn,tags FROM catalog_override WHERE bgm_id=101').get(), { name_cn: '还没保存', tags: null })
+    assert.deepEqual(fixture.db.prepare('SELECT name_cn,tags FROM catalog_override WHERE bgm_id=101').get(), { name_cn: '还没保存', tags: '["手填标签"]' })
     assert.deepEqual(errors, [])
-    console.log('PASS', width, '封面取消、连点、失败、恢复、上传、网图取消、撤销恢复、退出保护、合并保存、数据库回读')
+    console.log('PASS', width, '封面取消、连点、失败、恢复、上传、网图取消、保留原标签、退出保护、合并保存、数据库回读')
     if (width === 1280) {
       await page.locator('.catalog-edit-btn').first().click()
       await editor.locator('.external-watch-open').click()
@@ -202,6 +223,46 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
+  process.env.FEEDBACK_ADMIN_USER_IDS = [fixture.alice, fixture.bob].join(',')
+  const desktop = await browser.newPage()
+  const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true })
+  for (const device of [desktop, phone]) {
+    device.setDefaultTimeout(6000)
+    await device.route('**/*', route => new URL(route.request().url()).origin === fixture.browserOrigin ? route.continue() : route.abort())
+  }
+  const openCover = async (device: typeof desktop, owner: string) => {
+    await device.goto(fixture.browserOrigin + '/__agent-test/login/' + owner)
+    await device.goto(fixture.browserOrigin + '/#/anime')
+    await device.locator('.sp').click({ timeout: 1000 }).catch(() => device.locator('.sp').waitFor({ state: 'hidden' }))
+    await device.locator('.catalog-edit-btn').first().click()
+    await device.locator('.catalog-edit .dlg-cover-btn').click()
+  }
+  const choose = async (device: typeof desktop, name: string) => {
+    const saved = device.waitForResponse(r => r.url().endsWith('/auth/settings/cover-source') && r.request().method() === 'POST')
+    await device.getByRole('button', { name, exact: true }).click()
+    assert.equal((await saved).status(), 200)
+  }
+  await openCover(desktop, 'alice')
+  await choose(desktop, '本地文件')
+  await openCover(phone, 'alice')
+  await phone.getByText('选择图片并上传').waitFor()
+  await openCover(phone, 'bob')
+  await phone.getByPlaceholder('粘贴图片链接').waitFor()
+  const wrongOwner = await phone.evaluate(async owner => {
+    const response = await fetch('/api/auth/settings/cover-source', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner, source: 'link' }),
+    })
+    return response.status
+  }, fixture.alice)
+  assert.equal(wrongOwner, 409)
+  await openCover(phone, 'alice')
+  await phone.getByText('选择图片并上传').waitFor()
+  await choose(phone, '图片链接')
+  await desktop.locator('.catalog-edit .dlg-close').click()
+  await desktop.locator('.catalog-edit-btn').first().click()
+  await desktop.locator('.catalog-edit .dlg-cover-btn').click()
+  await desktop.getByPlaceholder('粘贴图片链接').waitFor()
+  console.log('PASS 封面来源双向跨设备同步、切换账号隔离、错账号写入拦截')
 } finally {
   await browser.close()
   await fixture.close()

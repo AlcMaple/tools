@@ -136,7 +136,7 @@
   .oj-grid.flow .oj-brief { display: block; }
   .oj-grid.flow .oj-flowbar { display: flex; }
   .oj-grid.flow { gap: 14px; }
-  .oj-cancel .btn { width: 100%; min-height: 44px; }
+  .oj-cancel .btn { width: fit-content; margin-inline: auto; min-height: 44px; }
   .oj-brief.panel { padding: 14px 16px; }
 }
 
@@ -408,7 +408,7 @@
 .oj-answer textarea { width: 100%; resize: vertical; line-height: 1.6; }
 .oj-scope-submit { position: relative; display: flex; padding-bottom: 20px; }
 .oj-scope-submit .oj-qnote { left: 0; right: auto; top: calc(100% - 16px); }
-@media (max-width: 860px) { .oj-scope-submit .btn { width: 100%; min-height: 46px; } }
+@media (max-width: 860px) { .oj-scope-submit .btn { width: fit-content; margin-inline: auto; min-height: 46px; } }
 
 .oj-flowbox { display: grid; gap: 8px; min-width: 0; }
 .oj-flowbox.full { position: fixed; inset: 0; z-index: 170; grid-template-rows: auto minmax(0, 1fr); padding: 12px 16px 16px; background: var(--paper); overscroll-behavior: contain; }

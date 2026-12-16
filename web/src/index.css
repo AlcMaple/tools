@@ -487,7 +487,7 @@
 .bgm-import-counts b { font-size: 19px; line-height: 1; font-variant-numeric: tabular-nums; }
 .bgm-import-counts span { margin-top: 4px; font-size: 11.5px; color: var(--ink-sub); }
 .bgm-import-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.bgm-import-actions .btn { width: 100%; }
+.bgm-import-actions .btn { justify-self: center; }
 .dlg-close:disabled { opacity: .4; cursor: default; transform: none; }
 
 @media (max-width: 420px) {

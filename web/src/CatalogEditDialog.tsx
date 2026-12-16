@@ -1,3 +1,5 @@
+import { auth, type CoverSource } from './auth'
+import { toast } from './Toast'
 import { ask, discard } from './ConfirmAction'
 // 全部番剧：管理员手改一张卡的中文名、标签和封面。改动全站共用，不是某个用户自己的追番
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -28,7 +30,8 @@ async function fetchCoverInBrowser(raw: string): Promise<File | null> {
   }
 }
 
-export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
+export function CatalogEditDialog({ item, userId, scope, onSaved, onClose }: {
+  userId: number
   scope: string
   item: CatalogItem
   onSaved: (item: CatalogItem) => void
@@ -36,12 +39,29 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
 }): JSX.Element {
   const [nameCn, setNameCn] = useState(item.nameCn)
   const [tags, setTags] = useState(item.tags.join(' '))
-  // null 会移除手动覆盖，未修改的已有自定义字段必须随另一个字段一起保留
-  const [resetName, setResetName] = useState(false)
-  const [resetTags, setResetTags] = useState(false)
   const [busy, setBusy] = useState<'' | 'text' | 'cover'>('')
   const [error, setError] = useState('')
   const [coverEditing, setCoverEditing] = useState(false)
+  const [coverSource, setCoverSource] = useState<CoverSource | null>(null)
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+    auth.readCoverSource(userId, signal).then(source => {
+      if (!controller.signal.aborted) setCoverSource(source)
+    }).catch(reason => {
+      if (controller.signal.aborted) return
+      setCoverSource('link')
+      toast('未能读取封面偏好：' + (reason instanceof Error ? reason.message : String(reason)), { err: true })
+    })
+    return () => controller.abort()
+  }, [userId])
+  const chooseSource = (source: CoverSource) => {
+    if (source === coverSource) return
+    setCoverSource(source)
+    void auth.saveCoverSource(userId, source).catch(reason => {
+      if (auth.user?.id === userId) toast('封面偏好未同步：' + (reason instanceof Error ? reason.message : String(reason)), { err: true })
+    })
+  }
   const [coverUrlDraft, setCoverUrlDraft] = useState('')
   const externalTrigger = useRef<HTMLButtonElement>(null)
   const [externalEditing, setExternalEditing] = useState(false)
@@ -59,7 +79,7 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
   const title = item.nameCn || item.name
   const initialUrl = item.cover.startsWith('/api/catalog/') ? '' : item.cover
   const urlDirty = coverUrlDraft.trim() !== initialUrl && !!coverUrlDraft.trim()
-  const dirty = resetName || resetTags || nameCn !== item.nameCn || tags !== item.tags.join(' ')
+  const dirty = nameCn !== item.nameCn || tags !== item.tags.join(' ')
   const close = async (): Promise<void> => {
     if (!busy && (!(dirty || urlDirty) || await discard())) onClose()
   }
@@ -86,8 +106,8 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
     const url = coverUrlDraft.trim()
     if (busy || (!file && !url)) return
     const action = '更换封面'
-    const source = file ? file.name : '这张网图'
-    if (item.cover && !await ask(action + '？', `将用「${source}」立即更新《${title}》的全站封面${edited.cover ? '，原自定义封面会被覆盖' : ''}${file && urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, action, false)) return
+    const source = file ? file.name : '链接中的图片'
+    if (item.cover && !await ask(action + '？', `将用「${source}」立即更新《${title}》的全站封面${edited.cover ? '，原自定义封面会被覆盖' : ''}${file && urlDirty ? '，未导入的图片链接将被舍弃' : ''}`, action, false)) return
     await run('cover', async () => {
       const image = file ?? await fetchCoverInBrowser(url)
       return image ? uploadCatalogCover(item.bgmId, image) : saveCatalogCoverUrl(item.bgmId, url)
@@ -95,33 +115,34 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
   }
 
   const resetCover = async (): Promise<void> => {
-    if (busy || !await ask('恢复默认封面？', `将立即清除《${title}》当前的自定义封面，恢复为默认封面，所有用户都会看到这一变化${urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, '恢复默认封面', false)) return
+    if (busy || !await ask('恢复默认封面？', `将立即清除《${title}》当前的自定义封面，恢复为默认封面，所有用户都会看到这一变化${urlDirty ? '，未导入的图片链接将被舍弃' : ''}`, '恢复默认封面', false)) return
     await run('cover', () => clearCatalogCover(item.bgmId), false)
   }
 
   const editTrigger = (content: JSX.Element) => (
-    <button type="button" className="dlg-cover-btn" title={item.cover ? '更换封面' : '添加封面'} disabled={!!busy}
+    <button type="button" className="dlg-cover-btn" aria-expanded={coverEditing} title={item.cover ? '更换封面' : '添加封面'} disabled={!!busy}
       onClick={() => {
         if (!coverEditing && !coverUrlDraft) setCoverUrlDraft(initialUrl)
-        setCoverEditing(v => !v)
+        setCoverEditing(open => !open)
       }}>{content}</button>
   )
 
   const save = async (): Promise<void> => {
-    const nameChanged = !resetName && nameCn.trim() !== item.nameCn
+    const nameChanged = nameCn.trim() !== item.nameCn
     const tagList = splitTags(tags)
-    const tagsChanged = !resetTags && tagList.join(' ') !== item.tags.join(' ')
+    const tagsChanged = tagList.join(' ') !== item.tags.join(' ')
     const changes = [
-      resetName ? '恢复默认中文名' : nameChanged && (nameCn.trim() ? '更新中文名' : '清空中文名'),
-      resetTags ? '恢复默认标签' : tagsChanged && (tagList.length ? '更新标签' : '清空标签'),
+      nameChanged && (nameCn.trim() ? '更新中文名' : '清空中文名'),
+      tagsChanged && (tagList.length ? '更新标签' : '清空标签'),
     ].filter(Boolean)
     if (busy) return
     if (!changes.length) return close()
-    const overwrites = resetName || resetTags || (nameChanged && !!item.nameCn) || (tagsChanged && item.tags.length > 0)
-    if ((overwrites || urlDirty) && !await ask('保存卡片修改？', `《${title}》将${changes.join('、')}，所有用户都会看到变化${urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, '保存修改', false, '继续编辑')) return
+    const overwrites = (nameChanged && !!item.nameCn) || (tagsChanged && item.tags.length > 0)
+    if ((overwrites || urlDirty) && !await ask('保存卡片修改？', `《${title}》将${changes.join('、')}，所有用户都会看到变化${urlDirty ? '，未导入的图片链接将被舍弃' : ''}`, '保存修改', false, '继续编辑')) return
+    // null 会移除手动覆盖，未修改的已有自定义字段必须随另一个字段一起保留
     await run('text', () => saveCatalogText(item.bgmId, {
-      nameCn: resetName ? null : nameChanged || edited.nameCn ? nameCn.trim() : null,
-      tags: resetTags ? null : tagsChanged || edited.tags ? tagList : null,
+      nameCn: nameChanged || edited.nameCn ? nameCn.trim() : null,
+      tags: tagsChanged || edited.tags ? tagList : null,
     }), true)
   }
 
@@ -131,8 +152,8 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
       if (coverEditing) setCoverEditing(false)
       else void close() }}>
       <div role="dialog" aria-modal="true" aria-label="编辑番剧卡片" className="dlg catalog-edit" tabIndex={-1} ref={panel}
-        onPointerDownCapture={event => {
-          if (coverEditing && event.target instanceof Element && !event.target.closest('.dlg-cover-edit')) setCoverEditing(false)
+        onClickCapture={event => {
+          if (coverEditing && event.target instanceof Element && !event.target.closest('.dlg-cover-edit, .catalog-cover-source')) setCoverEditing(false)
         }}
         onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
@@ -151,23 +172,6 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
               {item.cover ? <CatalogCover raw={item.cover} id={item.bgmId} scope={scope} role="edit" disabled={!!busy} trigger={editTrigger} />
                 : editTrigger(<span className="dlg-cover dlg-cover-ph">＋ 添加封面</span>)}
               {busy === 'cover' && <span className="catalog-edit-cover-busy"><Spinner /></span>}
-              {coverEditing && (
-                <div className="dlg-cover-pop">
-                  <input
-                    disabled={!!busy} value={coverUrlDraft}
-                    onChange={(e) => setCoverUrlDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void changeCover() }
-                    }}
-                    placeholder="网图 URL"
-                    autoFocus
-                  />
-                  <div className="dlg-cover-pop-actions">
-                    <button type="button" disabled={!!busy} onClick={() => void changeCover()}>应用网图</button>
-                    <button type="button" disabled={!!busy} onClick={() => fileRef.current?.click()}>本地上传</button>
-                  </div>
-                </div>
-              )}
             </div>
             {edited.cover && (
               <button type="button" className="btn btn-sm btn-ghost" disabled={!!busy} onClick={() => void resetCover()}>恢复默认</button>
@@ -187,23 +191,52 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
 
           <div className="catalog-edit-fields">
             <label className="field">
-              <span className="field-label">中文名{edited.nameCn && <button type="button" className="field-reset" disabled={!!busy} onClick={() => setResetName(v => !v)}>{resetName ? '撤销恢复' : '恢复默认'}</button>}</span>
+              <span className="field-label">中文名</span>
               <span className="field-row">
-                <input disabled={!!busy} value={resetName ? '' : nameCn} placeholder={resetName ? '保存后恢复成 Bangumi 上的名字' : ''} maxLength={120} onChange={(e) => { setResetName(false); setNameCn(e.target.value) }} />
+                <input disabled={!!busy} value={nameCn} maxLength={120} onChange={e => setNameCn(e.target.value)} />
               </span>
             </label>
             <label className="field">
-              <span className="field-label">标签{edited.tags && <button type="button" className="field-reset" disabled={!!busy} onClick={() => setResetTags(v => !v)}>{resetTags ? '撤销恢复' : '恢复默认'}</button>}</span>
+              <span className="field-label">标签</span>
               <span className="field-row">
-                <input disabled={!!busy} value={resetTags ? '' : tags} placeholder={resetTags ? '保存后恢复成 Bangumi 上的标签' : '用空格或逗号分开，最多 10 个'} onChange={(e) => { setResetTags(false); setTags(e.target.value) }} />
+                <input disabled={!!busy} value={tags} placeholder="用空格或逗号分开，最多 10 个" onChange={e => setTags(e.target.value)} />
               </span>
             </label>
           </div>
         </div>
 
-        <button ref={externalTrigger} type="button" className="btn btn-sm btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>{EXTERNAL_WATCH_EDIT_LABEL}</button>
+        {coverEditing && (
+          <section className="catalog-cover-source" aria-label="封面来源">
+            {coverSource === null ? <Spinner /> : <>
+            <div className="cover-source-switch" role="group" aria-label="选择图片来源">
+              <button type="button" disabled={!!busy} aria-pressed={coverSource === 'link'} onClick={() => chooseSource('link')}>图片链接</button>
+              <button type="button" disabled={!!busy} aria-pressed={coverSource === 'file'} onClick={() => chooseSource('file')}>本地文件</button>
+            </div>
+            {coverSource === 'link' ? (
+              <div className="cover-source-row">
+                <input type="url" aria-label="图片链接" placeholder="粘贴图片链接" autoFocus
+                  disabled={!!busy} value={coverUrlDraft} onChange={e => setCoverUrlDraft(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void changeCover() }
+                  }} />
+                <button type="button" disabled={!!busy || !coverUrlDraft.trim()} onClick={() => void changeCover()}>导入封面</button>
+              </div>
+            ) : (
+              <div className="cover-source-row">
+                <button type="button" disabled={!!busy} onClick={() => fileRef.current?.click()}>选择图片并上传</button>
+                <span>PNG、JPG、WebP、GIF</span>
+              </div>
+            )}
+            <p>{coverSource === 'link' ? '图片会保存到本站，原链接失效也不影响封面' : '上传后，图片会保存到本站'}</p>
+            </>}
+          </section>
+        )}
+
         <p className={`form-note err catalog-edit-err${error ? '' : ' is-empty'}`} aria-live="polite">{error || ' '}</p>
-        <button type="button" className="btn btn-primary btn-block" disabled={!!busy} onClick={save}>{busy === 'text' ? '保存中…' : '保存'}</button>
+        <div className="catalog-edit-actions">
+          <button ref={externalTrigger} type="button" className="btn btn-ghost external-watch-open" disabled={!!busy} onClick={() => setExternalEditing(true)}>{EXTERNAL_WATCH_EDIT_LABEL}</button>
+          <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === 'text' ? '保存中…' : '保存'}</button>
+        </div>
       </div>
     </div>
     {externalEditing && <CatalogExternalWatch bgmId={item.bgmId} title={item.nameCn || item.name} onClose={() => { setExternalEditing(false); externalTrigger.current?.focus({ preventScroll: true }) }} />}

@@ -224,6 +224,7 @@ ensureColumn('users', 'admin_granted', 'admin_granted INTEGER NOT NULL DEFAULT 0
 ensureColumn('users', 'restricted_catalog_granted', 'restricted_catalog_granted INTEGER NOT NULL DEFAULT 0 CHECK (restricted_catalog_granted IN (0, 1))')
 ensureColumn('users', 'bgm_uid', "bgm_uid TEXT NOT NULL DEFAULT ''")
 // 默认关闭是隐私边界；公开大厅只筛选用户明确打开的账号。
+ensureColumn('users', 'catalog_cover_source', "catalog_cover_source TEXT NOT NULL DEFAULT 'link' CHECK (catalog_cover_source IN ('link', 'file'))")
 ensureColumn('users', 'tracks_public', 'tracks_public INTEGER NOT NULL DEFAULT 0 CHECK (tracks_public IN (0, 1))')
 // AI 来源偏好 —— JSON `{provider:'server'|'byok', endpoint, model}`。**API key 绝不写这里**：
 // 只留在本机浏览器（见 web/src/reviews/byok.ts）。endpoint / model 随账号设置跨设备同步。

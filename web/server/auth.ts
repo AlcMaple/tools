@@ -925,6 +925,28 @@ auth.post('/password/set', async (c) => {
   return c.json({ ok: true, hasPassword: true })
 })
 
+const readCoverSource = db.prepare<[number], { source: 'link' | 'file' }>('SELECT catalog_cover_source AS source FROM users WHERE id = ?')
+const writeCoverSource = db.prepare<[string, number]>('UPDATE users SET catalog_cover_source = ? WHERE id = ?')
+
+auth.get('/settings/cover-source', async c => {
+  const s = await getSession(c)
+  if (!s) return c.json({ error: '未登录' }, 401)
+  if (!isAdminUid(s.uid)) return c.json({ error: '仅管理员可编辑封面' }, 403)
+  c.header('Cache-Control', 'private, no-store')
+  return c.json({ owner: s.uid, source: readCoverSource.get(s.uid)?.source ?? 'link' })
+})
+
+auth.post('/settings/cover-source', async c => {
+  const s = await getSession(c)
+  if (!s) return c.json({ error: '未登录' }, 401)
+  if (!isAdminUid(s.uid)) return c.json({ error: '仅管理员可编辑封面' }, 403)
+  const body = await readJson(c)
+  if (!body || (body.source !== 'link' && body.source !== 'file')) return c.json({ error: '封面来源无效' }, 400)
+  if (body.owner !== s.uid) return c.json({ error: '登录账号已变化，请重新打开卡片' }, 409)
+  writeCoverSource.run(body.source, s.uid)
+  return c.json({ ok: true })
+})
+
 auth.post('/settings', async (c) => {
   const s = await getSession(c)
   if (!s) return c.json({ error: '未登录' }, 401)

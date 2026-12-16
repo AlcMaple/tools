@@ -517,6 +517,8 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
         onAdd={item => { if (!track.tracked.has(item.bgmId)) track.toggle(asCalendarItem(item), 0, 'plan') }} onClose={() => setRelatedId(null)} />}
       {editing && (
         <CatalogEditDialog
+          key={owner}
+          userId={owner}
           scope={coverScope}
           item={editing}
           onSaved={(next) => {

@@ -131,7 +131,22 @@ function setUser(u: AuthUser | null, dailyReward = 0, announce = true): void {
   }
 }
 
+export type CoverSource = 'link' | 'file'
+// 快速切换或刚保存就打开下一张卡片时，读写按操作顺序完成
+let coverWrite = Promise.resolve()
+
 export const auth = {
+  async readCoverSource(owner: number, signal: AbortSignal): Promise<CoverSource> {
+    await coverWrite
+    const result = await request<{ owner: number; source: CoverSource }>('/settings/cover-source', undefined, signal)
+    if (result.owner !== owner) throw new Error('登录账号已变化，请重新打开卡片')
+    return result.source
+  },
+  saveCoverSource(owner: number, source: CoverSource): Promise<void> {
+    const write = coverWrite.then(() => request<void>('/settings/cover-source', { owner, source }, AbortSignal.timeout(10000)))
+    coverWrite = write.catch(() => undefined)
+    return write
+  },
   get user(): AuthUser | null {
     return currentUser
   },
