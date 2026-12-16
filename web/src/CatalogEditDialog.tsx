@@ -17,9 +17,29 @@ const COVER_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 // （线上那台连不上百科图床）。不带 Referer 是因为百科图床对外站 Referer 回 403。
 // 图床不允许跨域读取、或取到的不是图片时返回 null，改由服务器下载，失败原因以服务器报的为准
 async function fetchCoverInBrowser(raw: string): Promise<File | null> {
+  // 受限作品按当前会话验权；本站读取失败时不能再交给无会话的外站下载器
+  let url: URL
+  try {
+    url = raw.startsWith('/') ? new URL(raw, location.origin) : new URL(raw)
+  } catch {
+    throw new Error('图片地址格式不对')
+  }
+  if (url.origin === location.origin && /^\/api\/catalog\/-?\d+\/cover-file$/.test(url.pathname)) {
+    const res = await fetch(url, {
+      credentials: 'same-origin', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    })
+    if (!res.ok) {
+      if (res.status === 404) throw new Error('本站封面不存在或当前账号无权查看')
+      const data = await res.json().catch(() => null)
+      throw new Error(data?.error || `读取本站封面失败（HTTP ${res.status}）`)
+    }
+    const blob = await res.blob()
+    if (!COVER_TYPES.includes(blob.type)) throw new Error('本站封面不是支持的图片格式')
+    return new File([blob], 'cover', { type: blob.type })
+  }
+  if (raw.startsWith('/')) throw new Error('请填写完整的图片地址或本站封面路径')
   if (raw.includes('…') || /%E2%80%A6/i.test(raw)) return null
   try {
-    const url = new URL(raw)
     if (url.protocol === 'http:') url.protocol = 'https:'
     const res = await fetch(url, { referrerPolicy: 'no-referrer', credentials: 'omit', signal: AbortSignal.timeout(15_000) })
     if (!res.ok) return null
