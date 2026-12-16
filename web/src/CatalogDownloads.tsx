@@ -81,9 +81,10 @@ function LinkEditor({ exit, initial, eps, exists, onCancel, onSave }: {
   }), busy)
   const coverageHintId = useId()
   async function submit(link: DownloadLink | null): Promise<void> {
-    const action = link ? exists ? '更新链接' : '添加链接' : '移除链接'
+    const action = link ? '更新链接' : '移除链接'
     const name = link?.title || initial.title
-    if (busy || !await ask(action + '？', `「${name}」的下载链接将${link ? '保存到全站下载列表' : '从全站下载列表移除'}`, action, !link)) return
+    if (busy) return
+    if ((exists || !link) && !await ask(action + '？', `「${name}」的下载链接将${link ? '保存到全站下载列表' : '从全站下载列表移除'}`, action, !link)) return
     setBusy(true)
     setError('')
     try { await onSave(link) }

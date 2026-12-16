@@ -81,7 +81,9 @@ export function CatalogExternalWatch({ bgmId, title, season, onClose }: External
       setError(`总集数须在 1–${EXTERNAL_WATCH_MAX_EPISODES} 之间`)
       return
     }
-    if (dirty && !await ask('更新在线观看设置？', `《${title}》将设为 ${value} 集${changed ? '，修改或清除 ' + changed + ' 集的手填链接' : ''}，对全站生效`, '保存设置', false, '继续编辑')) return
+    const overwrites = original && (value !== original.total
+      || Object.keys(original.links).some(key => original.links[Number(key)] !== config.links[Number(key)]))
+    if (overwrites && !await ask('更新在线观看设置？', `《${title}》将设为 ${value} 集${changed ? '，修改或清除 ' + changed + ' 集的手填链接' : ''}，对全站生效`, '保存设置', false, '继续编辑')) return
     setBusy(true); setError('')
     try {
       const saved = await saveExternalWatch(bgmId, { ...config, total: value }, season)

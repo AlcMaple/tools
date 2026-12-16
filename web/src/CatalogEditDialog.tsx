@@ -64,14 +64,14 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
     if (!busy && (!(dirty || urlDirty) || await discard())) onClose()
   }
 
-  const run = async (kind: 'text' | 'cover', task: () => Promise<CatalogItem>, close: boolean): Promise<void> => {
+  const run = async (kind: 'text' | 'cover', task: () => Promise<CatalogItem>, close: boolean, keepUrl = false): Promise<void> => {
     setBusy(kind)
     setError('')
     try {
       const next = await task()
       if (kind === 'cover') {
         setCoverEditing(false)
-        setCoverUrlDraft('')
+        if (!keepUrl) setCoverUrlDraft('')
       }
       onSaved(next)
       if (close) onClose()
@@ -85,13 +85,13 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
   const changeCover = async (file?: File): Promise<void> => {
     const url = coverUrlDraft.trim()
     if (busy || (!file && !url)) return
-    const action = item.cover ? '更换封面' : '添加封面'
+    const action = '更换封面'
     const source = file ? file.name : '这张网图'
-    if (!await ask(action + '？', `将用「${source}」立即更新《${title}》的全站封面${edited.cover ? '，原自定义封面会被覆盖' : ''}${file && urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, action, false)) return
+    if (item.cover && !await ask(action + '？', `将用「${source}」立即更新《${title}》的全站封面${edited.cover ? '，原自定义封面会被覆盖' : ''}${file && urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, action, false)) return
     await run('cover', async () => {
       const image = file ?? await fetchCoverInBrowser(url)
       return image ? uploadCatalogCover(item.bgmId, image) : saveCatalogCoverUrl(item.bgmId, url)
-    }, false)
+    }, false, !item.cover && !!file && urlDirty)
   }
 
   const resetCover = async (): Promise<void> => {
@@ -117,7 +117,8 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
     ].filter(Boolean)
     if (busy) return
     if (!changes.length) return close()
-    if (!await ask('保存卡片修改？', `《${title}》将${changes.join('、')}，所有用户都会看到变化${urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, '保存修改', false, '继续编辑')) return
+    const overwrites = resetName || resetTags || (nameChanged && !!item.nameCn) || (tagsChanged && item.tags.length > 0)
+    if ((overwrites || urlDirty) && !await ask('保存卡片修改？', `《${title}》将${changes.join('、')}，所有用户都会看到变化${urlDirty ? '，未应用的网图地址将被舍弃' : ''}`, '保存修改', false, '继续编辑')) return
     await run('text', () => saveCatalogText(item.bgmId, {
       nameCn: resetName ? null : nameChanged || edited.nameCn ? nameCn.trim() : null,
       tags: resetTags ? null : tagsChanged || edited.tags ? tagList : null,
@@ -126,8 +127,14 @@ export function CatalogEditDialog({ item, scope, onSaved, onClose }: {
 
   return (
     <>
-    <div className="dlg-backdrop open" onMouseDown={(e) => { if (e.target === e.currentTarget) void close() }}>
-      <div role="dialog" aria-modal="true" aria-label="编辑番剧卡片" className="dlg catalog-edit" tabIndex={-1} ref={panel} onKeyDown={event => {
+    <div className="dlg-backdrop open" onMouseDown={(e) => { if (e.target !== e.currentTarget) return
+      if (coverEditing) setCoverEditing(false)
+      else void close() }}>
+      <div role="dialog" aria-modal="true" aria-label="编辑番剧卡片" className="dlg catalog-edit" tabIndex={-1} ref={panel}
+        onPointerDownCapture={event => {
+          if (coverEditing && event.target instanceof Element && !event.target.closest('.dlg-cover-edit')) setCoverEditing(false)
+        }}
+        onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.stopPropagation()
         if (coverEditing) { setCoverEditing(false); panel.current?.focus({ preventScroll: true }) }

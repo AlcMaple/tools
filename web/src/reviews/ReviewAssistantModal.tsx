@@ -328,7 +328,7 @@ export function ReviewAssistantModal({
       toast('还什么都没写呢', { err: true })
       return
     }
-    if (!await ask('发布点评？', `将更新《${track.titleCn || track.title}》当前模式的点评，${user?.tracksPublic ? '其他用户可以看到' : '目前只有你自己可见'}`, '发布点评', false)) return
+    if ((currentContent?.published || user?.tracksPublic) && !await ask('发布点评？', `将更新《${track.titleCn || track.title}》当前模式的点评，${user?.tracksPublic ? '其他用户可以看到' : '目前只有你自己可见'}`, '发布点评', false)) return
     setBusy(true)
     try {
       await finishAutosave()

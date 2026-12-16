@@ -76,9 +76,9 @@ export function SharedAnimeEditor(props: Props): JSX.Element | null {
     const lines = (text: string): string[] => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     const fields = { ...draft, episodes: draft.episodes ? Number(draft.episodes) : null, aliases: lines(draft.aliases), tags: lines(draft.tags) }
     const cover = coverDraft === null && savedCover ? null : coverDraft?.file
-    const action = 'id' in props ? '更新公开资料' : '发布公开资料'
+    const action = '更新公开资料'
     const impact = cover === null ? '，并移除原封面' : cover && savedCover ? '，并覆盖原封面' : ''
-    if (!await ask(action + '？', `《${draft.title || draft.originalTitle}》的资料将对所有用户更新${impact}`, action, false, '继续编辑')) return
+    if ('id' in props && !await ask(action + '？', `《${draft.title || draft.originalTitle}》的资料将对所有用户更新${impact}`, action, false, '继续编辑')) return
     setBusy(true)
     setError('')
     setExistingId(undefined)
