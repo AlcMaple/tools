@@ -14,8 +14,8 @@ function calendarItem(id: number, days?: CalendarWeekday[]): CalendarItem | unde
   }
 }
 
-export function downloadSubject(id: number, uid: number | undefined, season?: string): { ready: boolean; indexedEpisodes?: number; subject: DownloadSubject | null } {
-  const catalog = getCatalogDetails(id, false, uid)
+export function downloadSubject(id: number, uid: number | undefined, season?: string, allowRestricted = false): { ready: boolean; indexedEpisodes?: number; subject: DownloadSubject | null } {
+  const catalog = getCatalogDetails(id, allowRestricted, uid)
   if (catalog.detail) return { ready: true, indexedEpisodes: catalog.indexedEpisodes, subject: catalog.detail }
   if (isSharedAnimeId(id) || (!uid && !catalog.ready) || isRestrictedIndexedAnime(id)) return { ready: catalog.ready, subject: null }
 

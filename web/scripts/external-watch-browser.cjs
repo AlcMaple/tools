@@ -78,7 +78,6 @@ async function main() {
   const saveFirstLink = async (url) => {
     await fill('#external-watch-1', url)
     await click(`${editor} button`, '保存链接')
-    await approve('保存设置')
     await waitFor(() => !document.querySelector('.external-watch-edit'))
   }
 
@@ -106,7 +105,6 @@ async function main() {
   await fill('#external-watch-4', '')
   await fill('#external-watch-8', 'https://')
   await click(editor + ' button', '保存链接')
-  await approve('保存设置')
   await waitFor(() => document.querySelector('.external-watch-error')?.textContent.includes('第 8 集'))
   assert.equal(await valueOf('#external-watch-8'), 'https://')
   assert.equal(await valueOf('#external-watch-7'), 'https://example.test/ui/90535')
@@ -120,7 +118,6 @@ async function main() {
       body: JSON.stringify({ ...current, links: { 1: 'https://example.test/other/1', 10: '' } }) })).status
   }), 200)
   await click(editor + ' button', '保存链接')
-  await approve('保存设置')
   await waitFor(() => document.querySelector('.external-watch-error')?.textContent.includes('第 1 集有冲突'))
   assert.equal(await valueOf('#external-watch-1'), 'https://example.test/ui/001')
   assert.equal(await valueOf('#external-watch-10'), '')

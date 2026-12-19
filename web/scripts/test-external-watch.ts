@@ -121,11 +121,20 @@ try {
   // 模拟升级前已有的 15 集外链，保留旧 revision，用户无需重新保存
   fixture.db.prepare('INSERT INTO catalog_external_watch (bgm_id,revision,total,links,active) VALUES (?, ?, ?, ?, ?)').run(74467, 'legacy', 15, '{"1":"https://example.test/01"}', 1)
   assert((await filtered()).includes(74467))
-  // 受限条目不可进入外链编辑接口，另用普通条目验证旧链接的集数更新
-  fixture.db.prepare('INSERT INTO catalog_external_watch (bgm_id,revision,total,links,active) VALUES (?, ?, ?, ?, ?)').run(74468, 'restricted', 15, '{"1":"https://example.test/01"}', 1)
+  const restricted = '/api/catalog/74468/external-watch'
   assert.equal((await request('/api/catalog/74468/details')).status, 404)
-  assert.equal((await request('/api/catalog/74468/external-watch', alice)).status, 404)
-  assert.equal((await request('/api/catalog/74468/external-watch', alice, { method: 'PUT' })).status, 404)
+  assert.equal((await request(restricted, bob)).status, 403)
+  const blank = await request(restricted, alice)
+  assert.equal(blank.status, 200)
+  assert.deepEqual((await blank.json()).links, {})
+  const firstSave = { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: '', total: 12, links: { 1: watch(123) } }) }
+  assert.equal((await request(restricted, bob, firstSave)).status, 403)
+  assert.equal((await request(restricted, alice, firstSave)).status, 200)
+  assert.equal((await (await request(restricted, alice)).json()).links[1], watch(123))
+  assert.equal((await request(restricted + '/1', bob)).status, 404)
+  assert.equal((await request('/api/catalog/74468/downloads', alice)).status, 404)
+  console.log('PASS restricted watch: empty editor, first save, reopen, access isolation')
   fixture.db.prepare('DELETE FROM catalog_external_watch WHERE bgm_id=74468').run()
   assert.equal(checks, 0)
   pageResponse = { html: missingPage, status: 200 }
