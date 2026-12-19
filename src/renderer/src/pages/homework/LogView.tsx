@@ -99,11 +99,12 @@ const LogView = forwardRef<LogViewHandle, Props>(function LogView(
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
   }, [data])
 
+  // 同步返回的顺序不代表创建顺序，记录 ID 是创建时的时间戳
   const visible = useMemo(() => data.filter(e => {
     // 类型 OR：命中所选任一类型即显示
     if (selectedTypes.length && !selectedTypes.some(t => e.types?.includes(t))) return false
     return matchesLog(e, query)
-  }), [data, query, selectedTypes])
+  }).sort((a, b) => b.id - a.id), [data, query, selectedTypes])
 
   const total = data.length
   const matched = visible.length
