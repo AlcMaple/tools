@@ -304,7 +304,8 @@ function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapsho
   if (snapshot && snapshot.handle === h && snapshot.overrides === overrideVersion && snapshot.sharedVersion === sharedVersion && snapshot.episodeTotals === episodeTotals) return snapshot
   const overrides = new Map((db.prepare('SELECT bgm_id, tags FROM catalog_override WHERE tags IS NOT NULL').all() as { bgm_id: number; tags: string }[]).map((row) => [row.bgm_id, row.tags]))
   const enough = hasColumn('votes') ? `votes >= ${MIN_VOTES}` : '1'
-  const rows = h ? h.prepare(`SELECT bgm_id, date, score, tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number }[] : []
+  const tags = hasColumn('discovery_tags') ? 'coalesce(discovery_tags, tags)' : 'tags'
+  const rows = h ? h.prepare(`SELECT bgm_id, date, score, ${tags} AS tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number }[] : []
   const keyed = rows.map((row) => ({
     entry: { id: row.bgm_id, eps: episodeTotals.get(row.bgm_id) ?? (Number(row.eps) || 0), endDate: row.end_date, year: row.date.slice(0, 4), visible: !!row.visible, tags: parseTags(overrides.get(row.bgm_id) ?? row.tags, Number.MAX_SAFE_INTEGER) },
     date: row.date, score: row.score, enough: row.enough,

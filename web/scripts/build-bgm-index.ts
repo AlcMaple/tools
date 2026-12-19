@@ -34,6 +34,7 @@ interface Row {
   aliases: string
   summary: string
   tags: string
+  discoveryTags: string | null
   date: string
   score: number
   nsfw: number
@@ -65,18 +66,20 @@ function voteCount(details: unknown): number {
   return Object.values(details as Record<string, unknown>).reduce<number>((sum, v) => sum + (Number(v) || 0), 0)
 }
 
-// tags 档里大概率是 [{name,count}]（跟在线 API 同构），兼容纯字符串数组。按 count 降序取前 10。
-function topTags(tags: unknown): string[] {
-  if (!Array.isArray(tags)) return []
-  const named = tags
-    .map((t) => {
+function indexTags(tags: unknown) {
+  const named = (Array.isArray(tags) ? tags : [])
+    .map((t: unknown) => {
       if (typeof t === 'string') return { name: t, count: 1 }
-      const o = t as { name?: unknown; count?: unknown }
-      return { name: typeof o.name === 'string' ? o.name : '', count: Number(o.count) || 0 }
+      const o = t as { name?: unknown; count?: unknown } | null
+      return { name: typeof o?.name === 'string' ? o.name : '', count: Number(o?.count) || 0 }
     })
-    .filter((t) => t.name)
-  named.sort((a, b) => b.count - a.count)
-  return named.slice(0, 10).map((t) => t.name)
+    .filter(t => t.name)
+    .sort((a, b) => b.count - a.count)
+    .map(t => t.name)
+  // tags 还决定受限可见性，保留原来的前十口径，避免去重或长尾标签改变权限
+  const legacy = JSON.stringify(named.slice(0, 10))
+  const discovery = JSON.stringify([...new Set(named.map(name => name.trim()).filter(Boolean))])
+  return { tags: legacy, discoveryTags: discovery === legacy ? null : discovery }
 }
 
 // 现有索引的条数（没有索引 / 读不出来都算 0，即「首次构建，无从比较」）
@@ -146,6 +149,7 @@ async function buildIndex(
       aliases TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL DEFAULT '',
       tags    TEXT NOT NULL DEFAULT '[]',
+      discovery_tags TEXT,
       date    TEXT NOT NULL DEFAULT '',
       end_date TEXT NOT NULL DEFAULT '',
       score   REAL NOT NULL DEFAULT 0,
@@ -163,10 +167,10 @@ async function buildIndex(
     );
   `)
   const ins = db.prepare(
-    `INSERT OR REPLACE INTO anime (bgm_id,name,name_cn,aliases,tags,date,score,nsfw,votes,summary,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+    `INSERT OR REPLACE INTO anime (bgm_id,name,name_cn,aliases,tags,discovery_tags,date,score,nsfw,votes,summary,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
   )
   const flush = db.transaction((batch: Row[]) => {
-    for (const r of batch) ins.run(r.bgm_id, r.name, r.name_cn, r.aliases, r.tags, r.date, r.score, r.nsfw, r.votes, r.summary, r.end_date)
+    for (const r of batch) ins.run(r.bgm_id, r.name, r.name_cn, r.aliases, r.tags, r.discoveryTags, r.date, r.score, r.nsfw, r.votes, r.summary, r.end_date)
   })
 
   let n = 0
@@ -192,7 +196,7 @@ async function buildIndex(
       name_cn: String(o.name_cn ?? ''),
       aliases: JSON.stringify(parseAliasesFromWiki(o.infobox)),
       summary: typeof o.summary === 'string' ? o.summary.trim().slice(0, 20_000) : '',
-      tags: JSON.stringify(topTags(o.tags)),
+      ...indexTags(o.tags),
       date: String(o.date ?? ''),
       end_date: explicitEndDate(o.infobox, String(o.date ?? '')),
       score: Number(o.score) || 0,

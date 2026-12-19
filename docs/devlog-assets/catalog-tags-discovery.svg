@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="414" viewBox="0 0 880 414" role="img" aria-labelledby="title desc">
+  <title id="title">按题材找番｜为什么「凤傲天」从 20 部变成 21 部？</title>
+  <desc id="desc">卡片只显示前六个标签，筛选使用官方离线归档提供的全部有效标签。官方只导出部分标签，第二季的凤傲天不在归档中</desc>
+  <style>
+    text{font:11px -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;fill:#4a4450}
+    .title{font-size:19px;font-weight:700;fill:#282529}.sub{font-size:12.5px;fill:#756f73}
+    .head{font-size:14px;font-weight:700;fill:#282529}.label{font-size:12.5px;font-weight:700}
+    .blue{fill:#36566d}.red{fill:#96434f}.green{fill:#316247}.gold{fill:#7a6234}
+  </style>
+  <rect x="1" y="1" width="878" height="412" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+  <text x="24" y="34" class="title">按题材找番｜为什么「凤傲天」从 20 部变成 21 部？</text>
+  <text x="24" y="57" class="sub">新增的那部把「凤傲天」排在第 11 位，旧索引只留前 10 个；现在卡片仍只展示前 6 个，筛选使用归档提供的全部标签</text>
+  <text x="24" y="92" class="head">同一批 31,656 部动画，按不同范围精确匹配「凤傲天」</text>
+  <rect x="24" y="107" width="264" height="75" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+  <text x="39" y="131" class="label blue">如果只看卡片 · 17 部</text>
+  <text x="39" y="151">第 7 位的标签不会显示在卡片上</text>
+  <text x="39" y="168">但改动前就能搜到</text>
+  <rect x="308" y="107" width="264" height="75" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+  <text x="323" y="131" class="label red">修复前 · 20 部</text>
+  <text x="323" y="151">建库只保留每部标注数最高的 10 个标签</text>
+  <text x="323" y="168">排名更靠后的标签在搜索前就丢了</text>
+  <rect x="592" y="107" width="264" height="75" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+  <text x="607" y="131" class="label green">修复后 · 21 部</text>
+  <text x="607" y="151">按归档提供的全部有效标签筛选</text>
+  <text x="607" y="168">新增《转生后的大圣女…》（542007）</text>
+  <text x="24" y="214" class="head">为什么《圣女的魔力是万能的》第二季还是搜不到？</text>
+  <rect x="24" y="228" width="832" height="65" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+  <text x="39" y="252" class="label gold">网页上的「凤傲天 8」指 8 次标注，不是排第 8 位</text>
+  <text x="39" y="275">官方只导出部分标签：第一季的「凤傲天」排第 4，第二季导出的 11 个标签里没有它，两季分别匹配，不沿用上一季的标签</text>
+  <text x="24" y="323" class="head">管理题材和编辑单部番剧，影响不同</text>
+  <text x="24" y="346">收录至少 100 部才进入「管理题材」，隐藏快捷入口或不足 100 部，仍可手输包含和排除；编辑单部标签才会替换该部的筛选依据</text>
+  <path d="M24 366H856" stroke="#e2dcdf"/>
+  <text x="24" y="391" class="blue">核验基准：Bangumi 2026-12-15 离线归档与正式索引逐部比对，248,374 条有效标签全部一致，未漏存</text>
+</svg>

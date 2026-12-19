@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { renameSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { createAgentUiFixture } from './agent-ui-fixture'
@@ -26,9 +29,9 @@ if (process.argv.includes('--serve')) {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void fixture.close().then(() => process.exit(0)) })
 } else {
   try {
-    const request = async (values: Record<string, string>) => {
-      const res = await fixture.originalFetch(fixture.origin + '/api/catalog?' + new URLSearchParams(values))
-      return { status: res.status, data: await res.json() as { total: number; items: { bgmId: number; tags: string[] }[] } }
+    const request = async (values: Record<string, string>, cookie = '') => {
+      const res = await fixture.originalFetch(fixture.origin + '/api/catalog?' + new URLSearchParams(values), { headers: { cookie } })
+      return { status: res.status, data: await res.json() as { genres: string[]; total: number; items: { bgmId: number; tags: string[] }[] } }
     }
     const include = JSON.stringify(['日常', '喜剧']), exclude = JSON.stringify(['恋爱'])
     const selected = await request({ include, exclude })
@@ -76,7 +79,7 @@ if (process.argv.includes('--serve')) {
       for (let n = 0; n < 99; n++) genreInsert.run(62000 + n, 'rare-' + n, 'rare-' + n, '[]', '2024-01-01', 6, '["冷门题材"]', 0, 12, 100)
     })()
     genreRows.close()
-    const genresOf = async (): Promise<string[]> => ((await request({})).data as unknown as { genres: string[] }).genres
+    const genresOf = async (): Promise<string[]> => (await request({})).data.genres
     assert.deepEqual(await genresOf(), ['恋爱', '喜剧', '日常', '悬疑'], 'GENRES_THRESHOLD_VISIBLE_COUNT_AND_YEAR_DEFAULT')
     const { saveGenreVisibility, listGenresForAdmin } = await import('../server/bgm/catalog')
     saveGenreVisibility([{ tag: '悬疑', visible: false }, { tag: '2024', visible: true }], fixture.bob)
@@ -102,6 +105,72 @@ if (process.argv.includes('--serve')) {
       assert.equal(result.data.items.length, 48)
     }
     console.log('BENCHMARK synthetic 30000 additional rows, local HTTP milliseconds ' + JSON.stringify(elapsed))
+
+    const build = (target: string) => {
+      const dir = join(process.cwd(), 'staging')
+      const file = join(process.cwd(), 'subject.jsonlines')
+      const rows = Array.from({ length: 100 }, (_, i) => {
+        const rank = [7, 10, 11][i]
+        const tags = Array.from({ length: 12 }, (_, j) => ({
+          name: j + 1 === rank ? target : '标签' + (j + 1), count: 20 - j,
+        })).reverse()
+        return { id: 7000 + i, tags: [...tags, ' 百部 ', '百部', '', { name: '  ' }, ...(i ? ['九十九'] : [])] }
+      })
+      const subjects = [
+        ...rows, { id: 7100, tags: [target, '受限专属'], nsfw: true },
+        { id: 7101, tags: ['R18', target, '受限专属'] },
+        { id: 7102, tags: [...Array.from({ length: 10 }, (_, i) => '普通' + i), 'R18'] },
+      ]
+      writeFileSync(file, subjects.map(row => JSON.stringify({ type: 2, name: '番剧' + row.id, ...row })).join('\n'))
+      const args = ['run', 'sync:index', '--', '--file', file]
+      const cli = process.env.npm_execpath
+      execFileSync(cli ? process.execPath : 'npm', cli ? [cli, ...args] : args, {
+        cwd: fileURLToPath(new URL('../', import.meta.url)), env: { ...process.env, DATA_DIR: dir }, stdio: 'inherit',
+      })
+      renameSync(join(dir, 'bgm_index.db'), join(process.cwd(), 'data/bgm_index.db'))
+    }
+    build('凤傲天')
+    const tag = JSON.stringify(['凤傲天'])
+    const hits = (await request({ include: tag })).data
+    assert.deepEqual(hits.items.map(x => x.bgmId), [7000, 7001, 7002])
+    for (const item of hits.items) assert.deepEqual(item.tags, ['标签1', '标签2', '标签3', '标签4', '标签5', '标签6'])
+    const built = new Database(join(process.cwd(), 'data/bgm_index.db'), { readonly: true })
+    try {
+      const row = built.prepare<[], { discovery_tags: string }>('SELECT discovery_tags FROM anime WHERE bgm_id = 7002').get()!
+      assert.deepEqual(JSON.parse(row.discovery_tags), [
+        ...Array.from({ length: 10 }, (_, i) => '标签' + (i + 1)), '凤傲天', '标签12', '百部', '九十九',
+      ])
+    } finally { built.close() }
+    assert.equal((await request({ exclude: tag })).data.total, 98)
+    assert.equal((await request({ include: JSON.stringify(['普通0']) })).data.items[0].bgmId, 7102)
+    assert.equal((await request({ include: JSON.stringify(['标签11']), exclude: tag })).data.total, 97)
+    assert.equal((await request({ include: JSON.stringify(['凤傲天', '九十九']) })).data.total, 2)
+    assert.equal((await request({ exclude: JSON.stringify(['凤傲天', '九十九']) })).data.total, 1)
+    assert.equal((await request({ include: tag, offset: '2', limit: '1' })).data.items[0].bgmId, 7002)
+    assert.ok(hits.genres.includes('百部') && !hits.genres.includes('九十九'))
+    assert.equal(listGenresForAdmin().find(r => r.tag === '百部')?.count, 100)
+    saveGenreVisibility([{ tag: '百部', visible: false }], fixture.bob)
+    const hidden = JSON.stringify(['百部'])
+    const manual = (await request({ include: hidden })).data
+    assert.ok(!manual.genres.includes('百部'))
+    assert.equal(manual.total, 100)
+    assert.equal((await request({ exclude: hidden })).data.total, 1)
+    saveCatalogText(7002, { nameCn: null, tags: ['替换'] }, fixture.bob)
+    assert.equal((await request({ include: tag })).data.total, 2)
+    saveCatalogText(7002, { nameCn: null, tags: null }, fixture.bob)
+    assert.equal((await request({ include: tag })).data.total, 3)
+    const restricted = { include: JSON.stringify(['受限专属']) }
+    assert.equal((await request(restricted)).data.total, 0)
+    const login = await fixture.originalFetch(fixture.origin + '/__agent-test/login/bob', { redirect: 'manual' })
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]
+    const allowed = (await request(restricted, cookie)).data
+    assert.deepEqual(allowed.items.map(item => item.bgmId), [7100, 7101])
+    assert.ok(allowed.items.every(item => item.tags.length === 0))
+    assert.equal((await request(restricted)).data.total, 0)
+    build('新题材')
+    assert.equal((await request({ include: tag })).data.total, 0)
+    assert.equal((await request({ include: JSON.stringify(['新题材']) })).data.total, 3)
+    console.log('PASS archive ranking, cards, 99/100, hidden filters, overrides, permissions and replacement')
     console.log('CATALOG_DISCOVERY_COMPLETE')
   } finally { await fixture.close() }
 }
