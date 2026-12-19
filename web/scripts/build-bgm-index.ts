@@ -48,7 +48,7 @@ interface Row {
 type ChapterCounts = { main: number; specials: (SpecialEpisode & { id: number })[] }
 
 // 档里的 infobox 是**原始 wiki 字符串**（跟在线 API 已解析成数组不同），得自己抠「别名」。
-// 两种写法都兼容：`|别名= 单值` 或 `|别名={ [别名一] [别名二|注释] }`。抠不到就空（加番时 detail 会补）。
+// [英文名|Overgeared] 左侧是标签，只有右侧才是可搜索的别名；[装备仔] 则没有标签
 function parseAliasesFromWiki(infobox: unknown): string[] {
   if (typeof infobox !== 'string') return []
   const m = infobox.match(/\|\s*别名\s*=\s*(\{[\s\S]*?\}|[^\n|]*)/)
@@ -56,7 +56,10 @@ function parseAliasesFromWiki(infobox: unknown): string[] {
   const raw = m[1].trim()
   if (raw.startsWith('{')) {
     const items = raw.match(/\[([^\]]+)\]/g) ?? []
-    return items.map((s: string) => s.slice(1, -1).split('|')[0].trim()).filter(Boolean)
+    return items.map(item => {
+      const alias = item.slice(1, -1)
+      return alias.slice(alias.indexOf('|') + 1).trim()
+    }).filter(Boolean)
   }
   return raw ? [raw] : []
 }

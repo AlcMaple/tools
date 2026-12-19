@@ -6,12 +6,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
+import { publicAnimeCondition, searchAnimeTable } from '../server/bgm/anime-search'
 
 const directory = mkdtempSync(join(tmpdir(), 'related-index-'))
 const subjects = join(directory, 'subject.jsonlines'), relations = join(directory, 'subject-relations.jsonlines')
 const target = join(directory, 'bgm_index.db')
 const builder = fileURLToPath(new URL('./build-bgm-index.ts', import.meta.url))
-writeFileSync(subjects, [...[1, 2, 3].map(id => JSON.stringify({ id, type: 2, name: '关联夹具' + id })), JSON.stringify({ id: 99, type: 1, name: '漫画夹具' })].join('\n'))
+writeFileSync(subjects, [
+  { id: 1, type: 2, name: '装备我最强', infobox: '|别名={\n[英文名|Overgeared]\n[ 装备仔 ]\n[罗马音| Tempal ]\n[台译| ]\n}' },
+  { id: 2, type: 2, name: '关联夹具2', infobox: '|别名= 单个别名' },
+  { id: 3, type: 2, name: '关联夹具3' },
+  { id: 99, type: 1, name: '漫画夹具' },
+].map(item => JSON.stringify(item)).join('\n'))
 const row = (from: number, type: number, to: number, order = 0) => JSON.stringify({ subject_id: from, relation_type: type, related_subject_id: to, order })
 writeFileSync(relations, [row(1, 3, 2, 8), row(1, 3, 2, 1), row(2, 2, 1), row(1, 6, 3), row(1, 3, 99), row(1, 3, 1)].join('\n'))
 const build = (withRelations = true) => spawnSync(process.execPath, ['--import', 'tsx', builder, '--file', subjects, ...(withRelations ? ['--relation-file', relations] : [])], {
@@ -21,6 +27,12 @@ try {
   const good = build()
   assert.equal(good.status, 0, good.stdout + good.stderr)
   const db = new Database(target, { readonly: true })
+  const search = (q: string) => searchAnimeTable(db, 'anime', q, 30, 0, undefined, publicAnimeCondition(db)).map(hit => hit.bgmId)
+  assert.deepEqual(search('Overgeared'), [1])
+  assert.deepEqual(search('装备仔'), [1])
+  assert.deepEqual(search('Tempal'), [1])
+  assert.deepEqual(search('英文名'), [])
+  assert.deepEqual(search('单个别名'), [2])
   assert.deepEqual(db.prepare('SELECT * FROM anime_relation ORDER BY subject_id,relation_type').all(), [
     { subject_id: 1, relation_type: 3, related_subject_id: 2, sort: 1 },
     { subject_id: 1, relation_type: 6, related_subject_id: 3, sort: 0 },
