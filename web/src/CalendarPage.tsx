@@ -1,7 +1,7 @@
 import { CatalogCover } from './CatalogCover'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CalendarItem, CalendarResult, SeasonSummary, CalendarWeekday, SourceBinding, SourceId, Track, WatchMode } from './api'
-import { SOURCES, coverUrl, fetchCalendar, fetchSeasons, sourceById } from './api'
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
+import type { CalendarItem, CalendarResult, SourceBinding, SourceId, Track, WatchMode } from './api'
+import { SOURCES, coverUrl, fetchCalendar, sourceById } from './api'
 import { useAuth } from './auth'
 import { ExternalWatchEditButton } from './CatalogExternalWatch'
 import { openFindAnime, requestAnimeWatch } from './FindAnime'
@@ -13,18 +13,12 @@ import { navigate } from './router'
 import { cacheGet, cacheSet } from './dataCache'
 import { Ic, Spinner } from './SketchIcon'
 import { CatalogDownloadButton } from './CatalogDialog'
-import { toast } from './Toast'
+import { calendarWeek, arrangeWeek, type Airing } from './calendarWeek'
 import { useIsWide } from './useMediaQuery'
 import { SketchSheet } from './SketchSheet'
 import { LegacyCalendarRig, useSpriteStyle } from './sprites'
 
-// 皮肤 = 原型稿 index.html（番剧周历）：横向海报胶片，页头一格插画，另有纵向布局。
-// 横向布局保留日期章选天（窄屏）和每周一行胶片（宽屏）；纵向布局一次展开七天。
-// 数据流与旧版一致：
-// 7 天缓存窗口 + 刷新绕过缓存；追番角标常驻（不依赖 hover），乐观更新后由 tracksSync 校正。
-
-// 周历数据信 7 天的缓存窗口——跟服务端自己的 7 天缓存一致（本季内 BGM 会补番，往期快照也靠它续写）。BGM 是外部接口，
-// 缓存没过期就没必要发请求（唯一主动绕过缓存的入口是「刷新」按钮）。
+// 与服务端使用相同有效期；本地命中还须检查原始更新时间，避免两层缓存叠加
 const CALENDAR_CACHE_KEY = 'calendar'
 const CALENDAR_TTL = 7 * 24 * 60 * 60_000
 
@@ -42,29 +36,8 @@ function readCalendarLayout(): CalendarLayout {
   }
 }
 
-const SEASON_KANJI = ['冬', '春', '夏', '秋']
-
 // 搜索比对忽略大小写、空格和常见标点，「Re:从零」「re 从零」都能命中
 const normalizeTitle = (s: string): string => s.toLowerCase().replace(/[\s·・:：!！?？,，.。'"「」『』《》\-_~～]/g, '')
-
-function todayBgmId(): number {
-  const d = new Date().getDay() // 0=周日..6=周六
-  return d === 0 ? 7 : d
-}
-
-// 本周（含今天的自然周）周一到周日的月/日 —— 日期章上的手写数字。
-function weekDates(): Record<number, { m: number; d: number }> {
-  const now = new Date()
-  const monday = new Date(now)
-  monday.setDate(now.getDate() - ((now.getDay() + 6) % 7))
-  const out: Record<number, { m: number; d: number }> = {}
-  for (let i = 1; i <= 7; i++) {
-    const dt = new Date(monday)
-    dt.setDate(monday.getDate() + (i - 1))
-    out[i] = { m: dt.getMonth() + 1, d: dt.getDate() }
-  }
-  return out
-}
 
 // Windows 上原生 overflow-x 容器左键拖拽不滚动（会变成文本/元素选区），右键拖拽又因为
 // scroll-snap 冲过头 —— 这里用 pointer 事件接管左键拖拽，直接改 scrollLeft，两侧都跟手，
@@ -328,7 +301,25 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [selectedDay, setSelectedDay] = useState(todayBgmId)
+  const [{ today: todayId, start }, setWeek] = useState(() => calendarWeek(new Date().getTime()))
+  const [selectedDay, setSelectedDay] = useState(todayId)
+  useEffect(() => {
+    const now = new Date().getTime()
+    const next = 86_400_000 - (now + 8 * 3_600_000) % 86_400_000
+    const update = () => {
+      const week = calendarWeek(new Date().getTime())
+      if (week.today !== todayId || week.start !== start) {
+        setWeek(week)
+        setSelectedDay(week.today)
+      }
+    }
+    const timer = window.setTimeout(update, next + 100)
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [todayId, start])
   const track = useTrackToggle()
   const sourceWatch = useSourceWatch(setError)
   const posterWatch: PosterWatch = {
@@ -337,11 +328,9 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
     locating: sourceWatch.locating,
     onContinue: (t, source, mode, rebind) => sourceWatch.continueWatch(sourceById(source), t, mode, rebind),
   }
-  const dates = useMemo(weekDates, [])
-  const todayId = useMemo(todayBgmId, [])
-  // 默认保留截图里的横向布局；「纵向」是同一份数据的第二种浏览方式，选择会记住。
-  const [layoutMode, setLayoutMode] = useState<CalendarLayout>(readCalendarLayout)
+  const [desktopLayout, setDesktopLayout] = useState<CalendarLayout>(readCalendarLayout)
   const wide = useIsWide()
+  const layoutMode = wide ? desktopLayout : 'vertical'
   const legacySprite = useSpriteStyle() === 'old'
   const book = useSketchbook(todayId, !!result)
 
@@ -362,11 +351,11 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(CALENDAR_LAYOUT_KEY, layoutMode)
+      window.localStorage.setItem(CALENDAR_LAYOUT_KEY, desktopLayout)
     } catch {
       // 存储不可用时不影响本次切换。
     }
-  }, [layoutMode])
+  }, [desktopLayout])
   const load = (force = false): void => {
     if (force) setRefreshing(true)
     else if (!result) setLoading(true)
@@ -385,7 +374,7 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
 
   useEffect(() => {
     const cached = cacheGet<CalendarResult>(CALENDAR_CACHE_KEY, CALENDAR_TTL)
-    if (cached) {
+    if (cached && Date.now() - cached.updatedAt < CALENDAR_TTL) {
       setResult(cached)
       setLoading(false)
       return
@@ -394,22 +383,14 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
   }, [])
 
   const [query, setQuery] = useState('')
-  const [recentSeasons, setRecentSeasons] = useState<SeasonSummary[]>([])
-  useEffect(() => {
-    let live = true
-    fetchSeasons()
-      .then((list) => live && setRecentSeasons(list.filter((x) => !x.current).slice(0, 2)))
-      // 季度条只是快捷入口，拿不到时「更多往期」照样能进往期页，不必打断周历
-      .catch((e: Error) => console.error('[calendar] 往期季度列表获取失败', e))
-    return () => { live = false }
-  }, [])
-
   const mineOnly = onlyMine && track.canTrack
   const needle = normalizeTitle(query)
   const searching = needle.length > 0
+  const waiting = mineOnly && !track.ready
+  const ordered = useMemo(() => result && arrangeWeek(result.data, start), [result, start])
   const days = useMemo(
     () =>
-      result?.data.map((d) => ({
+      ordered?.map((d) => ({
         ...d,
         items: d.items.filter(
           (i) =>
@@ -417,131 +398,142 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
             (!needle || normalizeTitle(i.name_cn).includes(needle) || normalizeTitle(i.name).includes(needle)),
         ),
       })),
-    [result, mineOnly, track.tracked, needle],
+    [ordered, mineOnly, track.tracked, needle],
   )
-  const hitDays = searching ? (days ?? []).filter((d) => d.items.length > 0) : []
-  const selected = days?.find((d) => d.id === selectedDay)
-  const range = result
-    ? `${dates[1].m}/${dates[1].d} – ${dates[7].m}/${dates[7].d}`
-    : ''
+  const visible = (days ?? []).filter(day => !searching || day.items.length)
+  visible.sort(
+    (a, b) => (a.id - todayId + 7) % 7 - (b.id - todayId + 7) % 7,
+  )
+  const active = visible.find(day => day.id === selectedDay) ?? visible[0]
+  const nav = useRef<HTMLElement>(null)
+  const anchor = useRef<{ id: number; top: number } | null>(null)
+  const section = (id: number) => document.getElementById('day-sec-' + id)
+  const changeScope = (mine: boolean, id = active?.id) => {
+    const heading = id && section(id)
+    if (id && heading) anchor.current = { id, top: heading.getBoundingClientRect().top }
+    setOnlyMine(mine)
+  }
+  useLayoutEffect(() => {
+    if (waiting || !anchor.current) return
+    const { id, top } = anchor.current
+    anchor.current = null
+    const target = section(id)
+    if (!target) return
+    // 长分区缩成空态后，原滚动深度可能已经落在下一天
+    const limit = (nav.current?.getBoundingClientRect().bottom ?? 0) + 8
+    const nextTop = top + target.offsetHeight <= limit ? limit : top
+    window.scrollBy({ top: target.getBoundingClientRect().top - nextTop, behavior: 'instant' })
+  }, [mineOnly, waiting])
+  useLayoutEffect(() => {
+    const toolbar = nav.current
+    const header = document.querySelector<HTMLElement>(wide ? '.spine' : '.m-top')
+    if (!toolbar || !header) return
+    const container = toolbar.parentElement
+    let top = 0
+    const follow = () => {
+      const rect = toolbar.getBoundingClientRect()
+      toolbar.classList.toggle('is-pinned', rect.top <= top + 0.5)
+      const line = rect.bottom + 30
+      const passed = Array.from(document.querySelectorAll<HTMLElement>('.week-stage .day-sec'))
+        .filter(el => el.getBoundingClientRect().top <= line)
+      const last = passed.at(-1)
+      if (last) setSelectedDay(Number(last.id.slice(8)))
+    }
+    // 顶栏随窗口宽度和字体变化，吸顶背景与日期跳转共用实际高度
+    const measure = () => {
+      top = header.getBoundingClientRect().height
+      toolbar.style.top = top + 'px'
+      container?.style.setProperty('--week-offset', (top + toolbar.offsetHeight + 10) + 'px')
+      follow()
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(header)
+    observer.observe(toolbar)
+    measure()
+    window.addEventListener('scroll', follow, { passive: true })
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('scroll', follow)
+      container?.style.removeProperty('--week-offset')
+    }
+  }, [wide])
+  const goDay = (id: number) => {
+    if (!visible.some(day => day.id === id)) return
+    setSelectedDay(id)
+    section(id)?.scrollIntoView({ block: 'start', behavior: 'instant' })
+  }
+  const stale = result && Date.now() - result.updatedAt >= CALENDAR_TTL
 
-  const renderDaySection = (day: CalendarWeekday, vertical = false): JSX.Element => (
+  const renderDaySection = (day: typeof visible[number], vertical = false): JSX.Element => (
     <section key={day.id} id={`day-sec-${day.id}`} className="day-sec">
-      <DayHead day={day} date={dates[day.id]} today={day.id === todayId} />
-      <FilmRow label={`${day.label}在播番剧`} itemCount={day.items.length} vertical={vertical}>
+      <DayHead day={day} today={day.id === todayId} />
+      {mineOnly && !day.items.length ? (
+        <div className="week-empty">
+          {WEEKDAY_NAMES[day.id]}没有追的番
+          <button className="btn btn-sm" onClick={() => {
+            setSelectedDay(day.id)
+            changeScope(false, day.id)
+          }}>看当天全部</button>
+        </div>
+      ) : <FilmRow label={`${day.label}在播番剧`} itemCount={day.items.length} vertical={vertical}>
         <DayFilm
           day={day}
           canTrack={track.canTrack}
           tracked={track.tracked}
           onToggle={track.toggle}
-          mineOnly={mineOnly}
+          showTime
           watch={posterWatch}
         />
-      </FilmRow>
+      </FilmRow>}
     </section>
+  )
+
+  const searchField = (
+    <div className="week-search">
+      <div className="field-row calendar-search">
+        <Ic name="search" cls="ic ic-sm calendar-search-ic" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+          placeholder={wide ? '搜索本季番名' : '搜索本季'}
+          aria-label="在本季周历里搜索番名"
+          enterKeyHint="search"
+        />
+        {searching && (
+          <button type="button" className="calendar-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}>
+            <Ic name="x" cls="ic ic-sm" />
+          </button>
+        )}
+      </div>
+    </div>
   )
 
   return (
     <>
-      <header className="sketch-hero">
-        <div className="spread sketch-hero-body">
-          <div className="calendar-heading">
-            <div className="calendar-title-row">
-            <h1 className="title-sketch" style={{ fontSize: 34 }}>
-              番剧周历
-            </h1>
-            </div>
-            <nav className="calendar-seasons" aria-label="切换季度">
-              <span className="hist-chip on" aria-current="page">本季</span>
-              {recentSeasons.map((x) => (
-                <button key={x.key} type="button" className="hist-chip" onClick={() => navigate('history', `s=${encodeURIComponent(x.key)}`)}>
-                  {x.year} {SEASON_KANJI[x.q]}
-                </button>
-              ))}
-              <button type="button" className="hist-chip calendar-seasons-more" onClick={() => navigate('history')}>
-                更多往期 <span aria-hidden="true">›</span>
+      <header className="sketch-hero week-hero">
+        <div className="week-tools">
+          <h1 className="title-sketch">番剧周历</h1>
+          <button className="week-history" onClick={() => navigate('history')}>往期 ›</button>
+          {wide && <div role="group" aria-label="浏览方式" className="week-layout">
+            {(['horizontal', 'vertical'] as const).map(mode => (
+              <button key={mode} aria-pressed={layoutMode === mode} onClick={() => setDesktopLayout(mode)}>
+                {mode === 'horizontal' ? '横向' : '纵向'}
               </button>
-            </nav>
-            <p className="muted small mt8">
-              {range && (
-                <>
-                  本季 · {range} · {layoutMode === 'vertical' ? '查看整周排片' : '按日期浏览'}
-                </>
-              )}
-              {result && (
-                <>
-                  {' '}
-                  <span className="faint">
-                    （{result.fromCache ? '缓存' : '刚拉取'}：{formatRelTime(result.updatedAt)}）
-                  </span>
-                </>
-              )}
-            </p>
-          </div>
-          <div className="row calendar-actions">
-            <div className="seg calendar-layout-toggle" role="group" aria-label="浏览方式">
-              <button
-                type="button"
-                className={layoutMode === 'horizontal' ? 'on' : ''}
-                aria-pressed={layoutMode === 'horizontal'}
-                onClick={() => setLayoutMode('horizontal')}
-              >
-                横向
-              </button>
-              <button
-                type="button"
-                className={layoutMode === 'vertical' ? 'on' : ''}
-                aria-pressed={layoutMode === 'vertical'}
-                onClick={() => setLayoutMode('vertical')}
-              >
-                纵向
-              </button>
-            </div>
-            {track.canTrack && (
-              <button
-                type="button"
-                className={`btn btn-sm${onlyMine ? ' btn-primary' : ''}`}
-                aria-pressed={onlyMine}
-                onClick={() => setOnlyMine((v) => !v)}
-              >
-                <span style={{ display: 'inline-grid' }}>
-                  <span style={{ gridArea: '1/1', visibility: onlyMine ? 'hidden' : 'visible' }}>隐藏没追的</span>
-                  <span style={{ gridArea: '1/1', visibility: onlyMine ? 'visible' : 'hidden' }}>显示全部</span>
-                </span>
-              </button>
-            )}
-            <button
-              className="icon-btn"
-              onClick={() => load(true)}
-              disabled={refreshing}
-              title="刷新周历（绕过缓存）"
-              aria-label="刷新周历"
-            >
-              <Ic name="refresh" cls={refreshing ? 'ic animate-spin' : 'ic'} />
-            </button>
-              <button
-                className="btn btn-sm"
-                type="button"
-                onClick={() => {
-                  if (layoutMode === 'vertical' || wide) {
-                    document.getElementById(`day-sec-${todayId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                  } else {
-                    setSelectedDay(todayId)
-                  }
-                  toast('已回到今天')
-                }}
-              >
-                <Ic name="calendar" cls="ic ic-sm" />
-                回到今天
-              </button>
-          </div>
+            ))}
+          </div>}
+          <button onClick={() => load(true)} disabled={refreshing} aria-label="刷新周历">
+            <Ic name="refresh" cls={refreshing ? 'ic animate-spin' : 'ic'} />
+          </button>
         </div>
+        {wide && searchField}
         {!legacySprite && <SketchSheet
           src="/assets/pop/calendar.webp"
           className="sketch-hero-art"
           paint={book.paint}
           sheetRef={book.heroRef}
-          sign={book.paint >= 1 ? `${dates[todayId]?.m}.${dates[todayId]?.d} 紗霧` : undefined}
+          sign={book.paint >= 1 ? '紗霧' : undefined}
         />}
       </header>
 
@@ -553,25 +545,34 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
         </p>
       )}
 
-      <div className="field-row calendar-search mt16">
-        <Ic name="search" cls="ic ic-sm calendar-search-ic" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
-          placeholder="在本季里找番名"
-          aria-label="在本季周历里搜索番名"
-          enterKeyHint="search"
-        />
-        {searching && (
-          <button type="button" className="calendar-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}>
-            <Ic name="x" cls="ic ic-sm" />
-          </button>
-        )}
-      </div>
+      {result && (stale || result.scheduleWarning) && (
+        <p role="status" className="muted">{result.scheduleWarning || '周历已超过一周未更新，排片可能有变'}</p>
+      )}
+      <nav className="week-nav" ref={nav} aria-label="本季放送">
+        <div className="week-scope" role="radiogroup" aria-label="番剧范围">
+          {[false, true].map(mine => (
+            <label key={String(mine)}>
+              <input type="radio" name="week-scope" checked={mineOnly === mine}
+                disabled={mine && !track.canTrack} onChange={() => changeScope(mine)} />
+              <span>{mine ? '我的' : '全部'}</span>
+            </label>
+          ))}
+        </div>
+        {!wide && searchField}
+        <div className="week-dates">
+          {days?.map(day => (
+            <button key={day.id} className={`dstamp${active?.id === day.id ? ' on' : ''}${todayId === day.id ? ' today' : ''}`}
+              aria-controls={(!waiting && (!searching || day.items.length)) ? `day-sec-${day.id}` : undefined}
+              aria-pressed={active?.id === day.id} aria-current={day.id === todayId ? 'date' : undefined}
+              aria-label={`${WEEKDAY_NAMES[day.id]}${day.id === todayId ? '今天' : ''}${waiting ? '' : ' ' + day.items.length + '部'}`}
+              disabled={waiting || (searching && !day.items.length)} onClick={() => goDay(day.id)}>
+              {WEEKDAY_NAMES[day.id]}
+            </button>
+          ))}
+        </div>
+      </nav>
 
-      {searching && result && hitDays.length === 0 && (
+      {!waiting && searching && result && !visible.length && (
         <div className="calendar-search-empty">
           <p className="muted">本季{mineOnly ? '追的番里' : ''}没有「{query.trim()}」</p>
           <button type="button" className="btn btn-sm btn-primary" onClick={openFindAnime}>
@@ -581,51 +582,13 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
         </div>
       )}
 
-      {searching ? (
-        <div className="calendar-stage mt16 layout-vertical">
+      {waiting ? (!track.error && <p role="status">正在读取追番…</p>) : (
+        <div className={`calendar-stage week-stage layout-${layoutMode}`}>
+          {legacySprite && <LegacyCalendarRig layout={layoutMode} wide={wide} />}
           <div className="calendar-content">
-            <div className="calendar-vertical-view">{hitDays.map((day) => renderDaySection(day, true))}</div>
+            {visible.map(day => renderDaySection(day, layoutMode === 'vertical'))}
           </div>
         </div>
-      ) : (
-      <div className={`calendar-stage mt16 layout-${layoutMode}`}>
-        {legacySprite && <LegacyCalendarRig layout={layoutMode} wide={wide} />}
-        <div className="calendar-content">
-          {layoutMode === 'vertical' ? (
-            <div className="calendar-vertical-view">
-              {days?.map((day) => renderDaySection(day, true))}
-            </div>
-          ) : wide ? (
-            // 宽屏横向布局：每个星期独占一行，卡片可继续向右拖动，不让立绘把内容截断。
-            days?.map((day) => renderDaySection(day))
-          ) : (
-            <>
-              <DateStrip>
-                {days?.map((day) => (
-                  <button
-                    key={day.id}
-                    type="button"
-                    className={`dstamp${day.id === selectedDay ? ' on' : ''}${day.id === todayId ? ' today' : ''}`}
-                    onClick={() => setSelectedDay(day.id)}
-                    title={`${day.label} · ${day.items.length} 部`}
-                  >
-                    <span className="dw">{day.label}</span>
-                    <span className="dnum">{dates[day.id]?.d ?? ''}</span>
-                    <span className="dc">{day.items.length} 部</span>
-                    {day.id === todayId && (
-                      <svg className="clip-today" aria-hidden="true">
-                        <use href="#i-clip" />
-                      </svg>
-                    )}
-                  </button>
-                ))}
-              </DateStrip>
-
-              {selected && renderDaySection(selected)}
-            </>
-          )}
-        </div>
-      </div>
       )}
 
       {!legacySprite && <button
@@ -640,7 +603,7 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
           paper="polaroid"
           paint={book.paint}
           sheetRef={book.dockRef}
-          sign={book.paint >= 1 ? `${dates[todayId]?.m}.${dates[todayId]?.d} 紗霧` : book.dayLabel ? `画到${book.dayLabel}…` : undefined}
+          sign={book.paint >= 1 ? '紗霧' : book.dayLabel ? `画到${book.dayLabel}…` : undefined}
         >
           <Ic name="arrow-up-to-line" cls="ic sketch-dock-arrow" />
         </SketchSheet>
@@ -732,42 +695,22 @@ export function FilmRow({
   )
 }
 
-function DateStrip({ children }: { children: React.ReactNode }): JSX.Element {
-  const ref = useRef<HTMLDivElement>(null)
-  const drag = useDragScroll(ref)
-  return (
-    <div
-      className="date-strip"
-      role="tablist"
-      aria-label="选择日期"
-      ref={ref}
-      onPointerDown={drag.onPointerDown}
-      onPointerMove={drag.onPointerMove}
-      onPointerUp={drag.onPointerUp}
-      onPointerCancel={drag.onPointerUp}
-      onClickCapture={drag.onClickCapture}
-    >
-      {children}
-    </div>
-  )
-}
-
 // ── 日节头（缎带 + 日期 + 部数），整周纵览与手机选天共用 ────────────────────────
-function DayHead({ day, date, today }: { day: { id: number; label: string; items: CalendarItem[] }; date: { m: number; d: number }; today: boolean }): JSX.Element {
+function DayHead({ day, today }: { day: { id: number; label: string; items: CalendarItem[] }; today: boolean }): JSX.Element {
   return (
     <div className="day-head">
       <span className={`ribbon${today ? ' sakura' : ''}`}>
         {today ? (
           <>
             <Ic name="star" cls="ic ic-sm" />
-            今天
+            今天 · {WEEKDAY_NAMES[day.id]}
           </>
         ) : (
           day.label
         )}
       </span>
       <span className="font-hand muted">
-        {date.m}/{date.d} · {day.items.length} 部在播
+        {day.items.length} 部
       </span>
       <hr className="hr-dash" />
       <span className="sparkle">✦</span>
@@ -781,13 +724,15 @@ export function DayFilm({
   tracked,
   onToggle,
   mineOnly,
+  showTime,
   watch,
   season,
 }: {
-  day: { id: number; items: CalendarItem[] }
+  day: { id: number; items: Airing[] }
   canTrack: boolean
   tracked: Set<number>
   onToggle: (item: CalendarItem, weekday: number) => void
+  showTime?: boolean
   mineOnly?: boolean
   watch?: PosterWatch
   season?: string
@@ -802,6 +747,7 @@ export function DayFilm({
         <Poster
           key={item.id}
           item={item}
+          broadcast={showTime ? item : undefined}
           weekday={day.id}
           canTrack={canTrack}
           tracked={tracked.has(item.id)}
@@ -851,6 +797,7 @@ export function Poster({
   coverScope,
   onCoverPreview,
   located,
+  broadcast,
   deferCover,
 }: {
   item: CalendarItem
@@ -868,6 +815,7 @@ export function Poster({
   coverScope?: string
   onCoverPreview?: (trigger: HTMLButtonElement) => void
   located?: boolean
+  broadcast?: Airing
   deferCover?: boolean
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
@@ -912,7 +860,11 @@ export function Poster({
         <button type="button" className="poster-title poster-details-link" title="查看作品简介" aria-label={`查看 ${displayTitle} 的简介`} onClick={onDetails}>{displayTitle}</button>
       ) : <div className="poster-title" title={displayTitle}>{displayTitle}</div>}
       <div className="poster-info">
-        {meta
+        {broadcast ? (
+          <span className={broadcast.time ? 'week-time' : 'week-time unknown'}>
+            {broadcast.time ? (broadcast.nextDay ? '次日 ' : '预计 ') + broadcast.time : '时间待定'}
+          </span>
+        ) : meta
           ? <span className="poster-ep catalog-meta">{meta.map(field => <span key={field}>{field}</span>)}</span>
           : <span className="poster-ep">{item.episodes > 0 ? `全 ${item.episodes} 集` : '连载中'}</span>}
         {!onRelated && download}
@@ -950,14 +902,4 @@ export function Poster({
       )}
     </article>
   )
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────────────
-function formatRelTime(ts: number): string {
-  const diff = Date.now() - ts
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  const d = new Date(ts)
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }

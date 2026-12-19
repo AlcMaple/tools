@@ -706,47 +706,164 @@ input[type='checkbox'] { accent-color: var(--teal-mid); width: 16px; height: 16p
 .stamp.pop { animation: stamp-in .45s var(--ease-stick); }
 
 /* ---------- 周历：日期章胶带条 + 单日胶片 ---------- */
-.date-strip {
-  display: flex;
-  gap: 12px;
-  overflow-x: auto;
-  /* 顶部留出回形针的高度：横向滚动容器会同时裁掉溢出的纵向内容 */
-  padding: 16px 2px 16px;
-  cursor: grab;
-  touch-action: pan-y;
-  user-select: none;
+body[data-page='calendar'] .sheet { padding-top: 12px; }
+.sketch-hero.week-hero {
+  display: grid;
+  gap: 10px;
+  min-height: 130px;
+  padding: 6px 240px 12px 0;
+  margin: 0;
+  align-content: center;
 }
-.date-strip:active { cursor: grabbing; }
-.dstamp {
-  flex: none;
-  width: 84px;
-  /* 正方形日期章：宽高锁定 1:1，内容垂直居中（日期数字类名用 dnum，
-     不能叫 dd —— 会撞上全局下拉面板 .dd 的 display:none，数字直接消失） */
-  aspect-ratio: 1 / 1;
-  padding: 6px;
+.week-hero .sketch-hero-art { width: 164px; height: 91px; right: 26px; bottom: 24px; }
+body[data-page='calendar'] .agent-intro { display: none; }
+@media (min-width: 961px) {
+  body[data-page='calendar'] .sheet { padding-right: 112px; padding-left: clamp(42px, calc(100vw - 1234px), 112px); }
+
+  body[data-page='calendar'] .sketch-dock { right: 14px; }
+  body[data-page='calendar'] .sketch-dock .sketch-sheet { width: 82px; height: 100px; }
+}
+.week-tools, .week-search, .week-layout, .week-nav, .week-scope, .week-empty {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
-  border: 1.5px solid var(--line);
-  border-radius: 14px;
-  background: var(--card);
+}
+.week-tools, .week-search { gap: 12px; }
+.week-tools h1 { font-size: 28px; margin: 0; }
+.week-tools button, .week-nav button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  padding: 0;
   color: var(--ink-sub);
   font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
   cursor: pointer;
-  position: relative;
-  transition: border-color .2s, background-color .2s, color .2s, transform .2s var(--ease-stick);
 }
-@media (hover: hover) { .dstamp:hover { transform: translateY(-2px); } }
-.dstamp .dw { font-size: 12px; }
-.dstamp .dnum { font-family: var(--font-hand); font-size: 26px; line-height: 1.1; color: var(--ink); }
-.dstamp .dc { font-size: 10.5px; color: var(--ink-faint); }
-.dstamp.on { border-color: var(--teal-line); background: var(--teal-wash); color: var(--teal); }
-.dstamp.on .dnum { color: var(--teal); }
-.dstamp.today { border-color: var(--sakura); }
-.dstamp.today .dnum { background-image: linear-gradient(104deg, transparent 2%, var(--gold-hl) 8%, var(--gold-hl) 92%, transparent 98%); background-repeat: no-repeat; background-size: 100% 52%; background-position: 0 70%; }
-.dstamp .clip-today { position: absolute; top: -13px; right: -4px; width: 14px; height: 30px; color: var(--sakura); transform: rotate(12deg); }
+.week-tools .week-history, .week-layout [aria-pressed=true] { color: var(--teal); }
+.week-layout { margin-left: auto; }
+.week-layout [aria-pressed=true] {
+  text-decoration: underline 3px var(--teal-line);
+  text-underline-offset: 6px;
+}
+.week-search .calendar-search { flex: 1; max-width: none; min-width: 0; }
+.week-search .calendar-search-clear { width: 44px; height: 44px; right: 0; }
+.week-nav {
+  position: sticky;
+  top: 54px;
+  z-index: 12;
+  justify-content: center;
+  padding: 8px 0;
+  gap: 18px;
+  border-bottom: 1px dashed var(--line);
+}
+/* 只把纸面和分隔线延伸到两侧，避免 100vw 把滚动条宽度算进布局 */
+.week-nav.is-pinned::before, .week-nav.is-pinned::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--paper);
+  box-shadow: 0 0 0 100vw var(--paper);
+  clip-path: inset(0 -100vw);
+}
+.week-nav.is-pinned::after {
+  inset: auto 0 -1px;
+  height: 1px;
+  background: var(--line);
+  box-shadow: 0 0 0 100vw var(--line);
+}
+.week-nav.is-pinned { border-color: transparent; }
+@media (min-width: 961px) {
+  .week-scope { flex: none; }
+}
+.week-scope { border-radius: var(--r-pill); padding: 3px; background: var(--teal-wash); }
+.week-scope label { position: relative; }
+.week-scope input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+.week-scope span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  width: 74px;
+  min-height: 44px;
+  font-weight: 600;
+  font-size: 15px;
+}
+.week-scope span::before { position: absolute; left: 5px; content: '✓'; margin-right: 4px; visibility: hidden; }
+.week-scope input:checked + span { background: var(--card); box-shadow: var(--shadow-1); color: var(--teal); }
+.week-scope input:checked + span::before { visibility: visible; }
+.week-scope input:focus-visible + span { outline: 2px solid var(--teal); }
+.week-scope input:disabled + span, .week-nav button:disabled { opacity: .5; cursor: default; }
+.week-dates { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: 1; max-width: 510px; gap: 4px; }
+.week-dates .dstamp { position: relative; border-radius: 12px; min-width: 0; color: var(--ink); }
+.week-dates .on { background: var(--teal); color: white; }
+.week-dates .today::after {
+  position: absolute;
+  bottom: 3px;
+  content: '';
+  background: var(--sakura);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.week-dates .today.on::after { background: var(--sakura-mid); }
+.week-stage .day-sec { scroll-margin-top: var(--week-offset, 132px); }
+.week-stage .day-sec:last-child:not(:only-child) { min-height: calc(100vh - 220px); }
+.week-stage .day-head { margin: 12px 0 6px; }
+.week-stage .ribbon { margin-right: 14px; }
+.week-stage .film-count { display: none; }
+.week-stage .poster { transform: none; min-width: 0; }
+.week-stage .poster-title { font-size: 15px; overflow-wrap: anywhere; height: 2.7em; }
+.week-time { white-space: nowrap; padding-left: 3px; font-size: 15px; font-weight: 700; color: var(--teal); font-variant-numeric: tabular-nums; line-height: 24px; }
+.week-time.unknown { font-size: 14px; font-weight: 400; color: var(--ink-sub); }
+.week-stage .poster-watch .btn { white-space: nowrap; }
+.week-stage .poster-watch .btn-ghost { flex: none; width: max-content; }
+.week-stage .poster-info { min-height: 32px; }
+.week-stage .download-entry, .week-stage .poster-watch .btn-ghost { background: transparent; color: var(--ink-sub); border-color: transparent; box-shadow: none; }
+.week-empty { gap: 12px; min-height: 90px; justify-content: center; }
+@media (max-width: 960px) {
+  body[data-page='calendar'] .sheet { padding-top: 4px; }
+  .sketch-hero.week-hero { min-height: 0; padding: 0; gap: 6px; }
+  .week-tools { gap: 4px; }
+  .week-tools .week-history { margin-left: auto; }
+  .m-bm:has(.m-bm-find) { gap: 3px; padding-left: 7px; }
+  .m-bm-back { flex: none; width: 44px; }
+  .m-bm-back .back-to-top { justify-content: center; box-shadow: none; }
+  .m-bm:has(.m-bm-find) .m-bm-open { padding-inline: 10px; }
+  .m-bm .m-bm-find { margin-left: auto; gap: 5px; min-height: 44px; padding: 0 5px; font-size: 14px; color: var(--teal); white-space: nowrap; flex: none; }
+  @media (max-width: 359px) {
+    .m-bm:has(.m-bm-find) .m-bm-cur .ic { display: none; }
+    .m-bm:has(.m-bm-find) .m-bm-open { padding-inline: 8px; }
+  }
+  .week-tools h1 { font-size: 23px; }
+  .week-scope span { width: 68px; }
+  .week-nav {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 12px;
+    padding: 6px 0;
+  }
+  .week-nav .week-search { min-width: 0; }
+  .week-nav .calendar-search > input { min-width: 0; }
+  .week-nav .calendar-search > input:placeholder-shown { padding-right: 6px; }
+  .week-dates { grid-column: 1 / -1; width: 100%; max-width: none; gap: 2px; }
+  .week-stage .film { padding-top: 4px; }
+  .week-stage .poster { gap: 3px; }
+  .week-stage .poster-info { min-height: 44px; }
+  .week-stage .download-entry { padding-inline: 2px; }
+  .week-stage .week-time { font-size: 14px; }
+  .week-stage .day-head { margin: 8px 0 4px; gap: 8px; }
+  .week-stage .poster-watch .btn { padding-inline: 3px; gap: 3px; }
+  .week-stage .poster-watch .btn-ghost { min-width: 44px; }
+  .week-stage .poster-watch .btn:only-child { flex: none; padding-inline: 8px; }
+  .week-stage .poster-watch .btn, .week-stage .download-entry, .week-empty .btn { min-height: 44px; }
+  .calendar-search > input { min-height: 44px; font-size: 16px; }
+}
 
 .day-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
 .day-head .hr-dash { flex: 1; min-width: 30px; }
@@ -788,14 +905,6 @@ input[type='checkbox'] { accent-color: var(--teal-mid); width: 16px; height: 16p
   }
 }
 
-/* 周历排布切换：分段按钮比两个散落按钮更像手帐里的小标签。 */
-.calendar-heading { width: 100%; min-width: 0; }
-.calendar-title-row { display: flex; align-items: center; gap: 20px; }
-.calendar-seasons { display: flex; gap: 8px; margin-top: 10px; overflow-x: auto; padding-bottom: 2px; }
-.calendar-seasons > .hist-chip { flex: none; align-items: center; min-height: 34px; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
-.calendar-seasons > .hist-chip.on { cursor: default; }
-.calendar-seasons-more { color: var(--teal); border-style: dashed; }
-.calendar-search { max-width: 420px; }
 .calendar-search > input { padding-left: 36px; padding-right: 40px; }
 .calendar-search-ic { position: absolute; left: 12px; color: var(--ink-faint); pointer-events: none; }
 .calendar-search-clear {
@@ -814,20 +923,6 @@ input[type='checkbox'] { accent-color: var(--teal-mid); width: 16px; height: 16p
 }
 @media (hover: hover) { .calendar-search-clear:hover { background: var(--teal-wash); } }
 .calendar-search-empty { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
-.row.calendar-actions { flex-wrap: wrap; justify-content: flex-start; gap: 10px; }
-.calendar-layout-toggle { flex: none; }
-.calendar-layout-toggle > button { white-space: nowrap; }
-.calendar-actions > .btn { white-space: nowrap; }
-
-@media (max-width: 640px) {
-  .calendar-layout-toggle { min-height: 44px; }
-  .calendar-actions > .icon-btn { width: 44px; height: 44px; }
-  .calendar-actions > .btn { min-height: 44px; }
-  .calendar-search { max-width: none; }
-  .calendar-search > input { min-height: 44px; font-size: 16px; }
-  .calendar-seasons > .hist-chip { min-height: 40px; }
-}
-
 /* 胶片条：整版翻页 —— 海报宽度由「一屏放几张」反推（容器宽 ÷ 列数），
    所以任何时候右缘都停在一张完整卡片上，不会切出半张、也就不用再拿渐隐去糊它 */
 .film {
@@ -2675,8 +2770,8 @@ body[data-auth='out'] .nag { display: none; }
 body[data-auth='out'] .track-btn { display: none; }
 
 /* ---------- 装饰性横滑/定高列表：隐藏滚动条（内容照常滚） ---------- */
-.date-strip, .film, #addList { scrollbar-width: none; -ms-overflow-style: none; }
-.date-strip::-webkit-scrollbar, .film::-webkit-scrollbar, #addList::-webkit-scrollbar { display: none; }
+.film, #addList { scrollbar-width: none; -ms-overflow-style: none; }
+.film::-webkit-scrollbar, #addList::-webkit-scrollbar { display: none; }
 #addList { height: 100%; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 6px; }
 /* 加番弹窗的结果区定高：搜索前 / 搜索中 / 有结果 / 无结果，窗口大小都不变 */
 .add-pane { height: 300px; display: flex; flex-direction: column; }

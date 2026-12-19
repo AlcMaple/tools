@@ -1,10 +1,9 @@
-// 从 app 的 src/main/bgm/calendar.ts 拷来 —— 解析逻辑（parseCalendar）原样保留，只换传输层
-// （Electron net → fetch）。app 那边一行不动。
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../data-dir'
 import { fetchJson } from '../http'
-import { recordSeason } from './calendar-history'
+import { applySchedule } from './schedule'
+import { recordSeason, seasonKeyOf } from './calendar-history'
 
 const CALENDAR_URL = 'https://api.bgm.tv/calendar'
 
@@ -20,6 +19,7 @@ export interface CalendarItem {
   name_cn: string
   url: string
   cover: string
+  weekly?: { start: number; end?: number }
   airDate: string
   episodes: number
   score: number
@@ -95,11 +95,11 @@ function parseCalendar(raw: unknown): CalendarWeekday[] {
 // 本季内 BGM 会陆续补番、改星期，往期快照也靠这里的刷新续写，所以按周更新；强制刷新走 force。
 const TTL_MS = 7 * 24 * 60 * 60 * 1000
 
-type CacheEntry = { data: CalendarWeekday[]; at: number }
+type CacheEntry = { data: CalendarWeekday[]; at: number; scheduleWarning?: string }
 let cache: CacheEntry | null = null
 
 // 缓存落盘 —— 内存缓存跟进程同生死，而重启是家常便饭（每次上线都得重启一次），
-// 于是「14 天 TTL」实际是「14 天或到下次重启为止」，等于没有。落盘后重启也还在。
+// 于是「7 天 TTL」实际是「7 天或到下次重启为止」，等于没有。落盘后重启也还在。
 //
 // 写不进去就静默退回纯内存（serverless 只读盘 / 权限不对）—— 那边本来就有 HTTP
 // 边缘缓存兜底（见 index.ts 的 Cache-Control），不该为此让整个周历接口挂掉。
@@ -111,7 +111,7 @@ function readDisk(): CacheEntry | null {
     // 校验后再用 —— 手改坏 / 写了一半的文件不能当有效缓存，否则把坏数据当好的返回
     if (!Array.isArray(raw.data) || raw.data.length === 0) return null
     if (typeof raw.at !== 'number' || !Number.isFinite(raw.at)) return null
-    return { data: raw.data, at: raw.at }
+    return { data: raw.data, at: raw.at, scheduleWarning: raw.scheduleWarning }
   } catch {
     return null // 文件不存在 / 坏了 / 读不动 —— 当没缓存，下次 fetch 会重写
   }
@@ -132,6 +132,7 @@ function writeDisk(entry: CacheEntry): void {
 export interface CalendarResult {
   data: CalendarWeekday[]
   updatedAt: number
+  scheduleWarning?: string
   fromCache: boolean
 }
 
@@ -151,23 +152,48 @@ export async function getCalendar(force = false): Promise<CalendarResult> {
   }
 
   if (!force && cache && Date.now() - cache.at < TTL_MS) {
-    return { data: cache.data, updatedAt: cache.at, fromCache: true }
+    return { data: cache.data, updatedAt: cache.at, scheduleWarning: cache.scheduleWarning, fromCache: true }
   }
+  if (!refresh) refresh = refreshCalendar().finally(() => { refresh = undefined })
+  return refresh
+}
+
+let refresh: Promise<CalendarResult> | undefined
+
+async function refreshCalendar(): Promise<CalendarResult> {
   const raw = await fetchJson(CALENDAR_URL, { headers: BGM_HEADERS, timeoutMs: 10000 })
   const data = parseCalendar(raw)
   if (data.length > 0) {
-    cache = { data, at: Date.now() }
+    const at = Date.now()
+    const [year, month] = seasonKeyOf(at).split('-').map(Number)
+    const keys = [seasonKeyOf(at), seasonKeyOf(Date.UTC(year, month - 2, 15))]
+    const failed: string[] = []
+    const rows = await Promise.all(keys.map(async key => {
+      try {
+        const url = 'https://raw.githubusercontent.com/bangumi-data/bangumi-data/master/data/items/' + key.replace('-', '/') + '.json'
+        const list = await fetchJson(url, { timeoutMs: 8000 })
+        if (!Array.isArray(list) || !list.length) throw new Error('季度排期为空')
+        return list
+      } catch (error) {
+        console.warn('[calendar] 放送排期读取失败', key, error)
+        failed.push(key)
+        return []
+      }
+    }))
+    applySchedule(data, rows.flat())
+    const scheduleWarning = failed.length ? failed.join('、') + ' 放送时间更新失败' : undefined
+    cache = { data, at, scheduleWarning }
     writeDisk(cache)
     recordSeason(data, cache.at)
-    return { data, updatedAt: cache.at, fromCache: false }
+    return { data, updatedAt: cache.at, scheduleWarning: cache.scheduleWarning, fromCache: false }
   }
   // BGM 返回空数组 —— 有旧缓存就退回旧的（不抛，是 BGM 那边的问题），否则抛
-  if (cache) return { data: cache.data, updatedAt: cache.at, fromCache: true }
+  if (cache) return { data: cache.data, updatedAt: cache.at, scheduleWarning: '周历更新为空，显示上次排片', fromCache: true }
   throw new Error('BGM 周历为空且无缓存')
 }
 
 /**
- * 追番同步的旧数据回填视图。复用同一份 14 天落盘缓存，不额外请求 BGM；
+ * 追番同步的旧数据回填视图。复用同一份 7 天落盘缓存，不额外请求 BGM；
  * 若缓存过期，getCalendar 自己按既有规则刷新 / 回退。
  */
 export async function getCalendarMetadata(): Promise<Map<number, CalendarMetadata>> {

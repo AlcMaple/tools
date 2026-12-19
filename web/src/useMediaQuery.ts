@@ -18,7 +18,7 @@ export function useIsCompact(): boolean {
 }
 
 // 手帐骨架的分界线（书脊 ↔ 顶栏+底部标签 同一条）：≥961px 桌面态。
-// 周历横向布局在宽屏显示整周、窄屏保留日期章选天；另一种纵向布局由页面开关控制。
+// 周历始终展示整周，只有宽屏可选择每个分区的排版
 export function useIsWide(): boolean {
   const query = '(min-width: 961px)'
   const [match, setMatch] = useState(

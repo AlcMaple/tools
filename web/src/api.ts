@@ -13,6 +13,7 @@ export interface CalendarItem {
   name_cn: string
   url: string
   cover: string
+  weekly?: { start: number; end?: number }
   airDate: string
   episodes: number
   score: number
@@ -27,6 +28,7 @@ export interface CalendarWeekday {
 export interface CalendarResult {
   data: CalendarWeekday[]
   updatedAt: number
+  scheduleWarning?: string
   fromCache: boolean
 }
 

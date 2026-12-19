@@ -1,3 +1,4 @@
+import { useIsWide } from './useMediaQuery'
 import { ResetPasswordDialog } from './ResetPasswordDialog'
 import { openFeedback, feedbackApi } from './feedback'
 import type { FeedbackContext } from '../shared/feedback'
@@ -138,6 +139,8 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
   const [oauthError, setOauthError] = useState<string | null>(null)
   const [announcementArmed, setAnnouncementArmed] = useState(false)
   const [introComplete, setIntroComplete] = useState(false)
+  const wide = useIsWide()
+  const dockBack = route === 'calendar' && !wide
   const sheetRef = useRef<HTMLElement>(null)
   const prepareCatalogBackToTop = useRef<(() => void) | null>(null)
   const backToTop = (): void => {
@@ -423,7 +426,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
       </div>
 
       <div className="page-fabs">
-        <BackToTop onClick={backToTop} />
+        {!dockBack && <BackToTop onClick={backToTop} />}
         {FIND_FAB_ROUTES.has(route) && (
           <button type="button" className="m-find-fab" onClick={openFindAnime} aria-label="找番" title="找番">
             <Ic name="search" cls="ic" />
@@ -431,7 +434,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
         )}
       </div>
       {/* 移动端底部书签条 + 目录（桌面隐藏）：设计稿 docs/design-mockups/移动端导航-目录书签.html */}
-      <MobileDirectory route={route} feedbackUnread={feedbackUnread} />
+      <MobileDirectory route={route} feedbackUnread={feedbackUnread} onBack={dockBack ? backToTop : undefined} />
       <FindAnime onLogin={openLogin} />
 
       <AuthModal
@@ -521,10 +524,10 @@ const DIRECTORY: { route: Route; icon: SketchIconName; label: string }[] = [
 ]
 
 // 设计稿里浮钮只出现在列表类页面；播放、设置这类页面不挡内容
-const FIND_FAB_ROUTES = new Set<Route>(['calendar', 'catalog', 'history', 'tracks', 'community'])
+const FIND_FAB_ROUTES = new Set<Route>(['catalog', 'history', 'tracks', 'community'])
 
 // 入口都同样重要，不分主次：底部只留「现在在哪」，点开是全部入口一样大的目录
-function MobileDirectory({ route, feedbackUnread }: { route: Route; feedbackUnread: number }): JSX.Element {
+function MobileDirectory({ route, feedbackUnread, onBack }: { route: Route; feedbackUnread: number; onBack?: () => void }): JSX.Element {
   const [open, setOpen] = useState(false)
   const current = route === 'history' ? 'calendar' : route
   const here = DIRECTORY.find((d) => d.route === current) ?? (route === 'feedback' ? { route, icon: 'mail' as const, label: '反馈与建议' } : DIRECTORY[0])
@@ -569,11 +572,16 @@ function MobileDirectory({ route, feedbackUnread }: { route: Route; feedbackUnre
           <Ic name={here.icon} />
           {here.label}
         </button>
-        {!open && (
+        {!open && (route === 'calendar' ? (
+          <button type="button" className="m-bm-find" onClick={openFindAnime}>
+            <Ic name="search" />找番
+          </button>
+        ) : (
           <span className="m-bm-dots" aria-hidden="true">
             {DIRECTORY.map((d) => <i key={d.route} className={d.route === current ? 'on' : undefined} />)}
           </span>
-        )}
+        ))}
+        {onBack && !open && <span className="m-bm-back"><BackToTop onClick={onBack} /></span>}
         <button type="button" className="m-bm-open" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           <Ic name={open ? 'x' : 'folder'} />
           {open ? '合上' : '目录'}

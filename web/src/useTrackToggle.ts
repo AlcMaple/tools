@@ -11,6 +11,7 @@ import { loadTracks, runTrackMutation } from './tracksSync'
 // 已追集合复用 TracksPage 同一套「秒开缓存 + 后台校验」（tracksSync.ts），两页共享
 // 同一份 tracks:<username> 缓存，谁先加载过谁就替对方省一次请求。
 export function useTrackToggle(): {
+  ready: boolean
   canTrack: boolean
   tracked: Set<number>
   /** 已追番的完整记录，周历「继续看」按它的进度开播 */
@@ -24,10 +25,12 @@ export function useTrackToggle(): {
   const [tracksById, setTracksById] = useState<Map<number, Track>>(new Map())
   const [loadError, setLoadError] = useState<string | null>(null)
   const [writeError, setWriteError] = useState<string | null>(null)
+  const [loadedFor, setLoadedFor] = useState<number | null>(null)
   const pending = useRef(new Set<number>())
 
   useEffect(() => {
     if (!user) {
+      setLoadedFor(null)
       setTracked(new Set())
       setTracksById(new Map())
       setLoadError(null)
@@ -36,6 +39,7 @@ export function useTrackToggle(): {
     return loadTracks(
       user.username,
       (ts) => {
+        setLoadedFor(user.id)
         setTracked(new Set(ts.map((t) => t.bgmId)))
         setTracksById(new Map(ts.map((t) => [t.bgmId, t])))
       },
@@ -84,5 +88,5 @@ export function useTrackToggle(): {
     }).finally(() => pending.current.delete(item.id))
   }
 
-  return { canTrack: !!user, tracked, tracksById, error: writeError ?? loadError, toggle }
+  return { ready: loadedFor === user?.id, canTrack: !!user, tracked, tracksById, error: writeError ?? loadError, toggle }
 }
