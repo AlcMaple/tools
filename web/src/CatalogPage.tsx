@@ -1,3 +1,5 @@
+import { AnimeOrderBar, orderLabel } from './AnimeOrderBar'
+import { isAnimeOrder, type AnimeOrder } from '../shared/anime-order'
 import { CatalogCover } from './CatalogCover'
 // 全部番剧 —— 离线索引里的整张动画表，皮肤沿用周历的拍立得海报墙（纵向排布）。
 // 封面由服务端后台慢慢补，没补到的就是纸片占位；打开预览时才按需读取原图。
@@ -15,7 +17,7 @@ import { Select } from './Select'
 import { Ic, Spinner } from './SketchIcon'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { useTrackToggle } from './useTrackToggle'
-import { CatalogDiscovery, type DiscoveryFilters } from './CatalogDiscovery'
+import { CatalogDiscovery, GenreManager, type DiscoveryFilters } from './CatalogDiscovery'
 import { auth, useAuth } from './auth'
 import { RelatedAnimeDialog } from './RelatedAnimeDialog'
 import { CatalogGrid, type CatalogJump } from './CatalogGrid'
@@ -65,10 +67,21 @@ function asCalendarItem(item: CatalogItem): CalendarItem {
   return { id: item.bgmId, downloadBlocked: item.downloadBlocked, name: item.name, name_cn: item.nameCn, url: '', cover: item.cover, airDate: item.date, episodes: item.eps, score: item.score }
 }
 
-function metaOf(item: CatalogItem): string[] {
-  const year = /^\d{4}/.exec(item.date)?.[0]
-  const fields = [year && Number(year) > 0 ? `${year}年` : '', item.eps > 0 ? `${item.eps}集` : '', item.score > 0 ? `★ ${item.score.toFixed(1)}` : '', item.shared ? '用户补充' : ''].filter(Boolean)
-  return fields.length ? fields : ['未定档']
+function metaOf(item: CatalogItem, sort: AnimeOrder): string[] {
+  const year = /^[1-9]\d{3}/.exec(item.date)?.[0]
+  return [orderLabel(sort, item.date, item.score, item.votes),
+    sort.startsWith('score') && year ? year + '年' : '',
+    item.eps > 0 ? item.eps + '集' : '', item.shared ? '用户补充' : ''].filter(Boolean)
+}
+
+function initialFilters(owner: number): CatalogFilters {
+  const saved = lastFilters.get(owner)
+  if (saved) return saved
+  try {
+    const sort = localStorage.getItem('catalog.sort:' + owner)
+    if (isAnimeOrder(sort)) return { ...DEFAULT_FILTERS, sort }
+  } catch { /* 无痕模式沿用本次会话 */ }
+  return DEFAULT_FILTERS
 }
 
 function catalogFailureReason(error: unknown): string {
@@ -151,7 +164,9 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
   const [resumeNote, setResumeNote] = useState('')
   const [query, setQuery] = useState(() => lastQueries.get(owner) ?? '')
   const [q, setQ] = useState(() => query.trim())
-  const [filters, setFilters] = useState(() => lastFilters.get(owner) ?? DEFAULT_FILTERS)
+  const [filters, setFilters] = useState(() => initialFilters(owner))
+  const [resetTags, setResetTags] = useState(0)
+  const [managing, setManaging] = useState(false)
   const currentFilters = useRef(filters)
   const { year, sort, include, exclude, maxEps, finished } = filters
   const discovery: DiscoveryFilters = useMemo(() => ({ include, exclude }), [include, exclude])
@@ -159,6 +174,9 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
     const next = { ...currentFilters.current, ...change }
     currentFilters.current = next
     lastFilters.set(owner, next)
+    if (change.sort) {
+      try { localStorage.setItem('catalog.sort:' + owner, next.sort) } catch { /* 保留内存偏好 */ }
+    }
     setFilters(next)
   }
   const [planningReady, setPlanningReady] = useState(false)
@@ -274,8 +292,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
           const nextKey = filterKey(owner, restricted, adminRole, false, '', resume.filters)
           setFailures({ key: nextKey })
           if (nextKey !== key) resumedView.current = nextKey
-          currentFilters.current = resume.filters
-          setFilters(resume.filters)
+          updateFilters(resume.filters)
           lastQueries.delete(owner)
           setQuery('')
           setQ('')
@@ -439,6 +456,23 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
     return `${year > 0 ? `${year} 年 · ` : ''}共 ${total.toLocaleString()} 部`
   }, [stale, q, year, total])
 
+  const applied: [string, () => void][] = []
+  for (const field of ['include', 'exclude'] as const) {
+    for (const tag of filters[field]) {
+      applied.push([(field === 'exclude' ? '排除' : '') + tag, () => {
+        updateFilters({ [field]: filters[field].filter(t => t !== tag) })
+      }])
+    }
+  }
+  if (year) applied.push([year + ' 年', () => updateFilters({ year: 0 })])
+  if (maxEps) applied.push([maxEps + '集以内', () => updateFilters({ maxEps: 0 })])
+  if (missingCovers) applied.push(['只看无封面', () => setMissingCovers(false)])
+  const clearFilters = (): void => {
+    setResetTags(n => n + 1)
+    setMissingCovers(false)
+    updateFilters({ year: 0, include: [], exclude: [], finished: false, maxEps: 0 })
+  }
+
   return (
     <div className={`catalog-page${fan.length ? '' : ' no-art'}`}>
       {locator?.key === viewKey && <CatalogLocateDialog filters={filters} missingCovers={missingCovers} query={q} trigger={locator.trigger}
@@ -453,9 +487,15 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
       />}
       <header className="sketch-hero">
         <div className="sketch-hero-body">
-          <div>
-            <h1 className="title-sketch" style={{ fontSize: 34 }}>全部番剧</h1>
-            <p className="muted small mt8">{summary || ' '}</p>
+          <div className="catalog-heading">
+            <div>
+              <h1 className="title-sketch" style={{ fontSize: 34 }}>全部番剧</h1>
+              <p className="muted small mt8">{summary || '\u00a0'}</p>
+            </div>
+            {bookmark && !missingCovers && <div className="catalog-resume">
+              <button type="button" className="btn" disabled={loading === 'resume'} aria-busy={loading === 'resume'} onClick={resume}>继续上次浏览</button>
+              <span className="catalog-resume-note" role="status">{resumeNote}</span>
+            </div>}
           </div>
           <div className="row catalog-toolbar">
             <div className="catalog-title-search">
@@ -476,15 +516,20 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
             <div className="catalog-year">
               <Select options={YEAR_OPTIONS} value={String(year)} onChange={(id) => updateFilters({ year: Number(id) })} placeholder="全部年份" />
             </div>
-            <div className="seg" role="group" aria-label="排序">
-              <button type="button" className={sort === 'score' ? 'on' : ''} aria-pressed={sort === 'score'} onClick={() => updateFilters({ sort: 'score' })}>评分</button>
-              <button type="button" className={sort === 'date' ? 'on' : ''} aria-pressed={sort === 'date'} onClick={() => updateFilters({ sort: 'date' })}>最新</button>
+            {planningReady && <>
+              <div className="catalog-length">
+                <Select options={[{ id: '0', text: '不限集数' }, { id: '13', text: '13 集以内' }, { id: '26', text: '26 集以内' }, { id: '52', text: '52 集以内' }]} value={String(maxEps)} onChange={id => updateFilters({ maxEps: Number(id) })} placeholder="不限集数" />
+              </div>
+              {planningReady && <button type="button" className={`catalog-finished${finished ? ' on' : ''}`} aria-pressed={finished} onClick={() => updateFilters({ finished: !finished })}>已播完</button>}
+            </>}
+            <div className="catalog-order-row">
+              <AnimeOrderBar value={sort} onChange={sort => updateFilters({ sort })} />
+              {admin && <div className="catalog-admin">
+                <button type="button" aria-pressed={missingCovers} onClick={() => setMissingCovers(value => !value)}>只看无封面</button>
+                <button type="button" aria-expanded={managing} onClick={() => setManaging(on => !on)}>{managing ? '收起管理' : '管理题材'}</button>
+              </div>}
             </div>
           </div>
-          {bookmark && !missingCovers && <div className="catalog-resume">
-            <button type="button" className="btn" disabled={loading === 'resume'} aria-busy={loading === 'resume'} onClick={resume}>继续上次浏览</button>
-            <span className="catalog-resume-note" role="status">{resumeNote}</span>
-          </div>}
         </div>
         {fan.length > 0 && (
           <div className="catalog-fan" aria-hidden="true">
@@ -493,19 +538,12 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
         )}
       </header>
 
-      {(planningReady || admin) && <div className="catalog-planning" role="group" aria-label="番剧筛选">
-        {planningReady && <>
-        <div className="catalog-length">
-          <Select options={[{ id: '0', text: '不限集数' }, { id: '13', text: '13 集以内' }, { id: '26', text: '26 集以内' }, { id: '52', text: '52 集以内' }]} value={String(maxEps)} onChange={id => updateFilters({ maxEps: Number(id) })} placeholder="不限集数" />
-        </div>
-        <button type="button" className={`chip${finished ? ' on' : ''}`} aria-pressed={finished} onClick={() => updateFilters({ finished: !finished })}>已播完</button>
-        {(maxEps > 0 || finished) && <button type="button" className="btn btn-ghost small" onClick={() => updateFilters({ maxEps: 0, finished: false })}>清空篇幅与状态</button>}
-        </>}
-        {admin && <button type="button" className={`chip${missingCovers ? ' on' : ''}`} aria-pressed={missingCovers}
-          onClick={() => setMissingCovers(value => !value)}>只看无封面</button>}
+      <CatalogDiscovery key={range.revision + ':' + resetTags} value={discovery} genres={genres} onApply={updateFilters} />
+      {admin && managing && <GenreManager onSaved={() => { viewCache.clear(); load({ kind: 'first' }) }} />}
+      {applied.length > 0 && <div className="catalog-applied">
+        {applied.map(([label, remove], i) => <button type="button" key={i + label} aria-label={'移除' + label} onClick={remove}>{label}<Ic name="x" cls="ic ic-sm" /></button>)}
+        <button type="button" className="link" aria-label="清空筛选" onClick={clearFilters}>清空筛选</button>
       </div>}
-
-      <CatalogDiscovery key={range.revision} value={discovery} genres={genres} admin={admin} onApply={updateFilters} onGenresSaved={() => { viewCache.clear(); load({ kind: 'first' }) }} />
       {sourceWatch.modals}
       {watchTarget && <WatchSourceDialog
         ep={watchEp(watchTarget)}
@@ -557,7 +595,10 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
           <button type="button" className="btn" onClick={() => load({ kind: 'first' })}>重试加载目录</button>
         </div>
       ) : items.length === 0 ? (
-        <div className="page-state"><p className="faint small">{missingCovers ? '没有符合当前条件的无封面番剧' : maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p></div>
+        <div className="page-state"><p className="faint small">{missingCovers ? '没有符合当前条件的无封面番剧' : maxEps > 0 || finished ? '没有符合这些条件的番，试着放宽集数或取消已播完' : discovery.include.length || discovery.exclude.length ? '没有符合这些条件的番，试着减少题材或清空题材筛选' : q ? (year > 0 ? `没有找到 ${year} 年的「${q}」` : `没有找到「${q}」，换个名字试试`) : '这一年没有收录的番'}</p>
+          {applied.length || finished ? <button className="btn" type="button" onClick={clearFilters}>放宽筛选</button>
+            : q && <button className="btn" type="button" onClick={() => changeQuery('')}>清空搜索</button>}
+        </div>
       ) : (
         <CatalogGrid key={`${range.key}:${range.revision}:${gridRevision}`} items={items} stale={stale} jump={range.jump}
           atStart={range.start === 0} onBrowse={bookmarkKey && !missingCovers && !stale && !query.trim() && !q && loading !== 'resume' ? remember : undefined}
@@ -572,7 +613,7 @@ export function CatalogPage({ prepareBackToTop }: { prepareBackToTop: Ref<() => 
             tracked={track.tracked.has(item.bgmId)}
             onToggle={(i, w) => track.toggle(i, w, 'plan')}
             watch={item.shared ? undefined : posterWatch}
-            meta={metaOf(item)}
+            meta={metaOf(item, sort)}
             onCoverPreview={trigger => setCoverPreview({ item, scope: coverScope, trigger })}
             onDetails={() => setDetails({ id: item.bgmId, owner: user?.id ?? 0 })}
             located={!stale && range.jump?.locate && range.jump.id === item.bgmId}

@@ -1,6 +1,7 @@
 import { fetchApi, readApi, RequestTransportError } from './request'
 import type { DownloadPanelData, DownloadResults, DownloadSource, ManualDownloads } from '../shared/catalog-downloads'
 import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
+import type { AnimeOrder } from '../shared/anime-order'
 import type { CatalogPosition } from '../shared/catalog-position'
 import type { GoodEpisodeBatch, GoodEpisodeReceipt, GoodEpisodeState } from '../shared/good-episodes'
 import type { EpisodeDetails, EpisodeLayout } from '../shared/episode-layout'
@@ -66,6 +67,7 @@ export function coverImageProps(raw: string, bgmId?: number): { referrerPolicy?:
 }
 
 export interface CatalogItem {
+  votes?: number
   downloadBlocked?: boolean
   bgmId: number
   name: string
@@ -167,7 +169,7 @@ export function saveCatalogGenres(genres: { tag: string; visible: boolean }[]): 
   return catalogGenres({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ genres }) })
 }
 
-export async function fetchCatalog(params: { q: string; locate?: string; year: number; sort: 'score' | 'date'; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[]; missingCovers?: boolean }, signal?: AbortSignal): Promise<CatalogResult> {
+export async function fetchCatalog(params: { q: string; locate?: string; year: number; sort: AnimeOrder; offset: number; limit: number; include?: string[]; exclude?: string[]; maxEps?: number; finished?: boolean; around?: number[]; missingCovers?: boolean }, signal?: AbortSignal): Promise<CatalogResult> {
   const query = new URLSearchParams({ q: params.q, year: String(params.year), sort: params.sort, offset: String(params.offset), limit: String(params.limit) })
   const locate = params.locate?.trim().slice(0, 80)
   if (locate) query.set('locate', locate)
@@ -255,6 +257,7 @@ export type TrackStatus = 'watching' | 'plan' | 'considering' | 'done'
 export type TrackSubjectType = 'anime' | 'manga' | 'novel' | 'other'
 
 export interface Track {
+  votes?: number
   downloadBlocked?: boolean
   // 正数 = BGM 条目；负数 = 尚未对上 BGM 的手动条目。
   bgmId: number

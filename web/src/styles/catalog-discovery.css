@@ -1,16 +1,38 @@
-.catalog-discovery { margin: 0 0 24px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
-.catalog-discovery-heading { display: flex; align-items: baseline; gap: 16px; margin-bottom: 14px; }
-.catalog-discovery-heading h2 { margin: 0; font-size: 19px; }
-.catalog-discovery-status { flex: 1; min-width: 0; color: var(--ink-sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.catalog-discovery-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
-.catalog-discovery-fields label { display: grid; gap: 6px; font-size: 13px; }
-.catalog-discovery-fields input { min-width: 0; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }
-.catalog-discovery-suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.catalog-discovery-suggestions button { border: 1px solid var(--line); border-radius: 20px; padding: 5px 12px; background: transparent; color: var(--ink-sub); font: inherit; font-size: 12px; cursor: pointer; }
-.catalog-discovery-suggestions button[data-state="in"] { background: color-mix(in srgb, var(--teal) 10%, var(--paper)); border-color: var(--teal-line); color: var(--teal); }
-.catalog-discovery-suggestions button[data-state="out"] { background: color-mix(in srgb, var(--sakura) 10%, var(--paper)); border-color: var(--sakura); color: var(--sakura); text-decoration: line-through; text-decoration-thickness: 1px; }
-.catalog-discovery-suggestions .catalog-discovery-more { border-style: dashed; }
-.catalog-discovery-heading .btn { flex: none; }
+.catalog-length { width: 100%; min-width: 0; }
+.catalog-discovery {
+  position: relative; display: grid; align-items: center; gap: 10px;
+  grid-template-columns: auto 148px minmax(0, 1fr); margin-bottom: 16px;
+}
+.catalog-discovery button { font: inherit; font-size: 14px; color: var(--ink-sub); cursor: pointer; background: transparent; border: none; }
+.catalog-discovery button:focus-visible, .catalog-admin button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+.genre-mode, .genre-entry {
+  display: flex; align-items: center; background: var(--field-bg);
+  border: 1px solid var(--field-line); border-radius: 10px; padding: 2px;
+}
+.genre-mode button { flex: 1; height: 36px; border-radius: 7px; padding: 0 12px; white-space: nowrap; }
+.genre-mode button[aria-pressed=true] { background: var(--teal-wash); color: var(--teal); }
+.genre-mode button:last-child[aria-pressed=true] { background: color-mix(in srgb, var(--sakura) 12%, var(--paper)); color: var(--sakura); }
+.genre-entry input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--ink); padding-left: 9px; background: transparent; border: none; align-self: stretch; outline: none; }
+.genre-entry:focus-within { border-color: var(--teal-line); box-shadow: 0 0 0 3px var(--teal-wash); }
+@media (forced-colors: active) {
+  .genre-entry:focus-within { outline: 2px solid Highlight; }
+}
+.genre-entry button, .genre-strip > button { display: grid; place-items: center; height: 36px; width: 34px; flex: none; color: var(--teal); }
+.genre-entry button:disabled { color: var(--ink-faint); cursor: default; }
+.genre-strip, .catalog-discovery-suggestions { display: flex; align-items: center; min-width: 0; }
+.genre-strip > button:first-child .ic { transform: rotate(90deg); }
+.genre-strip > button:last-child .ic { transform: rotate(-90deg); }
+.catalog-discovery-suggestions { flex: 1; gap: 5px; overflow-x: auto; overscroll-behavior-x: contain; padding: 2px 0; }
+.catalog-discovery-suggestions::-webkit-scrollbar { height: 4px; }
+.catalog-discovery-suggestions::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+.catalog-discovery-suggestions button { flex: none; white-space: nowrap; border-radius: 16px; padding: 0 10px; min-height: 36px; }
+.catalog-discovery-suggestions [data-state=in] { background: var(--teal-wash); color: var(--teal); }
+.catalog-discovery-suggestions [data-state=out] { text-decoration: line-through; color: var(--sakura); }
+.genre-error { position: absolute; z-index: 3; top: 100%; left: 0; width: max-content; max-width: 100%; color: var(--sakura); background: var(--paper); padding: 5px 8px; }
+@media (max-width: 640px) {
+  .catalog-discovery { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin-bottom: 12px; }
+  .genre-strip { grid-column: 1 / -1; }
+}
 .genre-manager { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .genre-manager-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; font-size: 12px; color: var(--ink-sub); }
 .genre-manager-count { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -24,7 +46,6 @@
 .genre-manager-tag { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .genre-manager-num { color: var(--ink-sub); font-size: 11px; font-variant-numeric: tabular-nums; }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 0 3px; color: var(--ink-sub); font-size: 11px; }
-@media (max-width: 620px) { .catalog-discovery { padding: 14px; } .catalog-discovery-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .catalog-discovery-fields .btn { grid-column: 1 / -1; } }
 .catalog-grid { transition: opacity .15s; }
 .catalog-grid.is-stale { opacity: .55; pointer-events: none; }
 .catalog-grid .poster.is-located { outline: 2px solid var(--teal); outline-offset: 3px; }
@@ -67,8 +88,4 @@
   border: 1px solid var(--line); border-radius: 8px; background: var(--card);
 }
 
-.catalog-planning { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
-.catalog-length { width: 150px; }
 .catalog-length .dd-host { width: 100%; }
-.catalog-planning .chip { border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; background: transparent; color: var(--ink-sub); font: inherit; cursor: pointer; }
-.catalog-planning .chip.on { color: var(--teal); background: color-mix(in srgb, var(--teal) 10%, var(--paper)); border-color: var(--teal-line); }

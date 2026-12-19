@@ -1,6 +1,7 @@
 import { isProtectedAnime } from './bgm/anime-index'
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { parseCatalogPerformance } from '../shared/catalog-performance'
+import { isAnimeOrder } from '../shared/anime-order'
 import { isCatalogPositionIds } from '../shared/catalog-position'
 import { downloadKeywords } from '../shared/catalog-downloads'
 import { isCatalogAnimeId, isSharedAnimeId } from '../shared/shared-anime'
@@ -214,11 +215,12 @@ app.get('/api/catalog', async (c) => {
     around = ids
   }
   const locate = (c.req.query('locate') ?? '').trim().slice(0, 80)
+  const order = c.req.query('sort')
   const result = listCatalog({
     q: (c.req.query('q') ?? '').slice(0, 80),
     locate,
     year: num('year', 0),
-    sort: c.req.query('sort') === 'date' ? 'date' : 'score',
+    sort: isAnimeOrder(order) ? order : 'score',
     offset: num('offset', 0),
     limit: Math.min(Math.max(num('limit', 48), 1), 96),
     adult: !!session,

@@ -1,3 +1,4 @@
+import { isAnimeOrder, type AnimeOrder } from './anime-order'
 import { EPISODE_LIMITS } from './catalog-planning'
 import { isCatalogAnimeId } from './shared-anime'
 
@@ -5,7 +6,7 @@ export const CATALOG_POSITION_IDS = 12
 
 export interface CatalogFilters {
   year: number
-  sort: 'score' | 'date'
+  sort: AnimeOrder
   include: string[]
   exclude: string[]
   maxEps: number
@@ -34,6 +35,6 @@ export function isCatalogBookmark(value: unknown): value is CatalogBookmark {
   const tags = (items: unknown): items is string[] => Array.isArray(items) && items.length <= 5
     && items.every(tag => typeof tag === 'string' && !!tag.trim() && tag.length <= 20)
   return typeof year === 'number' && Number.isSafeInteger(year) && year >= 0
-    && (sort === 'score' || sort === 'date') && tags(include) && tags(exclude)
+    && isAnimeOrder(sort) && tags(include) && tags(exclude)
     && EPISODE_LIMITS.some(limit => limit === maxEps) && typeof finished === 'boolean'
 }

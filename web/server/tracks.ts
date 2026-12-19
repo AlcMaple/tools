@@ -168,10 +168,30 @@ function subjectTypeOf(extra: Record<string, unknown>): 'anime' | 'manga' | 'nov
     : 'anime'
 }
 
+type Ranking = { bgm_id: number; votes: number; score: number; date: string }
+// 新索引通过换文件生效；按只读句柄共用一次批量读取，单条修改的回包也保留人数
+const rankings = new WeakMap<object, Map<number, Ranking>>()
+function rankingOf(chapters: ReturnType<typeof chapterIndex>, id: number): Ranking | undefined {
+  if (!chapters || id <= 0) return
+  const h = chapters.index
+  let rows = rankings.get(h)
+  if (!rows) {
+    rows = new Map()
+    const columns = new Set((h.pragma('table_info(anime)') as { name: string }[]).map(c => c.name))
+    if (columns.has('votes') && columns.has('date') && columns.has('score')) {
+      for (const row of h.prepare<[], Ranking>('SELECT bgm_id, votes, score, date FROM anime').iterate()) rows.set(row.bgm_id, row)
+    }
+    rankings.set(h, rows)
+  }
+  return rows.get(id)
+}
+
 function toJson(r: TrackRow, chapters = chapterIndex(), includeCoverRevision = true): Record<string, unknown> & { bgmId: number; status: string; subjectType: string; airWeekday: number; airDate: string } {
   const extra = parseExtra(r.extra)
   const subjectType = subjectTypeOf(extra)
   const restricted = subjectType === 'anime' && isRestrictedIndexedAnime(r.bgm_id, chapters?.index)
+  const ranking = includeCoverRevision && subjectType === 'anime' ? rankingOf(chapters, r.bgm_id) : undefined
+  const airDate = ranking?.date && ranking.date.startsWith(r.air_date) ? ranking.date : r.air_date
   const layout = chapters?.layouts.get(r.bgm_id)
   const shared = findSharedAnime(r.bgm_id)
   return {
@@ -190,8 +210,9 @@ function toJson(r: TrackRow, chapters = chapterIndex(), includeCoverRevision = t
     ...(includeCoverRevision ? { coverRevision: r.cover_revision } : {}),
     ...(shared ? { publicCover: sharedAnimeCoverUrl(r.bgm_id) } : {}),
     airWeekday: r.air_weekday,
-    airDate: shared?.date || r.air_date,
-    score: r.score,
+    airDate: shared?.date || airDate,
+    score: ranking?.score ?? r.score,
+    ...(includeCoverRevision ? { votes: ranking?.votes ?? 0 } : {}),
     bgmTags: parseList(shared?.tags ?? r.bgm_tags),
     userTags: parseList(r.user_tags),
     aliases: parseList(shared?.aliases ?? r.aliases),

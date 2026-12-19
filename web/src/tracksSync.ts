@@ -118,6 +118,7 @@ function stateFor(username: string): TracksAccountState {
     && Number.isSafeInteger(cachedServer.rev)
     && cachedServer.rev >= 0
     && Array.isArray(cachedServer.data)
+    && cachedServer.data.every(t => typeof t?.votes === 'number')
   const state: TracksAccountState = {
     username,
     listeners: new Set(),

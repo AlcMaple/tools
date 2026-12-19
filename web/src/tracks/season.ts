@@ -1,3 +1,4 @@
+import { compareMetric, metric, isAnimeOrder, type AnimeOrder } from '../../shared/anime-order'
 import type { Track } from '../api'
 import { addedAtOf } from './TrackTimeline'
 
@@ -18,27 +19,18 @@ export function airSeasonOf(airDate: string): AirSeason | null {
   return { year, season, label: SEASON_NAME[season], title: `${year}年${month}月${day}放送` }
 }
 
-export type TrackSort = 'added-desc' | 'added-asc' | 'air-asc' | 'air-desc'
+export type TrackSort = 'today' | AnimeOrder
 
-export const SORT_OPTIONS: [TrackSort, string][] = [
-  ['added-desc', '最新加入'],
-  ['added-asc', '最早加入'],
-  ['air-asc', '最早播出'],
-  ['air-desc', '最新播出'],
-]
-
-// 播出排序精确到日：用户会按播出先后一部部追（如光之美少女系列），同季内也不能乱序。
-// 缺日期的无论升降都沉底，同日或都缺日期时按加入时间稳定排列。
-const dayKey = (d: string): string => (/^\d{4}(-\d{2}){0,2}/.exec(d)?.[0] ?? '')
+export function trackOrder(saved: string | null): TrackSort {
+  if (saved === 'air-asc') return 'date-asc'
+  if (saved === 'air-desc') return 'date'
+  return isAnimeOrder(saved) ? saved : 'today'
+}
 
 export function sortTracks(list: Track[], sort: TrackSort): Track[] {
-  const sign = sort.endsWith('desc') ? -1 : 1
-  if (sort.startsWith('added')) return [...list].sort((a, b) => sign * (addedAtOf(a) - addedAtOf(b)))
-  return [...list].sort((a, b) => {
-    const da = dayKey(a.airDate)
-    const db = dayKey(b.airDate)
-    if (!da !== !db) return da ? -1 : 1
-    if (da !== db) return sign * (da < db ? -1 : 1)
-    return addedAtOf(a) - addedAtOf(b)
-  })
+  if (sort === 'today') return [...list].sort((a, b) => addedAtOf(b) - addedAtOf(a))
+  const asc = sort.endsWith('-asc')
+  return list.map(t => ({ t, value: metric(sort, t.airDate, t.score, t.votes) }))
+    .sort((a, b) => compareMetric(a.value, b.value, asc) || addedAtOf(a.t) - addedAtOf(b.t) || a.t.bgmId - b.t.bgmId)
+    .map(row => row.t)
 }

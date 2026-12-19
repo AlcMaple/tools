@@ -107,6 +107,33 @@ async function main() {
   await read('window.scrollTo(0, 0)')
   console.log('PASS tracks cover: CDN WebP decodes in card and editor; uploaded WebP unchanged')
 
+  const choose = label => click(`Array.from(document.querySelectorAll('.anime-order button,.order-direction button,.view-mode button')).find(b => b.textContent.trim() === ${JSON.stringify(label)})`)
+  const labels = () => read("Array.from(document.querySelectorAll('.trk-marks .rank-stamp,.list-season.rank-stamp'), n => n.textContent)")
+  assert.equal(await read("document.querySelector('.anime-order .on').textContent"), '今日优先')
+  await fillQuery('夹具别名')
+  await choose('首播')
+  const dates = ['2026-09-01', '2026-09-08', '2026-09-18']
+  assert.deepEqual(await labels(), [...dates].reverse())
+  await choose('首播')
+  assert.deepEqual(await labels(), [...dates].reverse())
+  await choose('最早')
+  assert.deepEqual(await labels(), dates)
+  assert.equal(await read("document.querySelector('.anime-order .on').ariaLabel"), '首播，最早优先')
+  await choose('列表')
+  assert.deepEqual(await labels(), dates)
+  await choose('时间线')
+  assert.equal(await read("!!document.querySelector('.anime-order')"), false)
+  await choose('卡片')
+  assert.deepEqual(await labels(), dates)
+  await choose('热度')
+  assert.deepEqual(await labels(), Array(3).fill('暂无人数'))
+  await choose('评分')
+  assert.deepEqual(await labels(), ['★ 9.0', '★ 8.0', '★ 7.0'])
+  await choose('今日优先')
+  assert.equal(await query(), '夹具别名')
+  await fillQuery('')
+  console.log('PASS tracks order: same-season dates, card/list/timeline, missing counts, score and search')
+
   const searchGeometry = () => read(`(() => {
     const input = document.querySelector('#trkSearch')
     const field = input.parentElement

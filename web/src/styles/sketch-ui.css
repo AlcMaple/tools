@@ -350,14 +350,9 @@ body[data-page='catalog'] .spine .sparkle { animation-iteration-count: 1; }
   /* 页头里的工具栏不换行：控件都是固定宽度，空间不够时只压缩搜索框，否则查看方式会被挤到第二行 */
   body[data-page='tracks'] .sketch-hero .trk-toolbar { flex-wrap: nowrap !important; }
   body[data-page='tracks'] .sketch-hero .trk-toolbar .searchbar { min-width: 104px; }
-  body[data-page='tracks'] .sketch-hero .trk-toolbar .dd-host:not(.trk-sort) .dd-trigger { min-width: 112px !important; }
+  body[data-page='tracks'] .sketch-hero .trk-toolbar .dd-host .dd-trigger { min-width: 112px !important; }
   body[data-page='tracks'] .sketch-hero .view-mode > button { min-width: 0; padding-inline: 7px; }
   .trk-head-actions { margin-left: auto; align-self: center; padding-bottom: 4px; }
-}
-/* 窄桌面又有「今天的功课」便签时一行放不下：搜索框整行，其余控件固定在第二行，不随选项文字忽上忽下 */
-@media (min-width: 961px) and (max-width: 1199px) {
-  body[data-page='tracks'] .sketch-hero:has(.with-list) .trk-toolbar { flex-wrap: wrap !important; }
-  body[data-page='tracks'] .sketch-hero:has(.with-list) .trk-toolbar .searchbar { flex-basis: 100%; }
 }
 /* 窄桌面（961–1439）：先收印章和品牌副标题；再窄就把用户名和退出收成图标。
    加了「接单评估」入口后 1280～1365 也放不下印章，横向会撑出滚动条 */
@@ -2295,10 +2290,6 @@ body[data-page='calendar'] .agent-intro { display: none; }
 @media (min-width: 641px) {
   .trk-marks .marks-season { display: none; }
 }
-/* 固定宽度：切换选项时触发器不变宽，不把后面的查看方式挤到下一行 */
-.trk-sort { flex: none; }
-.trk-sort .dd-trigger { width: 128px; gap: 4px; padding-inline: 10px; }
-.trk-sort .dd-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 桌面 / 平板：相纸竖卡。封面固定 5:7 完整显示，卡片高度由封面决定，同一行天然等高；
    竖卡只常驻观看、BGM 和更多，手机另有状态、神回和点评的快捷操作 */
 @media (min-width: 641px) {
@@ -2635,7 +2626,7 @@ body[data-page='calendar'] .agent-intro { display: none; }
   color: inherit;
   opacity: .8;
 }
-/* 手机：五个页签按 3 + 2 排版，观望 / 看完落在第二行，避免大数字把横向空间挤出滚动条。 */
+/* 追番页另用上下两行排标签和计数，避免大数字挤走相邻页签 */
 @media (max-width: 640px) {
   .tabf-row { flex-wrap: wrap; justify-content: flex-start; width: auto; margin-right: auto; gap: 4px 6px; padding: 0; overflow: visible; }
   .tabf { flex: 0 0 auto; justify-content: center; width: calc((100vw - 44px - 12px) / 3); max-width: 100px; min-height: 38px; padding: 6px 4px; font-size: 13px; text-align: center; }

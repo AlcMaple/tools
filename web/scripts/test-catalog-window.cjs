@@ -40,8 +40,8 @@ async function fixture() {
     }
     if (path === '/__catalog-fixture') return json(requests)
     if (path.startsWith('/api/cover/catalog-test/')) {
-      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' })
-      res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHh8AAAAASUVORK5CYII=', 'base64'))
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600' })
+      res.end(await readFile(join(__dirname, '../public/favicon-32.png')))
       return
     }
     if (path === '/api/catalog/external-watch') return json({ ids: [] })
@@ -64,7 +64,7 @@ async function fixture() {
         const list = rows.slice(0, locating.active ? TOTAL : 540).filter(i => !resume.removed.has(i.bgmId) && (!q || i.bgmId % 3 === 0)
           && (keyword === null || outdated || hasMatches && picks.includes(i.bgmId)))
         if (sort === 'date') list.reverse()
-        const data = { ready: true, total: list.length, covered: 0, admin: false, genres: [], planningReady: true }
+        const data = { ready: true, total: list.length, covered: 0, admin: false, genres: ['悬疑', '奇幻', '运动'], planningReady: true }
         const id = around?.find(candidate => list.some(i => i.bgmId === candidate))
         const start = id === undefined ? offset : Math.max(0, Math.min(list.findIndex(i => i.bgmId === id) - Math.floor(limit / 2), list.length - limit))
         requests.push({ sort, q, year, maxEps, finished, include, exclude, around, offset, limit, start, ...(locating.active ? { keyword } : {}) })
@@ -229,6 +229,7 @@ async function browser(fixture, data) {
       await rpc('Page.navigate', { url: origin + '/' + search })
       await waitFor(() => read('!!document.querySelector(".spine-user")'), 'synthetic login')
       await waitFor(() => read('!document.querySelector(".sp")'), 'opening splash finished')
+      if (!resume.active) await read('Object.keys(localStorage).filter(k => k.startsWith("catalog.sort:")).forEach(k => localStorage.removeItem(k));true')
       await read('location.hash="/anime";true')
     }
     const closeTab = () => send('Target.closeTarget', { targetId })
@@ -302,14 +303,14 @@ async function browser(fixture, data) {
         assert(scans > 0 && scans < 8, 'full cache scans for 65 new covers: ' + scans)
         console.log('PASS 旧封面缓存接续，并发和重复请求后保留最近 360 张，65 张新封面共枚举 ' + scans + ' 次')
         await inWorker(`const originalPut = Cache.prototype.put, originalClone = Response.prototype.clone;
-          let releaseDisk, copies = 0; const disk = new Promise(resolve => { releaseDisk = resolve });
+          let releaseDisk; const copies = new Set(); const disk = new Promise(resolve => { releaseDisk = resolve });
           Cache.prototype.put = async function(...args) { await disk; return originalPut.apply(this, args) };
-          Response.prototype.clone = function() { if (this.url.includes('/catalog-test/slow-')) copies++; return originalClone.call(this) }; true`)
+          Response.prototype.clone = function() { if (this.url.includes('/catalog-test/slow-')) copies.add(this.url); return originalClone.call(this) }; true`)
         try {
           const sizes = await read(`Promise.all(Array.from({ length: 48 }, (_, i) =>
             fetch('/api/cover/catalog-test/slow-' + i).then(r => r.arrayBuffer()).then(b => b.byteLength)))`)
           assert(sizes.every(bytes => bytes > 0), 'all cover responses arrive while storage is blocked')
-          assert.equal(await inWorker('copies'), 32, 'a stalled disk has a bounded number of pending image bodies')
+          assert.equal(await inWorker('copies.size'), 32, 'a stalled disk has a bounded number of pending image bodies')
         } finally {
           await inWorker('Cache.prototype.put = originalPut; Response.prototype.clone = originalClone; releaseDisk(); true')
         }
@@ -339,19 +340,19 @@ async function browser(fixture, data) {
           const move = now => {
             scrollTo({ top: (now - start) * 6, behavior: 'instant' })
             if (now - start < 1500) requestAnimationFrame(move)
-            else resolve(document.querySelectorAll('.catalog-cover-trigger .cover-ph').length)
+            else resolve(document.querySelectorAll('.catalog-cover-trigger .catalog-art[data-state=loading]:not([aria-busy])').length)
           }
           requestAnimationFrame(move)
         })`)
         assert(deferred > 0, 'rapid scroll defers newly mounted covers')
         await waitFor(ready, 'visible images load after stopping')
-        assert.equal(await read("document.querySelectorAll('.catalog-cover-trigger .cover-ph').length"), 0)
+        assert.equal(await read("document.querySelectorAll('.catalog-cover-trigger .catalog-art[data-state=loading]:not([aria-busy])').length"), 0)
         const slowDeferred = await read(`new Promise(resolve => {
           const start = performance.now(), y = scrollY
           let blanks = 0
           const move = now => {
             scrollTo({ top: y + (now - start) * .55, behavior: 'instant' })
-            blanks += document.querySelectorAll('.catalog-cover-trigger .cover-ph').length
+            blanks += document.querySelectorAll('.catalog-cover-trigger .catalog-art[data-state=loading]:not([aria-busy])').length
             if (now - start < 1400) requestAnimationFrame(move)
             else resolve(blanks)
           }
@@ -381,7 +382,7 @@ async function browser(fixture, data) {
         await openCatalog()
         await waitFor(async () => (await snap())?.mounted > 0, 'locate starts with the full catalog')
         await fill('.catalog-toolbar input', '已有番名筛选')
-        await read('document.querySelector(".catalog-toolbar .seg button:last-child").click();true')
+        await read('document.querySelector(".catalog-toolbar .anime-order button:first-child").click();true')
         const summary = 'document.querySelector(".catalog-page .sketch-hero-body p").textContent'
         await waitFor(async () => (await read(summary)) === '搜到 10000 部', 'existing filter and latest order applied')
         const open = () => read('document.querySelector(".catalog-locate-trigger").click();true')
@@ -438,6 +439,7 @@ async function browser(fixture, data) {
         const beforeCount = recorded.length
         await go((await read('document.querySelector(".catalog-grid").getBoundingClientRect().top + scrollY')) + 380)
         await waitFor(() => recorded.slice(beforeCount).some(r => r.offset === beforeOffset), 'previous page in flight after locate')
+        await go(900)
         await read('document.querySelector(".back-to-top").click();true')
         await waitFor(() => read('scrollY === 0'), 'back-to-top initially reaches the heading')
         releaseBefore()
@@ -448,7 +450,7 @@ async function browser(fixture, data) {
         assert.equal(await read('document.querySelector(".catalog-grid .poster-title").textContent'), '样本番剧 #30000')
         assert.equal(await read('!!document.querySelector(".catalog-before")'), false)
         assert.equal(await read('document.querySelector(".catalog-toolbar input").value'), '已有番名筛选')
-        assert.equal(await read('document.querySelector(".catalog-toolbar .seg .on").textContent'), '最新')
+        assert.equal(await read('document.querySelector(".catalog-toolbar .anime-order .on").textContent'), '首播')
         assert.deepEqual(recorded.slice(beforeCount).map(r => r.offset), [beforeOffset], 'return to the cached first page without another request')
         await go((await snap()).height)
         await waitFor(() => recorded.slice(beforeCount + 1).some(r => r.offset === 48), 'paging continues after the restored first page')
@@ -584,7 +586,7 @@ async function browser(fixture, data) {
     assert.equal(await read('!!document.querySelector(".dlg-wsrc")'), true, 'SOURCE_CHOOSER_UNMOUNTED_WITH_CARD')
     assert.equal((await snap(deep.first.id)).selected, null, 'source card really left the mounted window')
     await read('document.querySelector(".dlg-wsrc .dlg-close").click();true')
-    await read('Array.from(document.querySelectorAll(".catalog-toolbar .seg button")).find(e => e.textContent === "最新").click();true')
+    await read('Array.from(document.querySelectorAll(".catalog-toolbar .anime-order button")).find(e => e.textContent === "首播").click();true')
     await waitFor(() => read('document.querySelector(".catalog-page .sketch-hero p")?.textContent.includes("共 ' + SMALL + ' 部")'), 'new sort replaces loaded range')
     await emulation(390, 844)
     await settled()
@@ -691,14 +693,20 @@ async function browser(fixture, data) {
       return calls[0]
     }
     await catalogReady()
-    await click('.catalog-toolbar .seg button', '最新')
+    if (await read('document.querySelector(".catalog-toolbar .anime-order .on").textContent !== "首播"')) await click('.catalog-toolbar .anime-order button', '首播')
     await read('document.querySelector(".catalog-year .dd-trigger").click();true')
     await click('.dd-item', '2024 年')
     await read('document.querySelector(".catalog-length .dd-trigger").click();true')
     await click('.dd-item', '13 集以内')
-    await fill('.catalog-discovery-fields label:first-child input', '奇幻')
-    await fill('.catalog-discovery-fields label:nth-child(2) input', '运动')
-    await click('.catalog-planning .chip', '已播完')
+    const gridTop = () => read('document.querySelector(".catalog-grid").getBoundingClientRect().top')
+    const beforeTags = await gridTop()
+    await click('.catalog-discovery-suggestions button', '奇幻')
+    await catalogReady()
+    assert.equal(await gridTop(), beforeTags, 'adding another filter does not open a panel')
+    await click('.genre-mode button', '排除')
+    await fill('.genre-entry input', '运动')
+    await read('document.querySelector(".genre-entry button").click();true')
+    await click('.catalog-finished', '已播完')
     await waitFor(() => recorded.some(r => r.sort === 'date' && r.year === 2024 && r.maxEps === 13 && r.finished && r.include[0] === '奇幻' && r.exclude[0] === '运动'), 'filtered request')
     await catalogReady()
     assert.equal(await position(), null)
@@ -732,7 +740,7 @@ async function browser(fixture, data) {
     await catalogReady()
     await findBookmark()
     assert.equal(await read('document.querySelector(".catalog-toolbar input").value'), '')
-    assert.equal(await read('document.querySelector(".catalog-toolbar .seg .on").textContent'), '评分')
+    assert.equal(await read('document.querySelector(".catalog-toolbar .anime-order .on").textContent'), '首播')
     if (process.env.CATALOG_RESUME_SCREENSHOT) {
       const shot = await rpc('Page.captureScreenshot', { format: 'png' })
       await writeFile(process.env.CATALOG_RESUME_SCREENSHOT, Buffer.from(shot.data, 'base64'))
@@ -741,14 +749,16 @@ async function browser(fixture, data) {
     assert.deepEqual(exact.around, bookmark.ids)
     assert.deepEqual([exact.sort, exact.year, exact.maxEps, exact.finished], ['date', 2024, 13, true])
     assert.deepEqual([exact.include, exact.exclude], [['奇幻'], ['运动']])
-    assert.equal(await read('document.querySelector(".catalog-toolbar .seg .on").textContent'), '最新')
-    assert.equal(await read('document.querySelector(".catalog-planning .chip").getAttribute("aria-pressed")'), 'true')
-    assert.deepEqual(await read('Array.from(document.querySelectorAll(".catalog-discovery-fields input"), e => e.value)'), ['奇幻', '运动'])
+    assert.equal(await read('document.querySelector(".catalog-toolbar .anime-order .on").textContent'), '首播')
+    assert.equal(await read('document.querySelector(".catalog-finished").getAttribute("aria-pressed")'), 'true')
+    assert.deepEqual(await read('Array.from(document.querySelectorAll(".catalog-applied button:not(.link)"), e => e.textContent).slice(0, 2)'), ['奇幻', '排除运动'])
     await leave()
     assert.equal(await position(), saved, 'leave immediately after restore without replacing the bookmark')
     console.log('PASS 误进秒退、临时搜索都保留；关标签重开不自动跳；一键恢复只发一条定位请求；恢复即离开不改书签')
 
-    await enter()
+    await closeTab()
+    await openCatalog()
+    await catalogReady()
     const again = await restored(id, recorded.length)
     resume.delayOffset = again.start - 48
     await go((await read('document.querySelector(".catalog-grid").getBoundingClientRect().top + scrollY')) + 380)

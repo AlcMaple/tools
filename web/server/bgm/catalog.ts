@@ -24,6 +24,7 @@ import { isAdminUid } from '../admin'
 import { recordAdminAction } from '../admin-audit'
 import { commitCatalogFile } from '../catalog-file'
 import { dataDir } from '../data-dir'
+import { compareMetric, metric, type AnimeOrder } from '../../shared/anime-order'
 import { getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
 import { publicAddress } from '../agent/external-runtime'
@@ -105,6 +106,7 @@ const overrideCovers = db.prepare<[], { bgm_id: number; cover_mime: string; cove
 const legacyCoverUrl = (url: string): string => isTruncatedUrl(url) ? '' : url
 
 export interface CatalogItem {
+  votes?: number
   downloadBlocked?: boolean
   bgmId: number
   name: string
@@ -119,7 +121,7 @@ export interface CatalogItem {
   edited?: { nameCn: boolean; tags: boolean; cover: boolean }
 }
 
-export type CatalogSort = 'score' | 'date'
+export type CatalogSort = AnimeOrder
 
 // 来源：https://github.com/bangumi/common/blob/master/subject_relations.yml 的动画关系；故事关系不等于推荐观看顺序
 const RELATIONS: Readonly<Record<number, string>> = { 1: '改编', 2: '前传', 3: '续集', 4: '总集篇', 5: '全集', 6: '番外篇', 7: '角色出演', 8: '相同世界观', 9: '不同世界观', 10: '不同演绎', 11: '衍生', 12: '主线故事', 14: '联动', 99: '其他关联' }
@@ -143,7 +145,7 @@ export function relatedCatalog(id: number, adult: boolean): { ready: boolean; so
   return { ready: true, source: toItem(source, false), items, truncated: relations.length > 200 }
 }
 
-interface IndexRow { bgm_id: number; name: string; name_cn: string; date: string; score: number; eps?: number; tags: string; adult: number }
+interface IndexRow { votes: number; bgm_id: number; name: string; name_cn: string; date: string; score: number; eps?: number; tags: string; adult: number }
 
 function parseTags(raw: string, max: number): string[] {
   try { return (JSON.parse(raw) as unknown[]).filter((t): t is string => typeof t === 'string').slice(0, max) } catch { return [] }
@@ -158,7 +160,7 @@ function toItem(row: IndexRow, admin: boolean): CatalogItem {
   const cover = ov && (ov.cover_mime || legacyUrl) ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
     : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
   const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
-  const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, eps, tags, cover }
+  const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, votes: row.votes, eps, tags, cover }
   if (row.adult) item.downloadBlocked = true
   if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!legacyUrl }
   return item
@@ -193,7 +195,7 @@ function scoreOrderSql(): string {
 }
 
 function colsSql(): string {
-  return `bgm_id, name, name_cn, date, score, tags${hasColumn('eps') ? ', eps' : ''}, NOT (${visibleSql()}) AS adult`
+  return `bgm_id, name, name_cn, date, score, ${hasColumn('votes') ? 'votes' : '0 AS votes'}, tags${hasColumn('eps') ? ', eps' : ''}, NOT (${visibleSql()}) AS adult`
 }
 
 // 管理员保存后回传改好的那一张卡，前端原地替换，不用整页重载丢掉滚动位置
@@ -235,8 +237,8 @@ export function getCatalogDetails(id: number, restricted: boolean, viewerId?: nu
 interface SnapshotEntry { id: number; eps: number; endDate: string; year: string; visible: boolean; tags: string[] }
 interface CatalogSnapshot {
   episodeTotals: ReadonlyMap<number, number>
-  handle: object | null; overrides: number; sharedVersion: number; byScore: SnapshotEntry[]; byDate: SnapshotEntry[]
-  scoreRank: Map<number, number>; dateRank: Map<number, number>; genres: { guest: TagCount[]; signedIn: TagCount[]; restricted: TagCount[] }
+  handle: object | null; overrides: number; sharedVersion: number; byScore: SnapshotEntry[]; ordered: (order: AnimeOrder) => SnapshotEntry[]
+  genres: { guest: TagCount[]; signedIn: TagCount[]; restricted: TagCount[] }
   matchedIds: Map<string, number[]>
 }
 const MATCHED_VIEWS_MAX = 12
@@ -306,20 +308,34 @@ function catalogSnapshot(h: ReturnType<typeof openOfflineIndex>): CatalogSnapsho
   const overrides = new Map((db.prepare('SELECT bgm_id, tags FROM catalog_override WHERE tags IS NOT NULL').all() as { bgm_id: number; tags: string }[]).map((row) => [row.bgm_id, row.tags]))
   const enough = hasColumn('votes') ? `votes >= ${MIN_VOTES}` : '1'
   const tags = hasColumn('discovery_tags') ? 'coalesce(discovery_tags, tags)' : 'tags'
-  const rows = h ? h.prepare(`SELECT bgm_id, date, score, ${tags} AS tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number }[] : []
+  const rows = h ? h.prepare(`SELECT bgm_id, date, score, ${hasColumn('votes') ? 'votes' : '0 AS votes'}, ${tags} AS tags, ${hasColumn('eps') ? 'eps' : '0 AS eps'}, ${hasColumn('end_date') ? 'end_date' : "'' AS end_date"}, (${visibleSql()}) AS visible, (${enough}) AS enough FROM anime ORDER BY bgm_id`).all() as { bgm_id: number; date: string; eps: number; end_date: string; score: number; tags: string; visible: number; enough: number; votes: number }[] : []
   const keyed = rows.map((row) => ({
     entry: { id: row.bgm_id, eps: episodeTotals.get(row.bgm_id) ?? (Number(row.eps) || 0), endDate: row.end_date, year: row.date.slice(0, 4), visible: !!row.visible, tags: parseTags(overrides.get(row.bgm_id) ?? row.tags, Number.MAX_SAFE_INTEGER) },
-    date: row.date, score: row.score, enough: row.enough,
+    date: row.date, score: row.score, enough: row.enough, votes: row.votes,
   }))
   for (const row of allSharedAnime()) keyed.push({
     entry: { id: row.bgm_id, eps: row.eps ?? 0, endDate: row.end_date, year: row.date.slice(0, 4), visible: !row.adult, tags: parseTags(row.tags, 12) },
-    date: row.date, score: 0, enough: 0,
+    date: row.date, score: 0, enough: 0, votes: 0,
   })
-  // 与原 SQL 排序逐键一致：评分 = 够人数优先、分高、有日期、日期新；最新 = 有日期、日期新、分高
-  const byScore = [...keyed].sort((a, b) => b.enough - a.enough || b.score - a.score || cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date)).map((k) => k.entry)
-  const byDate = [...keyed].sort((a, b) => cmp(a.date === '' ? 1 : 0, b.date === '' ? 1 : 0) || cmp(b.date, a.date) || b.score - a.score).map((k) => k.entry)
-  const rank = (list: SnapshotEntry[]): Map<number, number> => new Map(list.map((e, i) => [e.id, i]))
-  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, episodeTotals, byScore, byDate, scoreRank: rank(byScore), dateRank: rank(byDate),
+  const sorted = new Map<AnimeOrder, SnapshotEntry[]>()
+  const ordered = (order: AnimeOrder): SnapshotEntry[] => {
+    const cached = sorted.get(order)
+    if (cached) return cached
+    const ascending = order.endsWith('-asc')
+    const scoring = order.startsWith('score')
+    const result = keyed.map(row => ({ row, value: metric(order, row.date, row.score, row.votes) }))
+      .sort(({ row: a, value: x }, { row: b, value: y }) => {
+        // 小样本只在有分的作品间降级，不能把缺分作品提到它们前面
+        if (scoring && x && y && a.enough !== b.enough) return b.enough - a.enough
+        return compareMetric(x, y, ascending)
+          || (scoring ? compareMetric(a.date, b.date, false) : b.score - a.score)
+          || a.entry.id - b.entry.id
+      }).map(({ row }) => row.entry)
+    sorted.set(order, result)
+    return result
+  }
+  const byScore = ordered('score')
+  snapshot = { handle: h, overrides: overrideVersion, sharedVersion, episodeTotals, byScore, ordered,
     genres: { guest: tagCounts(byScore.filter(e => e.visible)), signedIn: tagCounts(byScore.filter(e => e.visible || isSharedAnimeId(e.id))), restricted: tagCounts(byScore) },
     matchedIds: new Map() }
   return snapshot
@@ -390,16 +406,16 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
   const key = JSON.stringify([opts.adult, opts.restricted, opts.sort, q, opts.year, maxEps, finished ? today : '', [...include].sort(), [...exclude].sort()])
   let matched = coverIds ? undefined : snap.matchedIds.get(key)
   if (!matched && q) {
-    // 题材和篇幅先收窄，再按相关度截候选，最后按用户的排序重排。
-    const candidateIds = hasTags || hasPlanning || coverIds
-      ? snap.byScore.filter(e => visible(e) && tagMatch(e) && planningMatch(e) && coverMatch(e)).map(e => e.id) : undefined
-    const indexIds = h ? searchAnime(q, 120, opts.year, candidateIds, opts.restricted).map(hit => hit.bgmId) : []
-    const sharedIds = searchSharedAnime(q, 120, opts.adult, opts.year, candidateIds).map(hit => hit.bgmId)
-    const order = opts.sort === 'date' ? snap.dateRank : snap.scoreRank
-    matched = [...indexIds, ...sharedIds].sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER))
+    // 不按相关度预截断，否则排序和翻页都只能看到前 120 条
+    const candidates = snap.ordered(opts.sort).filter(e => visible(e) && tagMatch(e) && planningMatch(e) && coverMatch(e)).map(e => e.id)
+    const hits = new Set([
+      ...(h ? searchAnime(q, candidates.length, opts.year, candidates, opts.restricted) : []),
+      ...searchSharedAnime(q, candidates.length, opts.adult, opts.year, candidates),
+    ].map(hit => hit.bgmId))
+    matched = candidates.filter(id => hits.has(id))
   } else if (!matched) {
     const year = opts.year > 0 ? String(opts.year) : ''
-    matched = (opts.sort === 'date' ? snap.byDate : snap.byScore)
+    matched = snap.ordered(opts.sort)
       .filter(e => visible(e) && (!year || e.year === year) && (!hasTags || tagMatch(e)) && planningMatch(e) && coverMatch(e))
       .map(e => e.id)
   }

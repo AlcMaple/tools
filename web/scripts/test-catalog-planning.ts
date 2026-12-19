@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { writeFileSync } from 'node:fs'
+import { renameSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { exactDate, explicitEndDate, matchesPlanning } from '../shared/catalog-planning'
 import { createAgentUiFixture } from './agent-ui-fixture'
@@ -77,6 +77,8 @@ if (process.argv.includes('--serve')) {
     const npmCli = process.env.npm_execpath
     // Windows 要先释放夹具的 SQLite 句柄才允许替换文件，目录快照仍在内存中等待重新读取。
     if (process.platform === 'win32') (await import('../server/bgm/anime-index')).openOfflineIndex()?.close()
+    // 上一组是模拟旧格式的 132 条索引，不能当作单条导入测试的上一周周档
+    renameSync(path, path + '.legacy')
     const built = spawnSync(npmCli ? process.execPath : 'npm', npmCli ? [npmCli, ...args] : args, { cwd: repoWeb, env: { ...process.env }, encoding: 'utf8' })
     if (built.error) throw built.error
     assert.equal(built.status, 0, built.stdout + built.stderr)
@@ -89,7 +91,7 @@ if (process.argv.includes('--serve')) {
     const scoped = new Database(path)
     const addScoped = scoped.prepare('INSERT INTO anime (bgm_id,name,name_cn,aliases,date,score,tags,nsfw,eps,votes,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
     scoped.transaction(() => {
-      for (let i = 0; i < 150; i++) addScoped.run(10000+i, '目录定位'+i, '目录定位'+i, '[]', `2024-01-${String(i % 28 + 1).padStart(2, '0')}`, 5+i/50, '["治愈"]', 0, 12, 100, '2024-04-01')
+      for (let i = 0; i < 150; i++) addScoped.run(10000+i, '目录定位'+i, '目录定位'+i, '[]', `2024-01-${String(i % 28 + 1).padStart(2, '0')}`, 5+i/50, '["治愈"]', 0, 12, 100 + (i * 7) % 151, '2024-04-01')
       addScoped.run(20001, '只对授权用户可见', '', '[]', '2024-01-01', 9, '["治愈"]', 1, 12, 100, '2024-04-01')
       addScoped.run(20002, '被题材排除', '', '[]', '2024-01-01', 9, '["治愈","搞笑"]', 0, 12, 100, '2024-04-01')
       addScoped.run(20003, '集数超出', '', '[]', '2024-01-01', 9, '["治愈"]', 0, 26, 100, '2024-04-01')
@@ -99,10 +101,15 @@ if (process.argv.includes('--serve')) {
     scoped.close()
     const scope = { ...filters, year: '2024', exclude: '["搞笑"]' }
     const itemIds = (r: Awaited<ReturnType<typeof request>>) => r.data.items.map(item => item.bgmId)
-    for (const sort of ['score', 'date']) {
+    for (const sort of ['score', 'date', 'votes', 'score-asc', 'date-asc', 'votes-asc']) {
       const params = { ...scope, sort }
       const expected = [...itemIds(await request({ ...params, limit: '96' })), ...itemIds(await request({ ...params, limit: '96', offset: '96' }))]
       assert.equal(expected.length, 150)
+      assert.equal(new Set(expected).size, 150)
+      const values = expected.map(id => sort.startsWith('votes') ? ((id - 10000) * 7) % 151 : sort.startsWith('date') ? (id - 10000) % 28 : id)
+      assert.deepEqual(values, [...values].sort((a, b) => sort.endsWith('-asc') ? a - b : b - a))
+      const search = { ...params, q: '目录定位', limit: '96' }
+      assert.deepEqual([...itemIds(await request(search)), ...itemIds(await request({ ...search, offset: '96' }))], expected)
       const around = JSON.stringify([20001, 20002, 20003, 20004, 20005, expected[92], expected[68]])
       const result = await request({ ...params, around, limit: '48' })
       assert.deepEqual(result.data.position, { id: expected[92], offset: 68 })

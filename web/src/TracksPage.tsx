@@ -54,7 +54,8 @@ import { TrackCard } from './tracks/TrackCard'
 import { reusableUserTags } from './tracks/TagInput'
 import { TrackListRow } from './tracks/TrackList'
 import { TrackTimeline } from './tracks/TrackTimeline'
-import { SORT_OPTIONS, sortTracks, type TrackSort } from './tracks/season'
+import { AnimeOrderBar, orderLabel } from './AnimeOrderBar'
+import { trackOrder, sortTracks, type TrackSort } from './tracks/season'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { BgmImportModal } from './tracks/importModal'
 import { EditModal } from './tracks/editModals'
@@ -381,13 +382,12 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     const q = query.trim()
     if (q) list = list.filter((t) => matches(t, q))
     if (tags.size) list = list.filter((t) => allTagsOf(t).some((x) => tags.has(x)))
+    if (view === 'timeline') return list
     list = sortTracks(list, sort)
-    // 默认「最近加入」时今天更新的番仍置顶；用户主动选了别的顺序就严格按那个顺序，
-    // 否则按播出顺序一部部追的人会看到中间插进来几部今天更新的
-    if (sort !== 'added-desc') return list
+    if (sort !== 'today') return list
     const isToday = (t: Track) => t.airWeekday === today && t.status !== 'done' && isRecentAir(t.airDate)
     return [...list.filter(isToday), ...list.filter((t) => !isToday(t))]
-  }, [animeTracks, filter, query, tags, today, sort])
+  }, [animeTracks, filter, query, tags, today, sort, view])
 
   const renderKey = JSON.stringify([user?.username, filter, query, [...tags].sort(), view, sort])
   const [renderWindow, setRenderWindow] = useState({ key: '', count: 18 })
@@ -497,9 +497,9 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const legacySprite = useSpriteStyle() === 'old'
   const headActions = user ? (
     <div className="row">
-      <button className="btn btn-sm btn-ghost" type="button" disabled={!!loadProgress} onClick={() => setImportOpen(true)}>
+      <button className="btn btn-sm btn-ghost" aria-label="从 Bangumi 导入" type="button" disabled={!!loadProgress} onClick={() => setImportOpen(true)}>
         <Ic name="refresh" cls="ic ic-sm" />
-        从 Bangumi 导入
+        {wide ? '从 Bangumi 导入' : '导入'}
       </button>
       <button className="btn btn-sm btn-primary" type="button" disabled={!!loadProgress} onClick={() => setAdding({})}>
         <Ic name="plus" cls="ic ic-sm" />
@@ -508,8 +508,10 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     </div>
   ) : null
 
+  const viewToggle = <ViewModeToggle value={view} onChange={setView} />
   const toolbar = (
-    <div className="row mb16 trk-toolbar" style={{ flexWrap: 'wrap' }}>
+    <div className="track-tools">
+      <div className="row trk-toolbar" style={{ flexWrap: 'wrap' }}>
         <div className="searchbar searchbar-clearable">
           <Ic name="search" cls="ic" />
           <input
@@ -527,8 +529,11 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
           )}
         </div>
         <TagFilter all={allTags} selected={tags} onChange={setTags} />
-        {view !== 'timeline' && <SortPicker value={sort} onChange={setSort} />}
-        <ViewModeToggle value={view} onChange={setView} />
+      </div>
+      {(wide || view !== 'timeline') && <div className="track-order-row">
+        {view !== 'timeline' && <AnimeOrderBar value={sort} onChange={setSort} onToday={() => setSort('today')} />}
+        {wide && viewToggle}
+      </div>}
     </div>
   )
 
@@ -536,26 +541,32 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     <>
       <header className="sketch-hero">
         <div className="spread sketch-hero-body" style={{ alignItems: 'flex-start' }}>
-          <div>
-            <h1 className="title-sketch" style={{ fontSize: 34 }}>
-              我的追番
-            </h1>
-            <p className="muted small mt8">
-              {user ? (
-                <>
-                  在看 {counts.watching} 部
-                  {todayCount > 0 && (
-                    <>
-                      ，今天有 <span className="hl" style={{ fontWeight: 600 }}>{todayCount} 部更新</span>
-                    </>
-                  )}
-                </>
-              ) : (
-                '登录后，这一页就是你的手帐'
-              )}
-            </p>
+          <div className="track-heading">
+            <div>
+              <h1 className="title-sketch" style={{ fontSize: 34 }}>
+                我的追番
+              </h1>
+              <p className="muted small mt8">
+                {user ? (
+                  <>
+                    在看 {counts.watching} 部
+                    {todayCount > 0 && (
+                      <>
+                        ，今天有 <span className="hl" style={{ fontWeight: 600 }}>{todayCount} 部更新</span>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  '登录后，这一页就是你的手帐'
+                )}
+              </p>
+            </div>
+            {!wide && homework.length > 0 && <div className="track-note">
+              <strong>今天的功课</strong>
+              {homework.slice(0, 2).map(h => <span className={h.done ? 'done' : ''} key={h.id}>{h.title}</span>)}
+            </div>}
           </div>
-          {wide ? toolbar : headActions}
+          {wide ? toolbar : <div className="track-mobile-actions">{viewToggle}{headActions}</div>}
         </div>
         {!legacySprite && <SketchSheet src="/assets/pop/tracks.webp" paper="note" className={`sketch-hero-art${homework.length ? ' with-list' : ''}`}>
           {homework.length > 0 && (
@@ -645,6 +656,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
         <div className={view === 'list' ? 'trk-list' : 'trk-grid'}>
           {filtered.slice(0, visibleCount).map((t) => {
             const card = mainStoryTrack(t)
+            const ranking = sort === 'today' ? undefined : orderLabel(sort, t.airDate, t.score, t.votes)
             const bound: Partial<Record<SourceId, SourceBinding>> = {}
             for (const s of SOURCES) {
               const b = bindings[s.id][t.bgmId]
@@ -661,6 +673,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 <TrackListRow
                   key={t.bgmId}
                   t={card}
+                  ranking={ranking}
                   bound={bound}
                   locating={locatingThis}
                   onContinue={onContinue}
@@ -677,6 +690,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 ownerId={user?.id}
                 tagChoices={reusableTags}
                 t={card}
+                ranking={ranking}
                 isToday={todayIds.has(t.bgmId)}
                 bound={bound}
                 locating={locatingThis}
@@ -892,32 +906,8 @@ function TagFilter({
 const SORT_KEY = 'tracks.sort'
 function readSort(): TrackSort {
   try {
-    const saved = localStorage.getItem(SORT_KEY)
-    if (SORT_OPTIONS.some(([k]) => k === saved)) return saved as TrackSort
-  } catch { /* 读不到存储就用默认 */ }
-  return 'added-desc'
-}
-
-function SortPicker({ value, onChange }: { value: TrackSort; onChange: (v: TrackSort) => void }): JSX.Element {
-  const [open, setOpen] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
-  return (
-    <div ref={box} className={`dd-host trk-sort${open ? ' open' : ''}`}>
-      <button type="button" className="dd-trigger" aria-label="排序" onClick={() => setOpen((v) => !v)}>
-        <Ic name="sort" cls="ic ic-sm" />
-        <span className="dd-val">{SORT_OPTIONS.find(([k]) => k === value)?.[1]}</span>
-        <Ic name="chev" cls="ic" />
-      </button>
-      <Popover anchor={box} open={open} onClose={() => setOpen(false)} matchWidth maxHeight={260} className="dd">
-        {SORT_OPTIONS.map(([k, label]) => (
-          <button key={k} type="button" className={`dd-item${value === k ? ' on' : ''}`} onClick={() => { onChange(k); setOpen(false) }}>
-            <span>{label}</span>
-            {value === k && <Ic name="check" cls="ic ic-sm" />}
-          </button>
-        ))}
-      </Popover>
-    </div>
-  )
+    return trackOrder(localStorage.getItem(SORT_KEY))
+  } catch { return 'today' }
 }
 
 // ── 查看方式 ──────────────────────────────────────────────────────────────────

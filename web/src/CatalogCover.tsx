@@ -245,7 +245,7 @@ function CoverView(props: Props & { resource: string }) {
       {view.offline ? '等待联网' : '正在恢复'}
     </> : null
   const state = view.src ? 'ready' : view.error ? 'failed' : view.recovering ? 'recovering' : 'loading'
-  const content = <span ref={root} className={edit ? 'dlg-cover catalog-art' : 'catalog-art'} data-state={state}>{body}</span>
+  const content = <span ref={root} className={edit ? 'dlg-cover catalog-art' : 'catalog-art'} data-state={state} aria-busy={state === 'loading'}>{body}</span>
   return <>
     {props.trigger ? props.trigger(content) : content}
     {view.error && retry.current && <button type="button" className="catalog-art-retry" aria-label="重新加载封面"

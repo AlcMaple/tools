@@ -108,13 +108,27 @@ if (process.argv.includes('--serve')) {
       add.run(9303, 'Restrictedbroadcast', '镜中剧院', '[]', '2018-01-01', 9, '[]', 1, 1, 100)
       add.run(9304, 'Nextbroadcast', '镜中剧院 第二季', '[]', '2020-01-01', 9, '[]', 0, 1, 100)
       add.run(9305, 'Otherbroadcast', '镜中迷案', '[]', '2020-02-01', 8, '[]', 0, 1, 100)
+      for (const [id, date, score, votes] of [
+        [9401, '2020-02-20', 8, 100], [9402, '2020-02-01', 6, 300],
+        [9403, '2020-02-01', 10, 1], [9404, '', 0, 0], [9405, '2020-02-20', 8, 100],
+      ]) add.run(id, 'Ranking', '排序样本', '[]', date, score, '["排序样本"]', 0, 12, votes)
       add.run(9999, 'Late Matching Year', '芙莉莲尾部年份目标', '[]', '1998-01-01', 1, '[]', 0, 1, 100)
     })()
     extra.close()
     const beyondCap = await request('芙莉莲', 1998)
     assert.equal(beyondCap.total, 1, 'selected-year match beyond 120 other-year candidates must not disappear')
     assert.deepEqual(ids(beyondCap), [9999])
-    console.log('PASS catalog search-year: year is applied before the 120-candidate cut')
+    assert.equal((await request('芙莉莲', 0)).total, 127)
+    for (const [sort, expected] of Object.entries({
+      score: [9401, 9405, 9402, 9403, 9404], 'score-asc': [9402, 9401, 9405, 9403, 9404],
+      votes: [9402, 9401, 9405, 9403, 9404], 'votes-asc': [9403, 9401, 9405, 9402, 9404],
+      date: [9401, 9405, 9403, 9402, 9404], 'date-asc': [9403, 9402, 9401, 9405, 9404],
+    })) {
+      const page = await request('', 0, 0, 48, sort, { include: '["排序样本"]' })
+      assert.deepEqual(ids(page), expected, sort)
+      assert.equal(page.items.find(item => item.bgmId === 9402)?.votes, 300)
+    }
+    console.log('PASS catalog: full search, six orders, stable ties, missing values and small samples')
     const capped = await localIds('k')
     assert.equal(capped.length, 30)
     assert.equal(capped[0], 38069, 'case-insensitive exact title must win before the 30-result cut')

@@ -12,7 +12,7 @@ import { isSharedAnimeId } from '../../shared/shared-anime'
 // 列表只负责让用户快速扫过追番，不提供改集数 / 改状态 / 改最爱等编辑控件。
 // 手动条目先回填作品身份，避免从同名作品打开错误的播放或下载资源
 export function TrackListRow({
-  t,
+  t, ranking,
   bound,
   locating,
   onContinue,
@@ -22,6 +22,7 @@ export function TrackListRow({
   canEditExternalWatch,
 }: {
   t: Track
+  ranking?: string
   bound: Partial<Record<SourceId, SourceBinding>>
   locating: boolean
   onContinue: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
@@ -44,7 +45,7 @@ export function TrackListRow({
       <div className="trk-list-main">
         <div className="trk-list-title" title={title}>{title}</div>
         <div className="trk-list-meta">
-          <SeasonStamp airDate={t.airDate} className="list-season" />
+          <SeasonStamp ranking={ranking} airDate={t.airDate} className="list-season" />
           <span className="trk-list-ep">{episodeLabel}</span>
           <FavoriteDisplay value={t.favorite} />
         </div>

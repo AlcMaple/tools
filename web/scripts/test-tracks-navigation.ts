@@ -34,6 +34,7 @@ const originalNow = Date.now
 const frozenNow = Date.now()
 try {
   fixture.db.prepare('UPDATE tracks SET cover=?,bgm_tags=?,aliases=?,air_date=?,score=?').run('/assets/sagiri-avatar.webp', '["夹具"]', '["夹具别名"]', '2026-09-01', 8)
+  fixture.db.exec("UPDATE tracks SET air_date='2026-09-18',score=7 WHERE bgm_id=102; UPDATE tracks SET air_date='2026-09-08',score=9 WHERE bgm_id=103")
   fixture.db.prepare('UPDATE tracks SET cover=? WHERE user_id=? AND bgm_id=101').run(cdnCover, fixture.alice)
   fixture.db.prepare("UPDATE tracks SET cover='/api/tracks/102/cover-file',cover_mime='image/webp' WHERE user_id=? AND bgm_id=102").run(fixture.alice)
   copyFileSync(webp, join(process.cwd(), 'data/covers', `${fixture.alice}_102`))

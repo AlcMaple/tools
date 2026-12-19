@@ -25,7 +25,7 @@ import {
 
 // ── 卡片（手帐内页行卡） ───────────────────────────────────────────────────────
 export function TrackCard({
-  t,
+  t, ranking,
   ownerId,
   tagChoices = [],
   isToday,
@@ -45,6 +45,7 @@ export function TrackCard({
   posterBusy,
 }: {
   t: Track
+  ranking?: string
   ownerId: number | undefined
   tagChoices?: readonly string[]
   isToday: boolean
@@ -120,7 +121,7 @@ export function TrackCard({
         )}
         {considering && <span className="cover-seal">観望中</span>}
         {isToday && <span className="chip-today cover-today">今天更新</span>}
-        <SeasonStamp airDate={t.airDate} className="cover-season" />
+        <SeasonStamp ranking={ranking} airDate={t.airDate} className="cover-season" />
       </div>
       <div className="trk-body">
         <div className="trk-head">
@@ -131,7 +132,7 @@ export function TrackCard({
               {STATUS_META.find((m) => m.key === t.status)?.label}
             </span>
             {isToday && <span className="chip-today">今天更新</span>}
-            <SeasonStamp airDate={t.airDate} className="marks-season" />
+            <SeasonStamp ranking={ranking} airDate={t.airDate} className="marks-season" />
             <FavHearts value={t.favorite} onChange={(n) => onPatch(t.bgmId, { favorite: n })} />
             <button
               type="button"
