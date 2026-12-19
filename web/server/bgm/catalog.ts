@@ -1,3 +1,4 @@
+import { isProtectedAnime } from './anime-index'
 import { matchesPlanning } from '../../shared/catalog-planning'
 import type { CatalogPosition } from '../../shared/catalog-position'
 import { isSharedAnimeId } from '../../shared/shared-anime'
@@ -419,7 +420,7 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
 // ── 管理员编辑 ───────────────────────────────────────────────────────────────
 
 export class CatalogEditError extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404 | 429 = 400, readonly code?: string) { super(message) }
+  constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 429 = 400, readonly code?: string) { super(message) }
 }
 
 const MAX_TAGS = 10
@@ -501,11 +502,12 @@ function checkCoverQuota(adminId: number, id: number): number {
   return day
 }
 
-async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null): Promise<void> {
+async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null, expectedIndex = openOfflineIndex()): Promise<void> {
   const file = coverFile(id)
   const tmp = `${file}.${randomUUID()}.tmp`
   try {
     if (image) await writeFile(tmp, image.bytes, { flag: 'wx' })
+    if (expectedIndex !== openOfflineIndex()) throw new CatalogEditError('作品资料已更新，请重新打开后再保存', 409)
     commitCatalogFile(file, image ? tmp : null, () => {
       const current = overrideRow.get(id) as OverrideRow | undefined
       const hadCover = !!(current?.cover_mime || current?.cover_url)
@@ -531,10 +533,11 @@ export async function saveCatalogCover(id: number, file: File, adminId: number):
   if (!COVER_MIME.has(file.type)) throw new CatalogEditError('只支持 PNG / JPEG / WebP / GIF')
   if (file.size > COVER_IMAGE_MAX_BYTES) throw new CatalogEditError('图片不能超过 4MB')
   checkCoverQuota(adminId, id)
+  const expectedIndex = openOfflineIndex()
   const bytes = new Uint8Array(await file.arrayBuffer())
   const mime = sniffCoverMime(bytes)
   if (!mime) throw new CatalogEditError('图片格式不支持')
-  await storeCover(adminId, id, { bytes, mime })
+  await storeCover(adminId, id, { bytes, mime }, expectedIndex)
 }
 
 const COVER_URL_MAX = 1000
@@ -607,6 +610,7 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: num
   const value = url.toString()
   if (value.length > COVER_URL_MAX) throw new CatalogEditError('图片地址太长')
   checkCoverQuota(adminId, id)
+  const expectedIndex = openOfflineIndex()
   let image: { bytes: Uint8Array; mime: string }
   try {
     image = await downloadCover(value)
@@ -616,7 +620,7 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: num
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     throw new CatalogEditError(timedOut ? '服务器 20 秒内没下载完这张图，可以先存到本地再上传' : '服务器连不上图片所在网站，可以先存到本地再上传')
   }
-  await storeCover(adminId, id, image)
+  await storeCover(adminId, id, image, expectedIndex)
 }
 
 export async function clearCatalogCover(id: number, adminId: number): Promise<void> {
@@ -720,7 +724,8 @@ function nextDue(): { id: number; prev: CoverState | undefined } | null {
   const states = new Map((db.prepare('SELECT bgm_id, status, path, checked_at FROM anime_cover').all() as (CoverState & { bgm_id: number })[]).map((r) => [r.bgm_id, r]))
   const now = Date.now()
   let stale: { id: number; prev: CoverState } | null = null
-  for (const row of h.prepare(`SELECT bgm_id, date FROM anime WHERE ${visibleSql()} ORDER BY ${scoreOrderSql()}`).iterate() as Iterable<{ bgm_id: number; date: string }>) {
+  const safe = h.prepare("SELECT 1 FROM sqlite_master WHERE name='protected_anime'").get() ? "AND bgm_id NOT IN (SELECT bgm_id FROM protected_anime)" : ""
+  for (const row of h.prepare(`SELECT bgm_id, date FROM anime WHERE ${visibleSql()} ${safe} ORDER BY ${scoreOrderSql()}`).iterate() as Iterable<{ bgm_id: number; date: string }>) {
     const state = states.get(row.bgm_id)
     if (!state) return { id: row.bgm_id, prev: undefined }
     if (!stale && now - state.checked_at > recheckAfter(state, row.date, now)) stale = { id: row.bgm_id, prev: state }
@@ -750,8 +755,10 @@ async function backfillLoop(): Promise<void> {
       const { id, prev } = due
       try {
         const path = await fetchSubjectCover(id)
+        if (isProtectedAnime(id)) continue
         if (path) {
           await getBgmCover(path)
+          if (isProtectedAnime(id)) continue
           saveCover.run(id, `https://lain.bgm.tv${path}`, 'ok', Date.now())
         } else if (prev?.status === 'ok') {
           // 复查时条目被删 / 改成 R18：保留已有封面，免得卡片从有图退回占位
@@ -767,6 +774,7 @@ async function backfillLoop(): Promise<void> {
           return
         }
         console.warn(`[catalog] 补封面失败 bgm_id=${id}:`, error)
+        if (isProtectedAnime(id)) continue
         if (prev?.status === 'ok') saveCover.run(id, prev.path, 'ok', Date.now())
         else saveCover.run(id, '', 'error', Date.now())
       }

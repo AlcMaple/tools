@@ -68,6 +68,21 @@ try {
     const res = await app.request('/session/' + id)
     cookies.push(res.headers.get('set-cookie')!.split(';')[0])
   }
+  const reviews = '/auth/admins/bgm'
+  const snapshot = JSON.stringify({ work: {name:'A'} })
+  db.prepare(`INSERT INTO bgm_reviews(subject,fingerprint,original,candidate,reason,first_seen,last_seen)
+    VALUES (12909, 'fixture', ?, ?, '原名不同', 1, 1)`).run(snapshot,JSON.stringify({work:{name:'B'}}))
+  const decision = { expectedOwner:1,id:1,revision:1,decision:'same' }
+  assert.equal((await request(2,reviews)).status,403)
+  assert.equal((await request(2,reviews,decision)).status,403)
+  assert.equal((await (await request(1,reviews+'?count=1')).json()).count,1)
+  assert.equal((await request(1,reviews,decision)).status,200)
+  assert.equal((await request(1,reviews,decision)).status,409)
+  assert.equal((await (await request(1,reviews+'?count=1')).json()).count,0)
+  assert.equal((await (await request(1,reviews)).json()).rows[0].decision,'same')
+  assert.equal((await request(1,reviews,{...decision,revision:2,decision:'pending'})).status,200)
+  assert.equal((await request(1,reviews,{...decision,revision:3,decision:'same'})).status,200)
+  console.log('PASS BGM review permissions, count, stale decision, reopen, accept')
   assert.deepEqual((await users(1)).filter(u => u.admin).map(u => u.id), [1])
   db.prepare("UPDATE users SET email_verified_at = 'verified' WHERE id = 5").run()
   assert.deepEqual((await users(5)).filter(u => u.configured).map(u => u.id).sort(), [1, 5])

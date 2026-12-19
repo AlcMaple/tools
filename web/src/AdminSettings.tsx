@@ -1,3 +1,4 @@
+import { BgmReviews } from './BgmReviews'
 import { ask } from './ConfirmAction'
 import { useEffect, useState } from 'react'
 import type { AdminAccount, AdminChange } from '../shared/admin'
@@ -5,13 +6,13 @@ import { AdminAuditLog } from './AdminAuditLog'
 import { auth } from './auth'
 import { toast } from './Toast'
 
-export function AdminSettings({ owner }: { owner: number }): JSX.Element {
+export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: number) => void }): JSX.Element {
   const [users, setUsers] = useState<AdminAccount[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
-  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs'>('admin')
+  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs' | 'bgm'>('admin')
   const [changes, setChanges] = useState(new Map<number, AdminChange>())
   const [saving, setSaving] = useState(false)
 
@@ -30,7 +31,7 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
   }, [attempt])
 
   function changeRole(user: AdminAccount, checked: boolean): void {
-    if (role === 'logs') return
+    if (role === 'logs' || role === 'bgm') return
     setChanges(current => {
       const next = new Map(current)
       const change = { ...next.get(user.id), id: user.id, [role]: user[role] === checked ? undefined : checked }
@@ -72,9 +73,10 @@ export function AdminSettings({ owner }: { owner: number }): JSX.Element {
         <button type="button" className={editingAdmins ? 'on' : ''} aria-pressed={editingAdmins} onClick={() => setRole('admin')}>管理员</button>
         <button type="button" className={role === 'restrictedCatalog' ? 'on' : ''} aria-pressed={role === 'restrictedCatalog'} onClick={() => setRole('restrictedCatalog')}>受限番剧</button>
         <button type="button" className={role === 'logs' ? 'on' : ''} aria-pressed={role === 'logs'} onClick={() => setRole('logs')}>操作日志</button>
+        <button type="button" className={role === 'bgm' ? 'on' : ''} aria-pressed={role === 'bgm'} onClick={() => setRole('bgm')}>BGM</button>
       </div>
     </div>
-    {role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
+    {role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
       : loadError ? <div className="row mt12">
         <span role="alert" className="small">{loadError}</span>
         <button className="btn btn-sm" type="button" onClick={() => setAttempt(attempt + 1)}>重新读取</button>

@@ -1,3 +1,4 @@
+import { isArchiveId } from '../shared/archive-id'
 // 生成/重建本地动漫索引 bgm_index.db（追番搜索加番的数据源，见 server/bgm/anime-index.ts）。
 //
 // 用法：
@@ -14,6 +15,7 @@
 import { explicitEndDate } from '../shared/catalog-planning'
 import type { SpecialEpisode } from '../shared/episode-layout'
 import '../server/http' // 副作用：EnvHttpProxyAgent，让 fetch 认 HTTPS_PROXY
+import { publish } from './merge-bgm'
 import Database from 'better-sqlite3'
 import { createReadStream, createWriteStream, renameSync, rmSync, statSync } from 'node:fs'
 import { Readable } from 'node:stream'
@@ -82,24 +84,6 @@ function indexTags(tags: unknown) {
   return { tags: legacy, discoveryTags: discovery === legacy ? null : discovery }
 }
 
-// 现有索引的条数（没有索引 / 读不出来都算 0，即「首次构建，无从比较」）
-function previousCount(): number {
-  try {
-    const old = new Database(indexDbPath, { readonly: true, fileMustExist: true })
-    const n = (old.prepare('SELECT COUNT(*) AS n FROM anime').get() as { n: number }).n
-    old.close()
-    return n
-  } catch {
-    return 0
-  }
-}
-
-// 条数护栏的阈值：新库不足上次的 90% 就拒绝替换。
-// 挡的是「**能解析但不完整**的档」—— 解析报错那种本来就走不到 rename，真正危险的是上游出了半份
-// 合法 JSON：脚本会当成功、原子替换进去，搜索直接缩水，而旧库已经没了、只能干等下周。
-// 正常周增量是几百条（本周 30502），跌破 10% 只可能是出事了。真要强推（比如上游口径变了）用 --force。
-const MIN_KEEP_RATIO = 0.9
-
 async function indexEpisodes(db: Database.Database, lines: AsyncIterable<string>, animeIds: Set<number>): Promise<Map<number, ChapterCounts>> {
   const counts = new Map<number, ChapterCounts>()
   const insert = db.prepare('INSERT INTO anime_episode (bgm_id, type, sort, episode_id, name, name_cn, airdate, duration) VALUES (?,?,?,?,?,?,?,?)')
@@ -109,9 +93,7 @@ async function indexEpisodes(db: Database.Database, lines: AsyncIterable<string>
     let o: Record<string, unknown>
     try {
       o = JSON.parse(line)
-    } catch {
-      continue
-    }
+    } catch (error) { throw Error("周档 JSON 损坏", {cause:error}) }
     const type = o.type === '0' ? 0 : o.type === '1' ? 1 : o.type
     if (type !== 0 && type !== 1) continue
     const sid = Number(o.subject_id)
@@ -133,138 +115,115 @@ async function indexEpisodes(db: Database.Database, lines: AsyncIterable<string>
 async function buildIndex(
   lines: AsyncIterable<string>,
   episodeLines: (() => AsyncIterable<string>) | null,
-  force = false,
   relationLines: (() => AsyncIterable<string>) | null = null,
 ): Promise<void> {
-  const tmp = indexDbPath + '.tmp'
+  const start = statSync(indexDbPath,{throwIfNoEntry:false})?.ino
+  const tmp = indexDbPath + '.' + process.pid + '.tmp'
   rmSync(tmp, { force: true })
   const db = new Database(tmp)
-  db.pragma('journal_mode = OFF') // 一次性批量建，不需要 WAL / 崩溃恢复，关了更快
-  db.pragma('synchronous = OFF')
-  db.exec(`
-    CREATE TABLE anime (
-      bgm_id  INTEGER PRIMARY KEY,
-      name    TEXT NOT NULL DEFAULT '',
-      name_cn TEXT NOT NULL DEFAULT '',
-      aliases TEXT NOT NULL DEFAULT '',
-      summary TEXT NOT NULL DEFAULT '',
-      tags    TEXT NOT NULL DEFAULT '[]',
-      discovery_tags TEXT,
-      date    TEXT NOT NULL DEFAULT '',
-      end_date TEXT NOT NULL DEFAULT '',
-      score   REAL NOT NULL DEFAULT 0,
-      -- 本篇集数。0 = 档里数不出来（没有章节数据 / 没扫 episode 文件），**不是**「0 集」；
-      -- 有 SP 时手帐仍能记录特别篇；两者都没有才退回条目详情
-      eps     INTEGER NOT NULL DEFAULT 0,
-      specials TEXT NOT NULL DEFAULT '[]',
-      nsfw    INTEGER NOT NULL DEFAULT 0,
-      votes   INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
-    CREATE TABLE anime_episode (
-      bgm_id INTEGER NOT NULL, type INTEGER NOT NULL, sort REAL, episode_id INTEGER NOT NULL,
-      name TEXT NOT NULL, name_cn TEXT NOT NULL, airdate TEXT NOT NULL, duration TEXT NOT NULL
-    );
-  `)
-  const ins = db.prepare(
-    `INSERT OR REPLACE INTO anime (bgm_id,name,name_cn,aliases,tags,discovery_tags,date,score,nsfw,votes,summary,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
-  )
-  const flush = db.transaction((batch: Row[]) => {
-    for (const r of batch) ins.run(r.bgm_id, r.name, r.name_cn, r.aliases, r.tags, r.discoveryTags, r.date, r.score, r.nsfw, r.votes, r.summary, r.end_date)
-  })
-
-  let n = 0
-  let seen = 0
-  let batch: Row[] = []
-  const animeIds = new Set<number>()
-  for await (const line of lines) {
-    if (!line) continue
-    seen++
-    let o: Record<string, unknown>
-    try {
-      o = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (Number(o.type) !== 2) continue // 只要动画（1漫画 2动画 3音乐 4游戏 6三次元）
-    const id = Number(o.id)
-    if (!id) continue
-    animeIds.add(id)
-    batch.push({
-      bgm_id: id,
-      name: String(o.name ?? ''),
-      name_cn: String(o.name_cn ?? ''),
-      aliases: JSON.stringify(parseAliasesFromWiki(o.infobox)),
-      summary: typeof o.summary === 'string' ? o.summary.trim().slice(0, 20_000) : '',
-      ...indexTags(o.tags),
-      date: String(o.date ?? ''),
-      end_date: explicitEndDate(o.infobox, String(o.date ?? '')),
-      score: Number(o.score) || 0,
-      nsfw: o.nsfw ? 1 : 0,
-      votes: voteCount(o.score_details),
-    })
-    if (batch.length >= 2000) {
-      flush(batch)
-      n += batch.length
-      batch = []
-    }
-  }
-  if (batch.length) {
-    flush(batch)
-    n += batch.length
-  }
-  // 目录的篇幅筛选只算本篇；手帐另取 SP，不让「13 集以内」的口径跟着进度条改变
-  let withEps = 0
-  if (episodeLines) {
-    // 周档逐行落到临时库，只把计数与 SP 短标签留在内存，避免常驻几十万集的标题
-    db.exec('BEGIN')
-    const counts = await indexEpisodes(db, episodeLines(), animeIds)
-    db.exec('CREATE INDEX anime_episode_subject ON anime_episode (bgm_id, type, sort, episode_id); COMMIT')
-    const upd = db.prepare('UPDATE anime SET eps = ?, specials = ? WHERE bgm_id = ?')
-    db.transaction(() => {
-      for (const [sid, { main, specials }] of counts) {
-        if (main) withEps++
-        specials.sort((a, b) => (a.sort ?? Infinity) - (b.sort ?? Infinity) || a.id - b.id)
-        upd.run(main, JSON.stringify(specials.map(({ sort, title }) => ({ sort, title }))), sid)
-      }
-    })()
-  }
-
-  if (relationLines) {
-    try {
-      const count = await importAnimeRelations(db, relationLines(), animeIds)
-      db.prepare("INSERT INTO meta (k,v) VALUES ('relation_count', ?)").run(String(count))
-    } catch (error) { db.close(); rmSync(tmp, { force: true }); throw error }
-  }
-  db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES ('built_at', ?)`).run(String(Date.now()))
-  db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES ('count', ?)`).run(String(n))
-  db.prepare(`INSERT OR REPLACE INTO meta (k,v) VALUES ('eps_count', ?)`).run(String(withEps))
-  db.close()
-
-  // 护栏：条数骤降就**不替换**，保住线上那份旧的（宁可数据旧一周，也别让搜索凭空缩水）。
-  // 退出码非 0，cron 的日志里才留得下痕迹。
-  const prev = previousCount()
-  if (prev && n < prev * MIN_KEEP_RATIO && !force) {
-    rmSync(tmp, { force: true })
-    throw new Error(
-      `条数骤降，已拒绝替换：新 ${n} 条 < 上次 ${prev} 条的 ${MIN_KEEP_RATIO * 100}%。\n` +
-        `线上仍用旧索引（${indexDbPath}）。多半是上游档不完整；确认无误要强推加 --force。`
+  try {
+    db.pragma('journal_mode = OFF') // 一次性批量建，不需要 WAL / 崩溃恢复，关了更快
+    db.pragma('synchronous = OFF')
+    db.exec(`
+      CREATE TABLE anime (
+        bgm_id  INTEGER PRIMARY KEY,
+        name    TEXT NOT NULL DEFAULT '',
+        name_cn TEXT NOT NULL DEFAULT '',
+        aliases TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        tags    TEXT NOT NULL DEFAULT '[]',
+        discovery_tags TEXT,
+        date    TEXT NOT NULL DEFAULT '',
+        end_date TEXT NOT NULL DEFAULT '',
+        score   REAL NOT NULL DEFAULT 0,
+        -- 本篇集数。0 = 档里数不出来（没有章节数据 / 没扫 episode 文件），**不是**「0 集」；
+        -- 有 SP 时手帐仍能记录特别篇；两者都没有才退回条目详情
+        eps     INTEGER NOT NULL DEFAULT 0,
+        specials TEXT NOT NULL DEFAULT '[]',
+        nsfw    INTEGER NOT NULL DEFAULT 0,
+        votes   INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+      CREATE TABLE anime_episode (
+        bgm_id INTEGER NOT NULL, type INTEGER NOT NULL, sort REAL, episode_id INTEGER NOT NULL,
+        name TEXT NOT NULL, name_cn TEXT NOT NULL, airdate TEXT NOT NULL, duration TEXT NOT NULL
+      );
+    `)
+    const ins = db.prepare(
+      `INSERT OR REPLACE INTO anime (bgm_id,name,name_cn,aliases,tags,discovery_tags,date,score,nsfw,votes,summary,end_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
     )
-  }
+    const flush = db.transaction((batch: Row[]) => {
+      for (const r of batch) ins.run(r.bgm_id, r.name, r.name_cn, r.aliases, r.tags, r.discoveryTags, r.date, r.score, r.nsfw, r.votes, r.summary, r.end_date)
+    })
 
-  renameSync(tmp, indexDbPath)
-  console.log(
-    `扫描 ${seen} 条 → 收录动画 ${n} 条${prev ? `（上次 ${prev} 条）` : ''}` +
-      `，其中 ${withEps} 条数出了本篇集数 → ${indexDbPath}`
-  )
+    let batch: Row[] = []
+    const animeIds = new Set<number>()
+    for await (const line of lines) {
+      if (!line) continue
+      let o: Record<string, unknown>
+      try {
+        o = JSON.parse(line)
+      } catch (error) { throw Error("周档 JSON 损坏", {cause:error}) }
+      if (Number(o.type) !== 2) continue // 只要动画（1漫画 2动画 3音乐 4游戏 6三次元）
+      const id = Number(o.id)
+      if (!Number.isSafeInteger(id) || id <= 0 || isArchiveId(id)) throw Error('动画 ID 无效')
+      if (animeIds.has(id)) {
+        flush(batch)
+        batch = []
+        const prior = db.prepare('SELECT name,name_cn,date FROM anime WHERE bgm_id=?').get(id) as Row
+        if (prior.name !== String(o.name ?? '') || prior.name_cn !== String(o.name_cn ?? '') || prior.date !== String(o.date ?? '')) throw Error('周档内同 ID 资料矛盾 '+id)
+        continue
+      }
+      animeIds.add(id)
+      batch.push({
+        bgm_id: id,
+        name: String(o.name ?? ''),
+        name_cn: String(o.name_cn ?? ''),
+        aliases: JSON.stringify(parseAliasesFromWiki(o.infobox)),
+        summary: typeof o.summary === 'string' ? o.summary.trim().slice(0, 20_000) : '',
+        ...indexTags(o.tags),
+        date: String(o.date ?? ''),
+        end_date: explicitEndDate(o.infobox, String(o.date ?? '')),
+        score: Number(o.score) || 0,
+        nsfw: o.nsfw ? 1 : 0,
+        votes: voteCount(o.score_details),
+      })
+      if (batch.length >= 2000) {
+        flush(batch)
+        batch = []
+      }
+    }
+    if (batch.length) {
+      flush(batch)
+    }
+    // 目录的篇幅筛选只算本篇；手帐另取 SP，不让「13 集以内」的口径跟着进度条改变
+    if (episodeLines) {
+      // 周档逐行落到临时库，只把计数与 SP 短标签留在内存，避免常驻几十万集的标题
+      db.exec('BEGIN')
+      const counts = await indexEpisodes(db, episodeLines(), animeIds)
+      db.exec('CREATE INDEX anime_episode_subject ON anime_episode (bgm_id, type, sort, episode_id); COMMIT')
+      const upd = db.prepare('UPDATE anime SET eps = ?, specials = ? WHERE bgm_id = ?')
+      db.transaction(() => {
+        for (const [sid, { main, specials }] of counts) {
+          specials.sort((a, b) => (a.sort ?? Infinity) - (b.sort ?? Infinity) || a.id - b.id)
+          upd.run(main, JSON.stringify(specials.map(({ sort, title }) => ({ sort, title }))), sid)
+        }
+      })()
+    }
+
+    if (relationLines) await importAnimeRelations(db, relationLines(), animeIds)
+    publish(db,tmp,indexDbPath,start)
+  } finally {
+    if (db.open) db.close()
+    rmSync(tmp,{force:true})
+  }
 }
 
-// ── 下载 + 解压（无 --file 时走这条）────────────────────────────────────────────
 async function downloadDump(): Promise<string> {
   const meta = (await (await fetch(LATEST_JSON)).json()) as { browser_download_url?: string; name?: string; size?: number }
   const url = meta.browser_download_url
   if (!url) throw new Error('latest.json 里没有 browser_download_url')
-  const zipPath = join(tmpdir(), 'bgm-archive-dump.zip')
+  const zipPath = join(tmpdir(), `bgm-archive-dump-${process.pid}.zip`)
   console.log(`下载 ${meta.name}（${((meta.size ?? 0) / 1e6).toFixed(0)}MB）…`)
   const res = await fetch(url)
   if (!res.ok || !res.body) throw new Error('下载失败：HTTP ' + res.status)
@@ -309,7 +268,6 @@ async function* unzipLines(zipPath: string, inner: string): AsyncIterable<string
 }
 
 async function main(): Promise<void> {
-  const force = process.argv.includes('--force')
   const i = process.argv.indexOf('--file')
   if (i >= 0 && process.argv[i + 1]) {
     const path = process.argv[i + 1]
@@ -322,7 +280,6 @@ async function main(): Promise<void> {
     await buildIndex(
       createInterface({ input: createReadStream(path), crlfDelay: Infinity }),
       epPath ? () => createInterface({ input: createReadStream(epPath), crlfDelay: Infinity }) : null,
-      force,
       relationPath ? () => createInterface({ input: createReadStream(relationPath), crlfDelay: Infinity }) : null,
     )
     return
@@ -336,12 +293,12 @@ async function main(): Promise<void> {
   const epInner = episodeFileInZip(members)
   const relationInner = members.find(x => /(^|\/)subject[-_]relations\.jsonlines$/i.test(x)) ?? null
   console.log(`解压取 ${inner}${epInner ? ` + ${epInner}` : '（压缩包里没有 episode 档，集数留空）'}`)
-  await buildIndex(unzipLines(zip, inner), epInner ? () => unzipLines(zip, epInner) : null, force, relationInner ? () => unzipLines(zip, relationInner) : null)
+  await buildIndex(unzipLines(zip, inner), epInner ? () => unzipLines(zip, epInner) : null, relationInner ? () => unzipLines(zip, relationInner) : null)
   if (!suppliedArchive) rmSync(zip, { force: true })
 }
 
 main().catch((e) => {
-  // 到这儿 = 索引没被替换（护栏拦下、或下载/解析失败）。非 0 退出让 cron 日志留痕。
+
   console.error('构建索引失败：', e instanceof Error ? e.message : e)
   process.exit(1)
 })

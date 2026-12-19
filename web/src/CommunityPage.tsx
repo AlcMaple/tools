@@ -1,3 +1,4 @@
+import { isArchiveId } from '../shared/archive-id'
 import { useEffect, useMemo, useState } from 'react'
 import {
   coverImageProps,
@@ -532,7 +533,7 @@ function PublicTrackCard({ track, username }: { track: PublicTrack; username: st
             </div>
           )}
         </div>
-        {track.bgmId > 0 ? (
+        {track.bgmId > 0 && !isArchiveId(track.bgmId) ? (
           <a className="link small community-track-link" href={`https://bgm.tv/subject/${track.bgmId}`} target="_blank" rel="noreferrer">
             去看看这部番 <Ic name="external" cls="ic ic-sm" />
           </a>

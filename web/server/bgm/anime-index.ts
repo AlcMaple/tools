@@ -1,3 +1,4 @@
+import { isArchiveId } from '../../shared/archive-id'
 // 本地动漫索引 —— 追番「搜索加番」的数据源。
 //
 // 为什么本地：BGM 在线搜索对「单服务器 IP 高频查询」不友好，一旦把 IP 搞进限流/黑名单，周历和封面
@@ -5,7 +6,7 @@
 // 动画灌进一个**独立只读**的 `bgm_index.db`，搜索全打本地 → 毫秒级、零 BGM 请求、动漫量=BGM 全量、中文名齐全。
 // 索引由 `scripts/build-bgm-index.ts` 生成/重建（原子替换）；封面档里没有，加追番时按老路径拉 detail 补。
 //
-// 跟 web.db 分开两张库：这张大、只读、可随时整体重建，不该跟用户数据混在一起。
+// 跟 web.db 分开两张库：历史作品和章节也保存在这里，重建和恢复都要带上上一版索引
 import Database from 'better-sqlite3'
 import type { Database as DB } from 'better-sqlite3'
 import { statSync } from 'node:fs'
@@ -118,4 +119,25 @@ export function indexStatus(): { ready: boolean; count: number; builtAt: number 
   } catch {
     return { ready: false, count: 0, builtAt: 0 }
   }
+}
+
+let protectedIndex: DB | null = null
+let protectedIds = new Set<number>()
+export function isProtectedAnime(id: number) {
+  if (id <= 0) return false
+  if (isArchiveId(id)) return true
+  const h = openOfflineIndex()
+  if (!h) return false
+  if (protectedIndex !== h) {
+    protectedIds = new Set(h.prepare("SELECT 1 FROM sqlite_master WHERE name='protected_anime'").get()
+      ? h.prepare<[],number>('SELECT bgm_id FROM protected_anime').pluck().all() : [])
+    protectedIndex = h
+  }
+  return protectedIds.has(id)
+}
+
+export function protectedWork(id: number) {
+  return isProtectedAnime(id) ? openOfflineIndex()?.prepare<[number], {
+    name:string; name_cn:string; date:string; tags:string; aliases:string; score:number
+  }>('SELECT name,name_cn,date,tags,aliases,score FROM anime WHERE bgm_id=?').get(id) : undefined
 }

@@ -75,6 +75,8 @@ export function searchAnimeTable(
   if (!q) return []
   const singleAscii = /^[a-z0-9]$/i.test(q)
   const grams = singleAscii ? [q] : queryGrams(q)
+  // 单字母加标点的原名（如 A！）没有二元组，仍应允许整串匹配
+  if (!grams.length && /[a-z0-9]/i.test(q)) grams.push(q)
   if (!grams.length) return []
   if (table !== 'anime' && table !== 'bgm_search_additions' && table !== 'shared_anime') {
     throw new Error(`不支持的动漫搜索表：${String(table)}`)

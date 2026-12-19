@@ -1,3 +1,4 @@
+import { isArchiveId } from '../../shared/archive-id'
 import type { SourceBinding, SourceId, Track, WatchMode } from '../api'
 import { Ic } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
@@ -72,7 +73,7 @@ export function TrackListRow({
             />
             {canEditExternalWatch && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
             {!t.downloadBlocked && <CatalogDownloadButton id={t.bgmId} title={title} />}
-            <a
+            {!isArchiveId(t.bgmId) && <a
               className="btn btn-sm btn-ghost"
               href={`https://bgm.tv/subject/${t.bgmId}`}
               target="_blank"
@@ -81,7 +82,7 @@ export function TrackListRow({
             >
               <Ic name="external" cls="ic ic-sm" />
               BGM
-            </a>
+            </a>}
           </>
         )}
         <button

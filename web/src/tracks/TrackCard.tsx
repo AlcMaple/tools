@@ -1,3 +1,4 @@
+import { isArchiveId } from '../../shared/archive-id'
 import { ask } from '../ConfirmAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -241,7 +242,7 @@ export function TrackCard({
                 locating={locating}
                 onPick={onContinue}
               />
-              <a
+              {!isArchiveId(t.bgmId) && <a
                 className="btn btn-sm btn-ghost"
                 href={`https://bgm.tv/subject/${t.bgmId}`}
                 target="_blank"
@@ -250,7 +251,7 @@ export function TrackCard({
               >
                 <Ic name="external" cls="ic ic-sm" />
                 BGM
-              </a>
+              </a>}
             </>
           )}
           <button

@@ -89,6 +89,11 @@ async function request<T>(path: string, body?: unknown, signal?: AbortSignal): P
   return data as T
 }
 
+export interface BgmReview {
+  id:number; subject:number; archive_id:number|null; closed:number; revision:number; reason:string; original:string; candidate:string
+  first_seen:number; last_seen:number; decision:'same'|'different'|'pending'
+}
+
 type MeRes = {
   id: number
   username: string
@@ -246,6 +251,10 @@ export const auth = {
   adminAudit(params: URLSearchParams, signal: AbortSignal): Promise<AdminAuditPage> {
     return request('/admins/logs?' + params, undefined, signal)
   },
+  bgmCount: () => request<{count:number}>('/admins/bgm?count=1'),
+  bgmReviews: () => request<{rows:BgmReview[]}>('/admins/bgm'),
+  bgmDecision: (expectedOwner:number,id:number,revision:number,decision:BgmReview['decision']) =>
+    request('/admins/bgm',{expectedOwner,id,revision,decision}),
   adminAccounts(): Promise<{ users: AdminAccount[] }> {
     return request('/admins')
   },

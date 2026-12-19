@@ -1,3 +1,4 @@
+import { isProtectedAnime } from './anime-index'
 // BGM 条目详情 —— 加追番与手动条目回填共用：标题、标签、别名、放送日期、封面与集数。
 //
 // 为什么非要多这一次请求：周历接口（/calendar）**不返标签，也不返别名**，只有条目详情有。
@@ -51,11 +52,13 @@ function aliasesFromInfobox(infobox: unknown): string[] {
 
 // 普通加番在后台队列补详情；手动回填 BGM 的交互路径可单独限制等待时间
 export async function fetchSubjectDetail(bgmId: number, timeoutMs = 10000): Promise<SubjectDetail> {
+  if (isProtectedAnime(bgmId)) throw Error('历史条目已暂停在线回填')
   const raw = (await fetchJson(`https://api.bgm.tv/v0/subjects/${bgmId}`, {
     headers: BGM_HEADERS,
     timeoutMs,
   })) as Record<string, unknown>
 
+  if (isProtectedAnime(bgmId)) throw Error('条目状态已变化，已停止回填')
   // tags 是 [{name, count}]，按 count 已倒序；跟 app 一样只留前 4 个
   //（BGM_TAG_LIMIT——再多卡片一行放不下，而且长尾标签没有过滤价值）
   const tags = Array.isArray(raw.tags)

@@ -1,3 +1,4 @@
+import { openOfflineIndex, isProtectedAnime } from './anime-index'
 import { randomUUID } from 'node:crypto'
 import { EXTERNAL_WATCH_MAX_EPISODES, externalWatchResolver, externalWatchUrl, type ExternalWatchConfig, type ExternalWatchResult } from '../../shared/external-watch'
 import { db } from '../db'
@@ -32,7 +33,13 @@ const confirmedTotals = db.prepare<[], { bgm_id: number; total: number }>(`SELEC
 const pendingChecks = new Map<number, Promise<{ missing: boolean; warning: string }>>()
 let totals: ReadonlyMap<number, number> | undefined
 
+let totalsIndex: ReturnType<typeof openOfflineIndex> = null
 export function externalEpisodeTotals(): ReadonlyMap<number, number> {
+  const current = openOfflineIndex()
+  if (current !== totalsIndex) {
+    totals = undefined
+    totalsIndex = current
+  }
   return totals ??= new Map(confirmedTotals.all().map(row => [row.bgm_id, row.total]))
 }
 
@@ -41,6 +48,7 @@ export async function reconcileWatchEpisodes(id: number, indexed: number | undef
   const row = watchTotal.get(id)
   if (!row || row.total === indexed) return { catalogEpisodes: indexed }
   const cached = checkedPage.get(id)
+  if (isProtectedAnime(id)) return { catalogEpisodes: cached?.missing ? row.total : indexed }
   const age = cached ? Date.now() - cached.checked_at : Infinity
   // 读详情按天复用核验；保存时重新核对。上游失败后留出冷却时间，浏览或连点保存都不会立即重试
   if (cached && (cached.warning ? age < 15 * 60_000 : !saving && age < 86_400_000)) {
@@ -49,6 +57,7 @@ export async function reconcileWatchEpisodes(id: number, indexed: number | undef
   let check = pendingChecks.get(id)
   if (!check) {
     check = checkPublicSubjectPage(id).then(result => {
+      if (isProtectedAnime(id)) return {missing:!!cached?.missing,warning:cached?.warning ?? ''}
       storeCheck.run(id, Number(result.missing), result.warning, Date.now())
       if (totals && totals.has(id) !== result.missing) totals = undefined
       return result

@@ -53,8 +53,16 @@ function normalizeLegacySettingsHash(): void {
 
 export function SettingsPage(): JSX.Element | null {
   const { user } = useAuth()
-  const legacySprite = useSpriteStyle() === 'old'
   const [module, setModule] = useState<Module>(moduleFromHash)
+  const [reviewCount,setReviewCount] = useState<number|null>(null)
+  useEffect(() => {
+    if (!user?.admin) return
+    let active = true
+    void auth.bgmCount().then(({count}) => { if(active) setReviewCount(count) })
+      .catch(() => { if(active) setReviewCount(-1) })
+    return () => { active = false }
+  }, [user?.admin,user?.id])
+  const legacySprite = useSpriteStyle() === 'old'
   const [xifanOpened, setXifanOpened] = useState(module === 'xifan')
 
   useEffect(() => {
@@ -167,12 +175,13 @@ export function SettingsPage(): JSX.Element | null {
 
           {user.admin && (
             <section className={`pocket${module === 'admins' ? ' open' : ''}`} data-mod="admins">
-              <button className="pocket-tab" type="button" aria-expanded={module === 'admins'} onClick={() => selectModule('admins')}>
+              <button className="pocket-tab" style={{position:'relative'}} type="button" aria-expanded={module === 'admins'} onClick={() => selectModule('admins')}>
                 <Ic name="user" />
                 管理员
+                {!!reviewCount && <span className="small" style={{position:'absolute',right:40,width:'max-content'}}>{reviewCount<0?'冲突列表读取失败':`BGM 待确认 ${reviewCount}`}</span>}
                 <Ic name="chev" cls="ic chev" />
               </button>
-              <div className="pocket-body">{module === 'admins' && <AdminSettings key={user.id} owner={user.id} />}</div>
+              <div className="pocket-body">{module === 'admins' && <AdminSettings key={user.id} owner={user.id} onCount={setReviewCount} />}</div>
             </section>
           )}
 

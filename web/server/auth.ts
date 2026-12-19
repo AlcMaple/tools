@@ -1,3 +1,4 @@
+import { recoverSplit, splitReview } from './bgm/archive'
 // 账号体系 —— 开放注册 + 用户名/密码,另有邮箱验证码快捷注册 / 登录。
 // 密码用 Node 内置 scrypt 哈希(不引 bcrypt 依赖),会话用 JWT httpOnly 签名 cookie(无状态,不建 session 表)。
 import { Hono } from 'hono'
@@ -9,6 +10,8 @@ import { promisify } from 'node:util'
 import { domainToASCII } from 'node:url'
 import { AUTH_SECRET, IS_PRODUCTION } from './secrets'
 import { db } from './db'
+import { openOfflineIndex } from './bgm/anime-index'
+import { initReviews, replay, reviewList, decide } from './bgm/reviews'
 import { AuditFilterError, listAdminActions, recordAdminAction } from './admin-audit'
 import { canSeeRestrictedCatalog, configuredAdminIds, isAdminUid, listAdminAccounts, setLocalDevelopmentAdmin, updateAdminAccounts } from './admin'
 import type { AdminChange } from '../shared/admin'
@@ -1115,6 +1118,48 @@ auth.get('/admins/logs', async (c) => {
     if (error instanceof AuditFilterError) return c.json({ error: error.message }, 400)
     throw error
   }
+})
+
+initReviews(db)
+db.transaction(() => recoverSplit(db)).immediate()
+auth.get('/admins/bgm', async c => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  c.header('Cache-Control','no-store')
+  return c.json(db.transaction(() => {
+    replay(db,openOfflineIndex())
+    if (c.req.query('count')) return { count: db.prepare("SELECT count(*) FROM bgm_reviews WHERE decision='pending'").pluck().get() }
+    return { rows: reviewList(db) }
+  }).immediate())
+})
+
+auth.post('/admins/bgm', async c => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  const body = await readJson(c)
+  if (!body || body.expectedOwner !== session.uid || typeof body.id !== 'number' || typeof body.revision !== 'number' || typeof body.decision !== 'string'
+    || !['same','different','pending'].includes(body.decision)) return c.json({error:'请重新打开待处理列表'},400)
+  const {id,revision,decision} = body
+  if (!Number.isSafeInteger(id) || !Number.isSafeInteger(revision)) return c.json({error:'候选编号无效'},400)
+  if (decision === 'different') {
+    if (!isAdminUid(session.uid)) return c.json({ error:'需要管理员权限' },403)
+    try {
+      const archiveId = splitReview(db,id,revision,session.uid)
+      return archiveId ? c.json({ok:true,archiveId}) : c.json({error:'候选已变化，请刷新后重新确认'},409)
+    } catch(error) {
+      console.error('[bgm] 拆分失败',error)
+      const reason = error instanceof Error ? error.message : ''
+      const message = reason.startsWith('封面正在') || reason.startsWith('原作已变化') ? reason
+        : reason.includes('ENOENT') ? '缺少原作封面或索引文件，已中止拆分' : '拆分未完成，请核对原作、封面文件及处理记录'
+      return c.json({ error:message },409)
+    }
+  }
+  const result = db.transaction(() => {
+    if (!isAdminUid(session.uid)) return false
+    replay(db,openOfflineIndex())
+    return decide(db,id,revision,decision,session.uid)
+  }).immediate()
+  return result ? c.json({ ok:true }) : c.json({error:'候选已变化，请刷新后重新确认'},409)
 })
 
 auth.get('/admins', async (c) => {

@@ -1,3 +1,5 @@
+import { withCoverFileLock } from './cover-file-lock'
+import { isProtectedAnime, protectedWork } from './bgm/anime-index'
 // 追番 API —— 用户数据,必须登录。
 //
 // **写入一律是字段级 patch,绝不整条替换**:body 里没给的字段保持原样,沉默 ≠ 置空。
@@ -296,26 +298,6 @@ const importUpdateStmt = db.prepare(`
   WHERE user_id = @user_id AND bgm_id = @bgm_id
 `)
 
-// 同一份本地封面文件的写入 / 删除必须串行。否则导入提交后发起的异步 unlink 可能晚于
-// 用户紧接着上传的新文件完成，最终把刚上传的字节删掉。删除真正执行前再看一次 DB：
-// cover_mime 已恢复说明新的本地封面已经生效，这次旧孤儿清理就应作废。
-const coverFileTails = new Map<string, Promise<void>>()
-
-async function withCoverFileLock<T>(uid: number, bgmId: number, run: () => Promise<T>): Promise<T> {
-  const key = `${uid}:${bgmId}`
-  const previous = coverFileTails.get(key) ?? Promise.resolve()
-  const operation = previous.then(run, run)
-  const tail = operation.then(
-    () => undefined,
-    () => undefined,
-  )
-  coverFileTails.set(key, tail)
-  void tail.then(() => {
-    if (coverFileTails.get(key) === tail) coverFileTails.delete(key)
-  })
-  return operation
-}
-
 async function withCoverFileLocks<T>(uid: number, bgmIds: number[], run: () => Promise<T>): Promise<T> {
   const ids = [...new Set(bgmIds)].sort((a, b) => a - b)
   const acquire = (index: number): Promise<T> =>
@@ -491,7 +473,7 @@ const detailScheduled = new Set<string>()
 // provisionalTitle：从同好处加入、索引里查不到官方名时先借用分享者那条的标题（可能是对方的自定义标题）。
 // 补全时只要标题仍是这份临时值就换成官方的；读者在等待期间自己改过就以读者为准
 function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title: string; titleCn: string }): void {
-  if (bgmId <= 0) return
+  if (bgmId <= 0 || isProtectedAnime(bgmId)) return
   const existing = oneStmt.get(uid, bgmId) as TrackRow | undefined
   if (!existing || (!needsDetail(existing) && !provisionalTitle)) return
   const key = `${uid}:${bgmId}`
@@ -503,6 +485,7 @@ function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title:
       if (!recheck || (!needsDetail(recheck) && !provisionalTitle)) return
       try {
         const d = await scheduleBgmCoverRequest(() => fetchSubjectDetail(bgmId))
+        if (isProtectedAnime(bgmId)) return
         const apply = db.transaction(() => {
           // 网络返回后必须重新读。等待期间 app 同步可能已经写入了更完整的数据，后台补全只填
           // 此刻仍为空的字段，绝不拿请求前的旧快照覆盖新值。
@@ -702,7 +685,9 @@ async function backfillImportTags(uid: number, bgmIds: number[]): Promise<void> 
     const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
     if (!current || parseList(current.bgm_tags).length > 0) continue
     try {
+      if (isProtectedAnime(bgmId)) continue
       const detail = await pacedRequest(() => fetchSubjectDetail(bgmId))
+      if (isProtectedAnime(bgmId)) continue
       if (!detail.tags.length) continue
       const recheck = oneStmt.get(uid, bgmId) as TrackRow | undefined
       if (!recheck || parseList(recheck.bgm_tags).length > 0) continue
@@ -931,11 +916,12 @@ tracks.post('/add', async (c) => {
     // 丢了回执或两页同时点加番时，只返回现有记录，不重置进度、状态或自定义封面。
     const existing = oneStmt.get(uid, bgmId) as TrackRow | undefined
     if (existing) return { row: existing, created: false }
+    const retained = protectedWork(bgmId)
     insertStmt.run({
       user_id: uid, bgm_id: bgmId, status: 'plan', episode: 0,
-      total_episodes: initialTotal(bgmId, airDate), title: shared ? (shared.name || shared.name_cn) : title, title_cn: shared?.name_cn ?? titleCn, cover: shared ? '' : cover,
-      air_weekday: shared ? weekdayFromDate(shared.date) : airWeekday || weekdayFromDate(airDate), air_date: shared?.date ?? airDate, score: shared ? 0 : score,
-      bgm_tags: shared?.tags ?? '[]', user_tags: '[]', aliases: shared?.aliases ?? '[]', extra: '{}', observe_count: 0, updated_at: now,
+      total_episodes: initialTotal(bgmId, retained?.date ?? airDate), title: retained ? retained.name : shared ? (shared.name || shared.name_cn) : title, title_cn: retained?.name_cn ?? shared?.name_cn ?? titleCn, cover: retained || shared ? '' : cover,
+      air_weekday: retained ? weekdayFromDate(retained.date) : shared ? weekdayFromDate(shared.date) : airWeekday || weekdayFromDate(airDate), air_date: retained?.date ?? shared?.date ?? airDate, score: retained ? retained.score : shared ? 0 : score,
+      bgm_tags: retained?.tags ?? shared?.tags ?? '[]', user_tags: '[]', aliases: retained?.aliases ?? shared?.aliases ?? '[]', extra: '{}', observe_count: 0, updated_at: now,
     })
     if (candidate) saveSearchAddition(candidate, now)
     bumpRev(uid)
@@ -1083,7 +1069,8 @@ tracks.put('/:bgmId', async (c) => {
       if (nextEpisode <= prev.episode) return { row: prev, fillDetail: false, orphanedCover: false }
     }
     if (!prev) {
-      const airDate = shared?.date ?? String(body.airDate ?? '')
+      const retained = protectedWork(bgmId)
+      const airDate = retained?.date ?? shared?.date ?? String(body.airDate ?? '')
       const insertedTotal = isPrivateAnimeId(bgmId)
         ? (hasTotal ? nextTotal : null)
         : initialTotal(bgmId, airDate)
@@ -1096,15 +1083,15 @@ tracks.put('/:bgmId', async (c) => {
         status: nextStatus ?? 'watching',
         episode: insertedEpisode,
         total_episodes: insertedTotal,
-        title: shared ? (shared.name || shared.name_cn) : isPrivateAnimeId(bgmId) ? customTitle : String(body.title ?? ''),
-        title_cn: shared?.name_cn ?? String(body.titleCn ?? ''),
-        cover: shared ? '' : String(body.cover ?? ''),
+        title: retained ? retained.name : shared ? (shared.name || shared.name_cn) : isPrivateAnimeId(bgmId) ? customTitle : String(body.title ?? ''),
+        title_cn: retained?.name_cn ?? shared?.name_cn ?? String(body.titleCn ?? ''),
+        cover: shared || retained ? '' : String(body.cover ?? ''),
         air_weekday: Number(body.airWeekday) || weekdayFromDate(airDate),
         air_date: airDate,
-        score: shared ? 0 : Number(body.score) || 0,
-        bgm_tags: shared?.tags ?? '[]',
+        score: retained ? retained.score : shared ? 0 : Number(body.score) || 0,
+        bgm_tags: retained?.tags ?? shared?.tags ?? '[]',
         user_tags: JSON.stringify(nextUserTags ?? []),
-        aliases: shared?.aliases ?? '[]',
+        aliases: retained?.aliases ?? shared?.aliases ?? '[]',
         extra: (hasGoodEpisodes || hasGoodEpisodeNotes || hasFavorite)
           ? JSON.stringify({
               goodEpisodes: normalizeGoodEpisodes(body.goodEpisodes),

@@ -1,3 +1,4 @@
+import { isProtectedAnime } from './bgm/anime-index'
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { parseCatalogPerformance } from '../shared/catalog-performance'
 import { isCatalogPositionIds } from '../shared/catalog-position'
@@ -503,7 +504,7 @@ app.get('/api/search', async (c) => {
     const base = { ready, total: st.count, builtAt: st.builtAt }
     if (!q.trim()) return c.json({ ...base, source: 'online', data: [] })
     const online = await searchOnline(q)
-    const hits = restricted ? online.hits : online.hits.filter(hit => !isRestrictedIndexedAnime(hit.bgmId))
+    const hits = online.hits.filter(hit => !isProtectedAnime(hit.bgmId) && (restricted || !isRestrictedIndexedAnime(hit.bgmId)))
     done('online', hits.length)
     return c.json({ ...base, source: 'online', data: [...hits, ...shared], onlineError: online.error })
   }
@@ -640,8 +641,10 @@ app.get('/api/subject-cover/:id', async (c) => {
   if (!Number.isSafeInteger(id) || id <= 0) return c.text('invalid subject', 400)
   c.header('Cache-Control', 'no-store')
   if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog((await getSession(c))?.uid)) return c.text('no cover', 404)
+  if (isProtectedAnime(id)) return c.text('no cover', 404)
+  const version = indexStatus().builtAt
   const cached = subjectCovers.get(id)
-  if (cached && Date.now() - cached.at < 3600_000) return c.redirect(cached.path)
+  if (cached && cached.at >= version && Date.now() - cached.at < 3600_000) return c.redirect(cached.path)
   let request = subjectCoverRequests.get(id)
   if (!request) {
     request = scheduleBgmCoverRequest(async () => {
@@ -667,13 +670,15 @@ app.get('/api/subject-cover/:id', async (c) => {
       if (url.hostname !== 'lain.bgm.tv' || !COVER_PATH_RE.test(url.pathname)) throw new Error('BGM cover missing')
       const path = `/api/cover${url.pathname}`
       if (subjectCovers.size >= 128) subjectCovers.delete(subjectCovers.keys().next().value!)
+      if (isProtectedAnime(id) || indexStatus().builtAt !== version) throw Error('已暂停自动更新封面')
       subjectCovers.set(id, { path, at: Date.now() })
       return path
     })
     subjectCoverRequests.set(id, request)
   }
   try {
-    return c.redirect(await request)
+    const path = await request
+    return isProtectedAnime(id) ? c.text('no cover',404) : c.redirect(path)
   } catch (error) {
     console.warn(`[cover] subject=${id}`, error)
     return c.text(error instanceof CoverError ? error.message : 'subject cover unavailable', error instanceof CoverError ? 503 : 502)

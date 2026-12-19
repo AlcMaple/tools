@@ -1,3 +1,4 @@
+import { isProtectedAnime } from './bgm/anime-index'
 // 推荐与点评助手 —— 用户数据，必须登录。
 //
 // 每 (user_id, bgm_id, mode) 至多：一份草稿（review_drafts）+ 一份「当前内容」（review_contents）。
@@ -263,13 +264,14 @@ function infoboxValue(infobox: unknown, key: string): string[] {
 async function buildMaterial(bgmId: number, track: TrackRow): Promise<Material> {
   let raw: Record<string, unknown> = {}
   try {
-    raw = (await fetchJson(`https://api.bgm.tv/v0/subjects/${bgmId}`, {
+    if (!isProtectedAnime(bgmId)) raw = (await fetchJson(`https://api.bgm.tv/v0/subjects/${bgmId}`, {
       headers: BGM_HEADERS,
       timeoutMs: 10000,
     })) as Record<string, unknown>
   } catch {
     // BGM 抖动不阻断：用追番表里已有的标题兜底，资料少一点，用户仍能生成 / 手写
   }
+  if (isProtectedAnime(bgmId)) raw = {}
   const infobox = raw.infobox
   const rating = (raw.rating ?? {}) as Record<string, unknown>
   const tags = Array.isArray(raw.tags)
