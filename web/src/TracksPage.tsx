@@ -511,25 +511,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const viewToggle = <ViewModeToggle value={view} onChange={setView} />
   const toolbar = (
     <div className="track-tools">
-      <div className="row trk-toolbar" style={{ flexWrap: 'wrap' }}>
-        <div className="searchbar searchbar-clearable">
-          <Ic name="search" cls="ic" />
-          <input
-            id="trkSearch"
-            spellCheck={false}
-            autoComplete="off"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="在这页里搜番名…"
-          />
-          {query && (
-            <button type="button" className="search-clear" onClick={() => onQueryChange('')} aria-label="清空搜索">
-              <Ic name="x" cls="ic ic-sm" />
-            </button>
-          )}
-        </div>
-        <TagFilter all={allTags} selected={tags} onChange={setTags} />
-      </div>
+      <TrackFilters query={query} onQueryChange={onQueryChange} all={allTags} selected={tags} setSelected={setTags} />
       {(wide || view !== 'timeline') && <div className="track-order-row">
         {view !== 'timeline' && <AnimeOrderBar value={sort} onChange={setSort} onToday={() => setSort('today')} />}
         {wide && viewToggle}
@@ -797,106 +779,133 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   )
 }
 
-// ── 类型过滤 ───────────────────────────────────────────────────────────────────
-function TagFilter({
+function TrackFilters({
+  query,
+  onQueryChange,
   all,
   selected,
-  onChange,
+  setSelected,
 }: {
+  query: string
+  onQueryChange: (query: string) => void
   all: [string, number][]
   selected: Set<string>
-  onChange: (s: Set<string>) => void
+  setSelected: React.Dispatch<React.SetStateAction<Set<string>>>
 }): JSX.Element {
-  const [open, setOpen] = useState(false)
+  // 只在展开时置顶已选项，连选时不让下一格从指尖下移走
+  const [pinned, setPinned] = useState<ReadonlySet<string> | null>(null)
+  const open = pinned !== null
   const [tagQuery, setTagQuery] = useState('')
   const box = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   const tagSearch = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    if (!open) {
-      setTagQuery('')
-      return
-    }
-    const focusTimer = window.setTimeout(() => tagSearch.current?.focus(), 0)
-    return () => window.clearTimeout(focusTimer)
-  }, [open])
+  const close = (): void => {
+    setPinned(null)
+    setTagQuery('')
+  }
+
+  const searchTags = (value: string): void => {
+    setTagQuery(value)
+    if (list.current) list.current.scrollTop = 0
+  }
 
   const toggle = (t: string): void => {
-    const next = new Set(selected)
-    next.has(t) ? next.delete(t) : next.add(t)
-    onChange(next)
+    setSelected((prev) => {
+      const next = new Set(prev)
+      next.has(t) ? next.delete(t) : next.add(t)
+      return next
+    })
   }
 
   const visibleTags = useMemo(() => {
+    if (!pinned) return []
     const q = tagQuery.trim().toLowerCase()
-    return q ? all.filter(([tag]) => tag.toLowerCase().includes(q)) : all
-  }, [all, tagQuery])
+    const matches = q ? all.filter(([tag]) => tag.toLowerCase().includes(q)) : all
+    if (!pinned.size) return matches
+    return [...matches.filter(([tag]) => pinned.has(tag)), ...matches.filter(([tag]) => !pinned.has(tag))]
+  }, [all, tagQuery, pinned])
 
   return (
-    <div ref={box} className={`dd-host${open ? ' open' : ''}`}>
+    <div ref={box} className={`trk-toolbar${open ? ' open' : ''}`} onKeyDown={(e) => {
+      if (open && e.key === 'Escape') trigger.current?.focus({ preventScroll: true })
+    }}>
+      <div className="searchbar searchbar-clearable" onFocus={close}>
+        <Ic name="search" />
+        <input
+          id="trkSearch"
+          spellCheck={false}
+          autoComplete="off"
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder="番名或别名"
+          aria-label="搜索番名或别名"
+        />
+        {query && (
+          <button type="button" className="search-clear" onClick={() => onQueryChange('')} aria-label="清空搜索">
+            <Ic name="x" cls="ic ic-sm" />
+          </button>
+        )}
+      </div>
       <button
+        ref={trigger}
         type="button"
-        className="dd-trigger"
-        style={{ minWidth: 128 }}
-        onClick={() => setOpen((v) => !v)}
+        className="tag-filter-trigger"
+        data-active={selected.size > 0}
+        aria-expanded={open}
+        aria-controls={open ? 'trkTagOptions' : undefined}
+        aria-label={selected.size ? `类型，已选 ${selected.size} 个标签` : '类型'}
+        onClick={() => open ? close() : setPinned(selected)}
       >
-        <span className="dd-val">类型</span>
-        {/* invisible 不用 hidden —— hidden 脱离文档流，角标一出现就把按钮撑宽（AGENTS：
-            临时状态要留常驻空位，两态盒子尺寸不变） */}
-        <span className="tagx mine" style={{ visibility: selected.size ? 'visible' : 'hidden' }}>
-          {selected.size}
+        <span className="tag-filter-icon" aria-hidden="true">
+          {selected.size ? <span>{selected.size > 99 ? '99+' : selected.size}</span> : <Ic name="tag" />}
         </span>
-        <Ic name="chev" cls="ic" />
+        类型
+        <Ic name="chev" />
       </button>
 
-      <Popover anchor={box} open={open} onClose={() => setOpen(false)} matchWidth maxHeight={360} className="dd dd-tag-filter">
-        <>
-          <div className="tag-filter-search">
-            <Ic name="search" cls="ic ic-sm" />
+      <Popover anchor={box} open={open} onClose={close} matchWidth maxHeight={368} className="dd dd-tag-filter">
+        <div className="tag-filter-head">
+          <div className="searchbar searchbar-clearable tag-filter-search">
+            <Ic name="search" />
             <input
               ref={tagSearch}
               type="text"
+              autoFocus={open && window.matchMedia('(pointer: fine)').matches}
               value={tagQuery}
-              onChange={(e) => setTagQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false) }}
+              onChange={(e) => searchTags(e.target.value)}
               placeholder="搜标签…"
               aria-label="搜索标签"
               autoComplete="off"
               spellCheck={false}
             />
             {tagQuery && (
-              <button type="button" className="tag-filter-clear-search" onClick={() => setTagQuery('')} aria-label="清空标签搜索">
+              <button type="button" className="search-clear" onClick={() => {
+                searchTags('')
+                tagSearch.current?.focus()
+              }} aria-label="清空标签搜索">
                 <Ic name="x" cls="ic ic-sm" />
               </button>
             )}
           </div>
-
-          <div className="tag-filter-list">
-            {all.length === 0 ? (
-              <p className="sugg-note">还没有标签</p>
-            ) : visibleTags.length === 0 ? (
-              <p className="sugg-note">没有匹配的标签</p>
-            ) : (
-              visibleTags.map(([t, n]) => (
-                <button key={t} type="button" className={`dd-item${selected.has(t) ? ' on' : ''}`} onClick={() => toggle(t)}>
-                  <span className={`dd-check${selected.has(t) ? ' on' : ''}`}>
-                    {selected.has(t) && <Ic name="check" cls="ic ic-sm" />}
-                  </span>
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {t}
-                  </span>
-                  <span className="faint">{n}</span>
-                </button>
-              ))
-            )}
-          </div>
-
-          {selected.size > 0 && (
-            <button type="button" className="dd-item tag-filter-clear-all" onClick={() => onChange(new Set())}>
-              清空过滤
+          <button type="button" className="tag-filter-clear-all" disabled={!selected.size} onClick={() => setSelected(new Set())}>
+            清空已选
+          </button>
+        </div>
+        <div id="trkTagOptions" ref={list} className="tag-filter-list" role="group" aria-label="类型标签">
+          {!visibleTags.length && <p className="sugg-note">{all.length ? '没有匹配的标签' : '还没有标签'}</p>}
+          {visibleTags.map(([tag, count]) => (
+            <button key={tag} type="button" className="tag-filter-option" aria-pressed={selected.has(tag)}
+              aria-label={`${tag}，${count} 部`} onClick={() => toggle(tag)}>
+              <span className="tag-filter-check">
+                {selected.has(tag) && <Ic name="check" cls="ic ic-sm" />}
+              </span>
+              <span className="tag-filter-name">{tag}</span>
+              <span className="tag-filter-total">{count}</span>
             </button>
-          )}
-        </>
+          ))}
+        </div>
       </Popover>
     </div>
   )

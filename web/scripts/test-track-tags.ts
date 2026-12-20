@@ -14,6 +14,10 @@ f.db.prepare('DELETE FROM tracks').run()
 const insert = f.db.prepare('INSERT INTO tracks(user_id,bgm_id,title,title_cn,status,episode,total_episodes,user_tags,bgm_tags,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
 for (const [id, title, tags] of [[-11, '候补手帐一号', []], [-12, '候补手帐二号', []], [-13, '候补手帐三号', []], [-14, '原有计划组', ['周末再看', '接着看']]] as const) insert.run(f.alice,id,title,title,'plan',0,12,JSON.stringify(tags),'["公共题材"]',Date.now())
 insert.run(f.bob,-21,'另一账号','另一账号','plan',0,12,'["另一个账号的标签"]','[]',Date.now())
+f.db.prepare('UPDATE tracks SET bgm_tags=? WHERE user_id=? AND bgm_id=-11').run(
+  JSON.stringify(['公共题材', '漫画改', '剧场版', '轻小说改', 'OVA', '周末和朋友一起补的长篇系列', 'LongUnbrokenAnimationStudioName']),
+  f.alice,
+)
 if (process.argv.includes('--serve')) {
   console.log(JSON.stringify({ browserUrl: f.browserOrigin + '/__agent-test/login/alice', dataDir: process.env.DATA_DIR, fixtureOnly: true }))
   for (const signal of ['SIGTERM','SIGINT'] as const) process.once(signal, () => { void f.close().then(() => process.exit(0)) })

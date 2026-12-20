@@ -12,11 +12,72 @@ async function main(){
  const wait=async x=>{const end=Date.now()+10000;while(Date.now()<end){if(await read(x))return;await delay(25)}throw Error('TAG_WAIT_TIMEOUT: '+x)}
  const card=title=>`Array.from(document.querySelectorAll('article')).find(x=>x.textContent.includes(${JSON.stringify(title)}))`
  const click=x=>read(`(()=>{const el=${x};if(!el)throw Error('TAG_TARGET_MISSING');el.click()})()`)
- const fill=v=>read(`(()=>{const e=document.querySelector('.tagx-input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(v)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+ const fill=(v,selector='.tagx-input')=>read(`(()=>{const e=document.querySelector('${selector}');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(v)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
  const key=(k,composing=false)=>read(`document.querySelector('.tagx-input').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(k)},bubbles:true,isComposing:${composing}}))`)
  const open=async title=>{await click(card(title)+`.querySelector('.tagx-add')`);await wait("document.querySelector('.tagx-input')")}
  await win.loadURL(origin+'/__agent-test/login/alice')
  await wait("document.querySelectorAll('article').length===4")
+ await read('document.fonts.ready.then(() => true)')
+ // 隐藏窗口里直接 focus() 只改变 activeElement，不派发页面依赖的 focusin
+ const keyboard = win.webContents.debugger
+ keyboard.attach('1.3')
+ await keyboard.sendCommand('Emulation.setFocusEmulationEnabled', {enabled:true})
+ const trigger = "document.querySelector('.tag-filter-trigger')"
+ const option = tag => `Array.from(document.querySelectorAll('.tag-filter-option')).find(b=>b.querySelector('.tag-filter-name').textContent===${JSON.stringify(tag)})`
+ const closeFilter = async () => {
+   for (const type of ['rawKeyDown','keyUp']) await keyboard.sendCommand('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27})
+   await wait("!document.querySelector('.dd-tag-filter')")
+   assert(await read(`document.activeElement === ${trigger}`))
+ }
+ for (const width of [320, 390, 961, 1280]) {
+   win.setContentSize(width, width === 320 ? 568 : 860)
+   await wait(`innerWidth===${width} && !!document.querySelector('#trkSearch') && Boolean(document.querySelector('.sketch-hero #trkSearch'))===${width >= 961}`)
+   await click(trigger)
+   await wait(option('LongUnbrokenAnimationStudioName'))
+   const layout = await read(`(() => {
+     const bar = document.querySelector('.trk-toolbar').getBoundingClientRect()
+     const panel = document.querySelector('.dd-tag-filter').getBoundingClientRect()
+     const list = document.querySelector('.tag-filter-list')
+     const clipped = Array.from(list.querySelectorAll('button')).filter(button => {
+       const row = button.getBoundingClientRect()
+       return Array.from(button.children).some(el => {
+         const box = el.getBoundingClientRect()
+         return el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1 ||
+           box.left < row.left || box.right > row.right || box.top < row.top || box.bottom > row.bottom
+       })
+     }).map(button => button.textContent)
+     return {clipped, aligned: Math.abs(bar.left-panel.left)<1 && Math.abs(bar.right-panel.right)<1,
+       fits: panel.left>=0 && panel.right<=innerWidth && list.scrollWidth<=list.clientWidth}
+   })()`)
+   assert.deepEqual(layout, {clipped:[], aligned:true, fits:true}, 'TAG_FILTER_LAYOUT_' + width)
+   await closeFilter()
+ }
+ await click(trigger)
+ const firstTag = "document.querySelector('.tag-filter-name')?.textContent"
+ await wait(firstTag + "==='公共题材'")
+ await click(option('周末再看'))
+ await wait("document.querySelectorAll('article').length===1")
+ assert.equal(await read(firstTag), '公共题材', 'picking a tag must not reorder the open list')
+ await fill('轻小说', '.tag-filter-search input')
+ await wait("document.querySelectorAll('.tag-filter-option').length===1")
+ await click(option('轻小说改'))
+ await wait("document.querySelectorAll('article').length===2")
+ await click("document.querySelector('.tag-filter-search .search-clear')")
+ await wait("document.querySelectorAll('.tag-filter-option[aria-pressed=true]').length===2")
+ await closeFilter()
+ await fill('候补', '#trkSearch')
+ await wait("document.querySelectorAll('article').length===1")
+ await click(trigger)
+ await wait("document.querySelectorAll('.tag-filter-option').length>2")
+ assert(await read("Array.from(document.querySelectorAll('.tag-filter-option')).slice(0,2).every(b=>b.getAttribute('aria-pressed')==='true')"), 'reopening must surface both selected tags')
+ await click("document.querySelector('.tag-filter-clear-all')")
+ await wait("document.querySelectorAll('article').length===3 && document.querySelector('#trkSearch').value==='候补'")
+ await read("document.querySelector('#trkSearch').focus()")
+ await wait("!document.querySelector('.dd-tag-filter')")
+ await click("document.querySelector('#trkSearch + .search-clear')")
+ await wait("document.querySelectorAll('article').length===4")
+ keyboard.detach()
+ console.log('PASS track filter alignment and full labels at 320/390/961/1280, multi-select, search, pinned selection, Escape and independent clearing')
  await open('候补手帐一号')
  assert(await read("Array.from(document.querySelectorAll('[role=option]')).some(x=>x.textContent==='周末再看')"),'EXISTING_TAG_CHOICES_MUST_BE_VISIBLE')
  assert(!(await read("document.querySelector('[role=listbox]').textContent")).includes('公共题材'),'BGM_TAG_MUST_NOT_ENTER_OWN_TAG_CHOICES')

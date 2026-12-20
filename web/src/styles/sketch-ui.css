@@ -346,11 +346,6 @@ body[data-page='catalog'] .spine .sparkle { animation-iteration-count: 1; }
   body[data-page='tracks'] .sketch-hero-body { gap: 12px; }
   /* 「今天的功课」便签更宽（320px），左侧内容让出的位置也要更多，否则工具栏会钻到便签底下 */
   body[data-page='tracks'] .sketch-hero:has(.with-list) .sketch-hero-body { padding-right: 410px; }
-  body[data-page='tracks'] .sketch-hero .trk-toolbar { margin-bottom: 0; }
-  /* 页头里的工具栏不换行：控件都是固定宽度，空间不够时只压缩搜索框，否则查看方式会被挤到第二行 */
-  body[data-page='tracks'] .sketch-hero .trk-toolbar { flex-wrap: nowrap !important; }
-  body[data-page='tracks'] .sketch-hero .trk-toolbar .searchbar { min-width: 104px; }
-  body[data-page='tracks'] .sketch-hero .trk-toolbar .dd-host .dd-trigger { min-width: 112px !important; }
   body[data-page='tracks'] .sketch-hero .view-mode > button { min-width: 0; padding-inline: 7px; }
   .trk-head-actions { margin-left: auto; align-self: center; padding-bottom: 4px; }
 }
@@ -1276,55 +1271,109 @@ body[data-page='calendar'] .agent-intro { display: none; }
   animation: fade-in .15s var(--ease-page);
 }
 
-.dd-tag-filter {
+/* 番名和类型共用一个边框；标签面板跟整栏对齐，部数不再挤占窄按钮里的标签名 */
+.trk-toolbar {
   display: flex;
-  flex-direction: column;
-  max-height: min(360px, calc(100vh - 120px));
-  overflow: hidden;
+  min-width: 0;
+  border: 1.5px solid var(--field-line);
+  border-radius: 22px 13px 13px 22px;
+  background: var(--field-bg);
 }
-.tag-filter-search {
-  flex: none;
-  display: flex;
+.trk-toolbar:focus-within, .trk-toolbar.open { border-color: var(--teal-line); box-shadow: 0 0 0 3px var(--teal-wash); }
+.trk-toolbar .searchbar { min-width: 0; max-width: none; border: none; background: transparent; }
+.trk-toolbar .searchbar:focus-within { box-shadow: none; }
+.tag-filter-trigger {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 38px;
-  margin: 1px 1px 5px;
-  padding: 5px 8px;
-  background: var(--field-bg);
-  border: 1px solid var(--line);
-  border-radius: 8px 11px 8px 11px;
-  transition: border-color .2s, box-shadow .2s;
-}
-.tag-filter-search:focus-within { border-color: var(--teal-line); box-shadow: 0 0 0 2px var(--teal-wash); }
-.tag-filter-search > .ic { flex: none; color: var(--ink-faint); }
-.tag-filter-search input {
-  flex: 1;
-  min-width: 0;
-  padding: 2px 0;
-  font: inherit;
-  font-size: 13px;
+  padding: 0 12px;
   color: var(--ink);
-  background: none;
   border: none;
-  outline: none;
-}
-.tag-filter-search input::placeholder { color: var(--ink-faint); }
-.tag-filter-clear-search {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  color: var(--ink-faint);
-  background: none;
-  border: none;
-  border-radius: 50%;
+  border-left: 1px solid var(--line);
+  border-radius: 0 11px 11px 0;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
   cursor: pointer;
 }
-@media (hover: hover) { .tag-filter-clear-search:hover { color: var(--teal); background: var(--teal-wash); } }
-.tag-filter-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-.tag-filter-clear-all { flex: none; margin-top: 4px; border-top: 1px dashed var(--line); border-radius: 0; color: var(--sakura); }
+.tag-filter-trigger[aria-expanded=true], .tag-filter-trigger[data-active=true] {
+  background: var(--teal-wash);
+  color: var(--teal);
+}
+.tag-filter-trigger[aria-expanded=true] > .ic { transform: rotate(180deg); }
+.tag-filter-icon { position: relative; width: 24px; display: grid; place-items: center; color: var(--teal); }
+.tag-filter-icon span {
+  position: absolute;
+  width: max-content;
+  min-width: 22px;
+  padding: 0 4px;
+  border-radius: 6px 9px;
+  background: var(--teal);
+  color: white;
+  font-size: 12px;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.dd-tag-filter { display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow: hidden; }
+.tag-filter-head { flex: none; display: flex; align-items: center; gap: 10px; }
+.tag-filter-head .tag-filter-search { min-width: 0; max-width: none; min-height: 40px; border-radius: 8px 11px; }
+.tag-filter-clear-all {
+  min-height: 40px;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--teal);
+  cursor: pointer;
+}
+.tag-filter-clear-all:disabled { color: var(--ink-faint); cursor: default; }
+.tag-filter-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
+  /* 列表高度受浮层限制时，长标签要撑高所在行，不能挤进下一个选项 */
+  grid-auto-rows: max-content;
+  gap: 6px 8px;
+  min-height: 0;
+  padding-right: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tag-filter-list .sugg-note { grid-column: 1 / -1; text-align: center; }
+.tag-filter-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 6px 9px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 1px dashed var(--silver-line);
+  cursor: pointer;
+}
+.tag-filter-check {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--field-line);
+  border-radius: 4px;
+  color: white;
+}
+.tag-filter-option[aria-pressed=true] { color: var(--teal); border: 1px solid var(--teal-line); background: var(--teal-wash); border-radius: 5px 11px; }
+.tag-filter-option[aria-pressed=true] .tag-filter-check { background: var(--teal); border-color: var(--teal); }
+.tag-filter-option:focus-visible { outline-offset: -3px; }
+.tag-filter-option:active, .tag-filter-trigger:active { background: var(--teal-wash); }
+.tag-filter-name { overflow-wrap: anywhere; text-wrap: balance; line-height: 1.4; }
+.tag-filter-total { font-size: 12px; color: var(--ink-sub); font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) {
+  .tag-filter-head .tag-filter-search input, .trk-toolbar .searchbar > input { font-size: 16px; padding-block: 6px; }
+}
 .dd-item {
   display: flex;
   align-items: center;

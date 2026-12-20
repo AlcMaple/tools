@@ -512,19 +512,6 @@
   outline: none;
 }
 
-/* 类型过滤下拉的勾选小框 */
-.dd-check {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  border: 1.5px solid var(--line-strong);
-  border-radius: 4px;
-  color: #fff;
-}
-.dd-check.on { background: var(--teal); border-color: var(--teal); }
-
 /* 稀饭 / Girigiri 验证码图片框 */
 .captcha-img {
   height: 78px;
