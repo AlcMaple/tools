@@ -21,6 +21,9 @@ umask 077
 HOST="${BACKUP_HOST:-root@103.250.172.17}"
 SSH_PORT="${BACKUP_SSH_PORT:-31789}"
 SSH_KEY="${BACKUP_SSH_KEY:-$HOME/.ssh/tryidc_web}"
+if [ -z "${BACKUP_SSH_KEY:-}" ] && [ "$HOST" = root@103.250.172.17 ] && [ -f "$HOME/.ssh/tryidc_web_rebuild_20261220" ]; then
+  SSH_KEY="$HOME/.ssh/tryidc_web_rebuild_20261220"
+fi
 [ -n "${BACKUP_SSH_KEY:-}" ] || [ -f "$SSH_KEY" ] || SSH_KEY="$HOME/.ssh/mapletools"
 DATA=/opt/mapletools-data
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

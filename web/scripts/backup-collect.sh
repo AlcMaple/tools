@@ -88,7 +88,7 @@ while IFS=$'\t' read -r n cls _; do   # static 里的库（bgm_index.db）直接
 done < "$INV"
 
 # 换机器要重做的系统配置；用通配符，新增的 mapletools 相关配置会自动带上
-for f in /etc/nginx/nginx.conf /etc/nginx/sites-available/* /usr/local/bin/mtweb /usr/local/bin/mapletools-*.sh \
+for f in /etc/mapletools/web.env /etc/mapletools/release /etc/systemd/system/mapletools-web.service /etc/letsencrypt/renewal-hooks/deploy/mapletools /etc/nginx/nginx.conf /etc/nginx/sites-available/* /usr/local/bin/mtweb /usr/local/bin/mapletools-*.sh \
          /etc/logrotate.d/mapletools* /etc/cron.d/*mapletools* /etc/systemd/system/pm2-mapletools.service \
          /etc/sysctl.d/90-bbr.conf /etc/modules-load.d/bbr.conf; do
   if [ -e "$f" ]; then cp -a --parents "$f" "$S/system/"; fi
@@ -99,8 +99,13 @@ crontab -l > "$S/system/crontab-root.txt" 2>/dev/null || true
   echo "taken_at=$(date -Is)"
   echo "now_epoch=$(date +%s)"
   echo "host=$(hostname)"
-  echo "code_commit=$(git -C /opt/mapletools rev-parse HEAD)"
-  echo "code_dirty_files=$(git -C /opt/mapletools status --short | wc -l)"
+  if [ -f /etc/mapletools/release ] && [ ! -d /opt/mapletools/.git ]; then
+    echo "code_commit=$(cat /etc/mapletools/release)"
+    echo "code_dirty_files=unknown"
+  else
+    echo "code_commit=$(git -C /opt/mapletools rev-parse HEAD)"
+    echo "code_dirty_files=$(git -C /opt/mapletools status --short | wc -l)"
+  fi
   echo "unclassified=${UNCLASSIFIED# }"
   sqlite3 "$S/data/web.db" "select 'rows_users='||count(*) from users; select 'rows_tracks='||count(*) from tracks;"
 } > "$S/INFO.txt"
