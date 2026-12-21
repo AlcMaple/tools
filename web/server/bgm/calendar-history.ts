@@ -7,7 +7,7 @@
 //
 // 接入这个功能之前的季度，BGM 没有现成周历，只能按「首播日在这个季度首月」翻出来补（见 deriveSeason）：
 // 星期由首播日推算，实测和 BGM 当季周历对上 100 部里的 98 部。补出来的快照标 derived，页面上要说明。
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../data-dir'
 import { fetchJson } from '../http'
@@ -23,8 +23,9 @@ try {
 
 const KEY_RE = /^(\d{4})-(01|04|07|10)$/
 
-/** 最早补到哪一季：再往前 BGM 的首播日和封面都稀疏，补出来也不好看 */
-export const HISTORY_START = '2013-01'
+export const HISTORY_START = '1963-01'
+// 早期季度只由后台逐页补，避免访客点选或预热脚本绕过请求间隔
+export const ON_DEMAND_START = '2013-01'
 
 export interface SeasonSnapshot {
   key: string
@@ -105,9 +106,8 @@ export function getSeason(key: string): SeasonSnapshot | null {
   return isSeasonKey(key) ? readSnapshot(key) : null
 }
 
-/** 能补的季度：HISTORY_START 到当季之前（当季只靠周历快照，不倒推） */
 export const isBackfillable = (key: string, now = Date.now()): boolean =>
-  isSeasonKey(key) && key >= HISTORY_START && key < seasonKeyOf(now)
+  isSeasonKey(key) && key >= ON_DEMAND_START && key < seasonKeyOf(now)
 
 // 列表要给每个已存季度报条数，别每次都把几十个文件整个解析一遍：按修改时间缓存。
 const countCache = new Map<string, { mtimeMs: number; count: number; updatedAt: number; derived: boolean }>()
@@ -115,12 +115,14 @@ const countCache = new Map<string, { mtimeMs: number; count: number; updatedAt: 
 export function listSeasons(now = Date.now()): SeasonSummary[] {
   const currentKey = seasonKeyOf(now)
   const out: SeasonSummary[] = []
+  const available = new Set(readdirSync(seasonsDir))
   const [startYear] = HISTORY_START.split('-').map(Number)
   const nowYear = Number(currentKey.slice(0, 4))
   for (let year = nowYear; year >= startYear; year--) {
     for (let q = 3; q >= 0; q--) {
       const key = `${year}-${String(q * 3 + 1).padStart(2, '0')}`
       if (key > currentKey || key < HISTORY_START) continue
+      if (key < ON_DEMAND_START && !available.has(key + '.json')) continue
       let saved = countCache.get(key)
       try {
         const { mtimeMs } = statSync(fileOf(key))
@@ -133,7 +135,7 @@ export function listSeasons(now = Date.now()): SeasonSummary[] {
         saved = undefined
       }
       // 当季没有快照就不列：它只能靠周历接口产生，列出来点了也是空的
-      if (!saved && key === currentKey) continue
+      if ((!saved && key === currentKey) || (key < ON_DEMAND_START && !saved?.count)) continue
       out.push({
         key,
         year,
@@ -151,13 +153,13 @@ export function listSeasons(now = Date.now()): SeasonSummary[] {
 // ── 补更早的季度 ─────────────────────────────────────────────────────────────
 // BGM 按年月检索：year + month 命中「首播日在这个月」的条目，一页最多 50。platform 参数无效，
 // 只能自己按 platform 字段筛；BGM 当季周历收的就是 TV + WEB，这里保持一致，剧场版 / OVA / 其他不收。
-const BGM_HEADERS = {
+export const BGM_HEADERS = {
   'User-Agent': 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)',
   Accept: 'application/json',
 }
 const WEEKDAY_LABELS = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
 
-interface BgmSubject {
+export interface BgmSubject {
   id: number
   name?: string
   name_cn?: string
@@ -169,7 +171,7 @@ interface BgmSubject {
   rating?: { score?: number }
 }
 
-function toCalendar(subjects: BgmSubject[]): CalendarWeekday[] {
+export function toCalendar(subjects: BgmSubject[]): CalendarWeekday[] {
   const days: CalendarWeekday[] = WEEKDAY_LABELS.map((label, i) => ({ id: i + 1, label, items: [] }))
   const sorted = subjects
     .filter((s) => (s.platform === 'TV' || s.platform === 'WEB') && s.date && /^\d{4}-\d{2}-\d{2}$/.test(s.date))
@@ -195,13 +197,17 @@ function toCalendar(subjects: BgmSubject[]): CalendarWeekday[] {
 const building = new Map<string, Promise<SeasonSnapshot>>()
 let queue: Promise<unknown> = Promise.resolve()
 
-async function fetchSeasonSubjects(key: string, pageGapMs: number): Promise<BgmSubject[]> {
+export function seasonPageUrl(key: string, offset: number): string {
   const year = Number(key.slice(0, 4))
   const month = Number(key.slice(5))
+  return `https://api.bgm.tv/v0/subjects?type=2&year=${year}&month=${month}&sort=date&limit=50&offset=${offset}`
+}
+
+async function fetchSeasonSubjects(key: string, pageGapMs: number): Promise<BgmSubject[]> {
   const all: BgmSubject[] = []
   for (let offset = 0; ; offset += 50) {
     const page = await fetchJson<{ total: number; data: BgmSubject[] }>(
-      `https://api.bgm.tv/v0/subjects?type=2&year=${year}&month=${month}&sort=date&limit=50&offset=${offset}`,
+      seasonPageUrl(key, offset),
       { headers: BGM_HEADERS, timeoutMs: 15000 },
     )
     all.push(...page.data)
@@ -213,6 +219,7 @@ async function fetchSeasonSubjects(key: string, pageGapMs: number): Promise<BgmS
 
 /** 没存过的往期季度：去 BGM 翻一次并永久存下。失败如实抛出，不重试，也不存半成品。 */
 export function deriveSeason(key: string, opts: { pageGapMs?: number } = {}): Promise<SeasonSnapshot> {
+  if (!isBackfillable(key)) return Promise.reject(new Error('该季度不支持按需补齐'))
   let job = building.get(key)
   if (job) return job
   job = queue.then(async () => {

@@ -1,0 +1,5 @@
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+NODE_ENV=production
+DATA_DIR=/opt/mapletools-data
+43 */2 * * * mapletools cd /opt/mapletools/web && test ! -e "$DATA_DIR/calendar-seasons/.history-done" && test ! -e "$DATA_DIR/calendar-seasons/.history-paused" && /usr/bin/flock -n /home/mapletools/.history.lock /usr/bin/node --import tsx scripts/backfill-calendar-history.ts >> /var/log/mapletools-history.log 2>&1
