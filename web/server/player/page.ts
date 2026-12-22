@@ -111,6 +111,7 @@ ${PLAYBACK_BEACON}
   // ——— 日志：面包屑 + 带胶片上报 + 回终端 ———
   var TAPE_MAX = 30, tape = [], tapeTimer = null, tapeAt = 0
   function slog(msg, withTape){
+    msg = String(msg).replace(/https?:[/][/][^\\s]+/gi, '[url]')
     var reported = false
     try {
       if (window.playerMonitor){
@@ -139,7 +140,7 @@ ${PLAYBACK_BEACON}
   function sampleFill(v){
     var now = performance.now(), end = v.currentTime + aheadOf(v)
     var full = Number.isFinite(v.duration) && end >= v.duration - 1
-    if (fillEnd >= 0 && !full && !v.seeking && end >= fillEnd){
+    if (!v.paused && !document.hidden && fillEnd >= 0 && !full && !v.seeking && end >= fillEnd && now > fillAt){
       fillRate = (end - fillEnd) / ((now - fillAt) / 1000)
       if (qos){ qos.fillSum += fillRate; qos.fillN++; if (fillRate < 1.2) qos.fillLow++ }
     } else if (full) fillRate = -1
@@ -151,15 +152,14 @@ ${PLAYBACK_BEACON}
     fillRate = -1; fillEnd = -1
     tapeTimer = setInterval(function(){
       sampleFill(v)
-      tape.push(Math.round((performance.now() - tapeAt) / 100) / 10 + 's ' + snapshot(v))
-      if (tape.length > TAPE_MAX) tape.shift()
+      tapeEvent('frames=' + frameCount(v) + ' saved=' + (dl ? dl.have.size : '-'), v)
     }, 2000)
   }
 
   // ——— 状态 ———
   var lines = [], eps = [], cur = null, resolved = {}, art = null, hls = null, emptyLines = {}
   var goodEps = {}, goodNotes = {}, epLabels = {}
-  var generation = 0
+  var generation = 0, mediaOwner = new AbortController()
   var offlineAt = null, offlineTime = 0, offlineWasPlaying = false
   var startEp = ep
   var RESUME_KEY = 'player:resume:' + src + ':' + id + ':' + ep
@@ -356,16 +356,20 @@ ${PLAYBACK_BEACON}
   }
   // 这一集下完就下一集：只解析一次，失败只记一行，不重试。
   async function queueNextEp(){
-    if (nextQueued || eps.indexOf(ep + 1) < 0) return
+    if (!cacheEnabled() || nextQueued || eps.indexOf(ep + 1) < 0) return
     nextQueued = true
     try {
-      var r = await fetch('/api/player/playlist?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + (ep + 1), { cache: 'no-store' })
+      var gen = generation
+      var r = await fetch('/api/player/playlist?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + (ep + 1), { cache: 'no-store', signal: mediaOwner.signal })
       var d = await r.json()
+      if (gen !== generation) return
       if (!r.ok || !d.first){ slog('local cache next ep skipped ' + (d.code || d.error || r.status)); return }
       mergeSpeeds(d)
       d.first = await pickFastest(d.first, ep + 1, d.lines || [])
+      if (gen !== generation) return
       if (!localEligible(d.first, true)){ slog('local cache next ep not direct ' + d.first.kind); return }
       var job = await localJob(d.first, ep + 1)
+      if (gen !== generation) return
       if (bg && bg.next){ bg = { job: job, on: false }; return }
       ensureWorker().postMessage({ type: 'job', priority: 'next', job: job })
     } catch (e) { slog('local cache next ep failed ' + (e && e.message)) }
@@ -373,7 +377,7 @@ ${PLAYBACK_BEACON}
 
   // 本机下完的这一集，不管是哪条线路、哪个站下的：同一站同一番，或同一个 Bangumi 条目（稀饭 / Girigiri 互认）。
   // 联网开播时先查它，有就直接播，不再挑线路；断网 / 本站连不上时也靠它，没下完的缺口在断网时等不来。
-  // 选集只列本机已下完的集；点选集格子照常整页跳转（页面本身由 SW 的离线壳兜住），控制栏的下一集原地换
+  // 仅离线且没有真实目录时，选集只列本机已下完的集；点选集格子照常整页跳转（页面本身由 SW 的离线壳兜住），控制栏的下一集原地换
   function sameAnime(meta){ return (meta.src === src && String(meta.id) === String(id)) || (!!bgmId && String(meta.bgmId) === String(bgmId)) }
   async function findOffline(){
     if (!navigator.storage || !navigator.storage.getDirectory || !navigator.serviceWorker || !navigator.serviceWorker.controller) return null
@@ -392,19 +396,20 @@ ${PLAYBACK_BEACON}
     if (hit) hit.eps = done.sort(function(a, b){ return a - b })
     return hit
   }
-  async function bootOffline(why, start){
+  async function bootOffline(why, start, req, keepCatalog){
     var hit = await findOffline()
+    if (req !== epRequest) return true
     if (!hit) return false
     slog('offline play ' + why + ' hash=' + hit.hash.slice(0, 8))
-    eps = hit.eps
+    if (!keepCatalog) eps = hit.eps
     // 离线时的页面可能借自别的番（SW 离线壳），换源按钮是那一番的；换源本来也要联网，直接收起
-    sourceOptions = []; renderSources()
-    cacheTitle = hit.meta.title || ''
+    if (!keepCatalog){ sourceOptions = []; renderSources(); cacheTitle = hit.meta.title || '' }
     if (cacheTitle){ $('ttl').textContent = cacheTitle; document.title = cacheTitle + ' · EP' + ep }
     renderEps(); renderLines(); renderGoodNote()
     localComplete = true
     var resume = takeResume()
     ;(start || mount)({ source: 0, kind: hit.meta.kind || 'mp4', url: hit.meta.key, localHash: hit.hash }, resume ? resume.t : 0, !!(resume && resume.playing))
+    if (keepCatalog) queueNextEp()
     return true
   }
 
@@ -430,12 +435,12 @@ ${PLAYBACK_BEACON}
   }
   function qosStall(ms, since){
     if (!qos) return
-    if (since - qos.lastSeekAt < 1500){ qos.seeks++; qos.seekMs += ms; qos.seekLongest = Math.max(qos.seekLongest, ms) }
+    if (since >= qos.lastSeekAt && since - qos.lastSeekAt < 1500){ qos.seeks++; qos.seekMs += ms; qos.seekLongest = Math.max(qos.seekLongest, ms) }
     else { qos.stalls++; qos.stallMs += ms; qos.longest = Math.max(qos.longest, ms) }
   }
   function qosFlush(why){
     if (!qos || qos.sent) return
-    if (stallSince) qosStall(performance.now() - stallSince, stallSince)
+    if (firstGen === generation && stallSince) qosStall(performance.now() - stallSince, stallSince)
     var q = qos
     q.sent = true
     var bad = q.stalls > 0 || q.readyMs > 15000 || q.startupMs > 10000 || q.seekLongest > 10000
@@ -452,8 +457,10 @@ ${PLAYBACK_BEACON}
   }
 
   function stopSource(){
+    if (watchOwner) watchOwner.abort()
     qosFlush('switch')
     generation++
+    mediaOwner.abort(); mediaOwner = new AbortController()
     if (tapeTimer !== null){ clearInterval(tapeTimer); tapeTimer = null }
     if (stallTimer !== null){ clearInterval(stallTimer); stallTimer = null }
     $('buf').classList.remove('show')
@@ -462,6 +469,8 @@ ${PLAYBACK_BEACON}
   function destroyPlayer(){
     stopSource()
     if (art){ try { art.destroy(false) } catch (e) {} art = null }
+    if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
+    cur = null; offlineAt = null; switchAt = 0
     $('art').textContent = ''
   }
 
@@ -486,38 +495,119 @@ ${PLAYBACK_BEACON}
     bufOwned = true
   }
   function fmt(t){ t = Math.max(0, Math.floor(t || 0)); var m = Math.floor(t / 60), s2 = t % 60; return m + ':' + (s2 < 10 ? '0' : '') + s2 }
+  var watchOwner = null, instance = 0, pauseSerial = 0
+  function tapeEvent(name, v){
+    tape.push(((performance.now() - tapeAt) / 1000).toFixed(2) + ' ' + name + ' ' + snapshot(v))
+    if (tape.length > TAPE_MAX) tape.shift()
+  }
+  function ranges(r){
+    var out = []
+    for (var i = 0; i < r.length; i++) out.push(r.start(i).toFixed(2) + '-' + r.end(i).toFixed(2))
+    return out.join(',') || '-'
+  }
+  function frameCount(v){
+    var q = v.getVideoPlaybackQuality && v.getVideoPlaybackQuality()
+    return q && q.totalVideoFrames > 0 ? q.totalVideoFrames - q.droppedVideoFrames : -1
+  }
+  function traceClock(v, phase){
+    var q = v.getVideoPlaybackQuality && v.getVideoPlaybackQuality()
+    var route = cur.localHash ? localComplete ? 'complete' : 'partial' : src === 'girigiri' && cur.kind === 'hls' && !cur.viaServer ? 'direct' : 'proxy'
+    slog(phase + ' instance=' + instance + ' gen=' + generation + ' ' + src + ' ep=' + ep + ' line=' + cur.source + ' ' + cur.kind + '/' + route
+      + ' ' + snapshot(v) + ' duration=' + v.duration + ' rate=' + v.playbackRate + ' seeking=' + v.seeking + ' ended=' + v.ended
+      + ' frames=' + frameCount(v) + ' dropped=' + (q ? q.droppedVideoFrames : '-') + ' decoded=' + (v.webkitDecodedFrameCount || '-')
+      + ' audioBytes=' + (v.webkitAudioDecodedByteCount || '-') + ' workerBps=' + dlBps + ' saved=' + (dl ? dl.have.size : '-') + ' buffered=' + ranges(v.buffered) + ' seekable=' + ranges(v.seekable), true)
+  }
   function startStallWatch(v){
     if (stallTimer !== null) clearInterval(stallTimer)
-    stallSince = 0; lastT = -1; lastTAt = performance.now(); stallReported = false; bufOwned = false
+    if (watchOwner) watchOwner.abort()
+    watchOwner = new AbortController()
+    var signal = watchOwner.signal, gen = generation
+    var advances = 0, frames = frameCount(v), playingSeen = false, reported = false, followUp = false
+    function reset(){
+      lastT = v.currentTime; lastTAt = performance.now(); stallSince = 0; stallReported = false
+      advances = 0; frames = frameCount(v); fillEnd = -1; fillRate = -1
+      if (slow) slow.hist = []
+    }
+    reset()
+    function event(e){
+      if (gen !== generation || !art || art.video !== v) return
+      var name = e.type
+      tapeEvent(name, v)
+      if (name === 'play'){
+        playedGen = gen; reset()
+        if (qos && qos.startupMs < 0) qos.playAt = performance.now()
+      }
+      if (name === 'playing'){
+        playingSeen = true
+        if (firstGen !== gen || !stallSince) setBuffering(v, false)
+      }
+      if (name === 'pause' || name === 'ended' || name === 'seeking' || name === 'seeked'){
+        if (name === 'pause' && firstGen !== gen && stallSince && !reported && performance.now() - stallSince > 3000){
+          reported = true; traceClock(v, 'startup paused playing=' + playingSeen)
+        }
+        if (name === 'pause'){ pauseSerial++; playingSeen = false }
+        if (name === 'seeking'){ seekAt = performance.now(); seekPending = true; if (qos) qos.lastSeekAt = seekAt }
+        if (name === 'seeked') seekPending = false
+        reset(); setBuffering(v, false)
+      }
+      if (name === 'loadedmetadata' && qos && qos.readyMs < 0) qos.readyMs = performance.now() - qos.mountAt
+    }
+    'loadstart emptied loadedmetadata canplay play playing waiting stalled seeking seeked pause ended error'.split(' ').forEach(function(name){
+      v.addEventListener(name, event, { signal: signal })
+    })
+    document.addEventListener('visibilitychange', function(){ reset(); tapeEvent(document.hidden ? 'hidden' : 'visible', v) }, { signal: signal })
     stallTimer = setInterval(function(){
-      if (!art || art.video !== v) return
+      if (gen !== generation || !art || art.video !== v) return
       governBg(v)
       var now = performance.now(), t = v.currentTime
-      if (v.paused || v.ended){
-        if (!v.seeking) setBuffering(v, false)
-        // 带 autoplay 开的页，iPhone 不让有声自动播：已拿到时长、停在暂停上，ArtPlayer 的圈却要等 canplay 才收，
-        // 用户看到的是一直转圈，其实点播放就能起（真机 11-15 ep6）。拿到时长后的暂停一律不转圈
-        if (!v.seeking && v.readyState >= 1 && art.loading.show && !$('buf').classList.contains('show')) art.loading.show = false
-        lastT = t; lastTAt = now; return
+      if (document.hidden || v.paused || v.ended || playedGen !== gen){
+        if (!v.seeking && !document.hidden){
+          setBuffering(v, false)
+          if (v.paused && v.readyState >= 1 && art.loading.show) art.loading.show = false
+        }
+        lastT = t; lastTAt = now; stallSince = 0; advances = 0; return
       }
-      if (t !== lastT){
-        if (stallSince && !stallReported && now - stallSince > 1500) slog('stall recovered after ' + Math.round(now - stallSince) + 'ms ' + snapshot(v))
-        if (stallSince && now - stallSince > 1500) qosStall(now - stallSince, stallSince)
-        lastT = t; lastTAt = now; stallSince = 0; stallReported = false
-        setBuffering(v, false)
-        watchSlow(v, now)
-        return
+      if (v.seeking || seekPending){ watchSlow(v, now); return }
+      // 拖动和续播会跳过两次采样之间的画面，不是自然播放；帧计数不可用时单独标记
+      var delta = t - lastT, currentFrames = frameCount(v)
+      lastT = t
+      if (delta < 0 || delta > Math.max(1, (now - lastTAt) / 1000 * v.playbackRate + .35)){ reset(); return }
+      if (delta > 0 && (currentFrames < 0 || currentFrames > frames)){
+        frames = currentFrames
+        if (++advances >= 2){
+          if (firstGen !== gen){
+            firstGen = gen
+            if (switchAt){ slog('slow switch confirmed after ' + Math.round(now - switchAt) + 'ms'); switchAt = 0 }
+            if (qos && qos.playAt) qos.startupMs = now - qos.playAt
+            slog('startup ' + (currentFrames < 0 ? 'clock-only' : 'confirmed') + ' gen=' + gen + ' ' + snapshot(v))
+          } else if (stallSince && now - stallSince > 1500){
+            qosStall(now - stallSince, stallSince)
+            slog('stall recovered after ' + Math.round(now - stallSince) + 'ms ' + snapshot(v))
+          }
+          lastTAt = now; stallSince = 0; stallReported = false; setBuffering(v, false)
+        }
+        watchSlow(v, now); return
       }
-      watchSlow(v, now)
+      advances = 0
       if (now - lastTAt < 1200) return
       if (!stallSince) stallSince = lastTAt
-      setBuffering(v, true, '缓冲中')
-      if (!stallReported && now - stallSince > 20000){ stallReported = true; slog('stall 20s ' + snapshot(v), true) }
+      var startup = firstGen !== gen
+      if (startup){
+        if (!reported && now - stallSince > 20000){
+          reported = true; traceClock(v, 'startup pending playing=' + playingSeen)
+        } else if (reported && !followUp && now - stallSince > 40000){
+          followUp = true; traceClock(v, 'startup still pending playing=' + playingSeen)
+        }
+      } else if (!stallReported && now - stallSince > 20000){
+        stallReported = true; traceClock(v, 'stall 20s')
+      }
+      setBuffering(v, true, startup ? '等待起播' : '缓冲中')
+      watchSlow(v, now)
     }, 500)
   }
 
   // ——— 变慢就提前换：看下载领先播放多少秒。不到 30 秒且还在减少就在后台备好退路；不到 10 秒还没好转、
-  // 或已经卡满 3 秒（起播前和跳转后的等待放宽到 8 秒，边下边播起播本来就要 1.4~10 秒）就切，从当前时间点、保持播放 / 暂停接着播 ———
+  // 或缺数据且已经卡满 3 秒（起播前和跳转后的等待放宽到 8 秒，边下边播起播本来就要 1.4~10 秒）就切，从当前时间点、保持播放 / 暂停接着播 ———
   // 退路只能是画面完全一致的：同一个文件的其他线路，或同一条线路改走服务端（拉的是同一个文件）。
   // 不同压制版本同一时间点可能差几秒，只在下一集开始时按速度换。
   // 本地缓存时 <video> 自己的缓冲被浏览器限量，代表不了下载进度，按下载器报的已落盘块 / 片算
@@ -532,7 +622,7 @@ ${PLAYBACK_BEACON}
   function governBg(v){
     if (!bg || !bg.job) return
     var ahead = aheadOf(v), idle = v.paused || v.ended
-    var want = idle || ahead >= (bg.on ? 20 : 60)
+    var want = idle || (firstGen === generation && ahead >= (bg.on ? 20 : 60))
     if (want === bg.on) return
     bg.on = want
     if (want) ensureWorker().postMessage({ type: 'job', priority: 'current', job: bg.job })
@@ -561,7 +651,7 @@ ${PLAYBACK_BEACON}
     // 切到后台 / 锁屏时浏览器把 <video> 和 SW 一起挂起，seek 落不了地不是源慢。时间不能算在等待里：
     // 真机 11-08 20:37 本机整集已在、续播跳 1065 秒，用户切走 16 秒回来，看门狗当成「seek 卡了 8 秒」把本机整个换掉
     if (document.hidden){ if (seekPending) seekAt = now; slow.hist = []; return }
-    if (v.paused || playedGen !== generation || slow.switching) return
+    if (v.paused || playedGen !== generation || slow.switching || !navigator.onLine) return
     var ahead = downloadAhead(v)
     slow.hist.push([now, ahead])
     while (now - slow.hist[0][0] > 5000) slow.hist.shift()
@@ -569,7 +659,8 @@ ${PLAYBACK_BEACON}
     // 跳转后新位置的「领先量」从 0 起算，不是下载变慢：等跳转落地（seeked）之前不看趋势，只看是不是真的等不到数据。
     // 本地缓存跳到还没下的位置，要等下载器把那一块（1MB）整块落盘才有首字节，按本机实测速度估这一块要多久，再留一倍余量
     var stalled = seekPending ? now - seekAt : (stallSince ? now - stallSince : 0)
-    var stuck = stalled >= (seekPending ? seekWaitMs() : firstGen !== generation ? 8000 : 3000)
+    var stuck = (seekPending || v.readyState < 3 || !aheadOf(v)) && stalled >= (seekPending ? seekWaitMs() : firstGen !== generation ? 8000 : 3000)
+    if (firstGen !== generation && !stuck) return
     if ((!seekPending && settled && ahead < 30 && ahead < before - .5) || stuck) prepareFallback()
     // 已经卡住时不等同文件线路找完（要解析、要读文件信息），有同一条线路改走服务端就先切过去
     var fb = slow.fb || (stuck ? slow.server : null)
@@ -601,7 +692,7 @@ ${PLAYBACK_BEACON}
           // 稀饭解析接口有限流：一次最多再解析两条
           if (tries >= 2) break
           tries++
-          try { cand = await resolveSource(x.source, ep) } catch (e){ slog('fallback resolve failed source=' + x.source + ' ' + (e && e.message)); continue }
+          try { cand = await resolveSource(x.source, ep) } catch (e){ if (e.name === 'AbortError') return; slog('fallback resolve failed source=' + x.source + ' ' + (e && e.message)); continue }
         }
         if (gen !== generation) return
         if (await fingerprint(cand) === mine){ st.fb = cand; break }
@@ -622,10 +713,10 @@ ${PLAYBACK_BEACON}
     slog('slow switch line=' + from.source + (from.localHash ? ' local' : '') + ' -> line=' + fb.source + (fb.viaServer ? ' server' : '')
       + ' t=' + at.toFixed(1) + ' ahead=' + ahead.toFixed(1) + ' stalled=' + (stallSince ? Math.round(performance.now() - stallSince) : 0) + 'ms')
     var next = fb.viaServer ? fb : await prepareLocal(fb, from.localHash)
-    if (gen !== generation) return
+    if (gen !== generation || !navigator.onLine) return
     if (!next.localJob) keepCaching(from)
     switchAt = performance.now()
-    swapSource(next, at, playing)
+    swapSource(next, at, playing && !v.paused)
   }
   function plainOf(pl){ var p = Object.assign({}, pl); delete p.localHash; delete p.localJob; return p }
   // 开播直接用了本机下完的那份时，线路里只有去掉签名的 host+路径（没有 s、没有协议），原样退回经本站会请求一个永远播不了的地址（真机 video code=4 连环报错）。
@@ -643,6 +734,9 @@ ${PLAYBACK_BEACON}
     switchDownload(pl)
     agentReport('source_selected', 'line ' + pl.source + ' ' + pl.kind)
     slog('mount line=' + pl.source + ' kind=' + pl.kind + (pl.localHash ? ' local' : '') + (resumeAt ? ' resume=' + resumeAt.toFixed(1) : ''))
+    // 组件默认会自行重挂五次，既不知道 HTTP 状态，也不知道用户是否已经换集
+    Artplayer.RECONNECT_TIME_MAX = 0
+    instance++
     art = new Artplayer({
       container: '#art',
       url: mediaUrl(pl),
@@ -675,6 +769,7 @@ ${PLAYBACK_BEACON}
       customType: {
         // 退路换源时同一台播放器会再调一次，线路和代次按调用那一刻的 cur / generation 取，不能用 mount 时的闭包
         m3u8: function(video, url){
+          if (!art || art.video !== video || !cur || url !== mediaUrl(cur)) return
           var gen = generation, local = !!(cur && cur.localHash)
           if (window.Hls && Hls.isSupported()){
             var noRetry = { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }
@@ -682,6 +777,9 @@ ${PLAYBACK_BEACON}
             var policy = { default: { maxTimeToFirstByteMs: local ? 30000 : 10000, maxLoadTimeMs: local ? 45000 : 30000, timeoutRetry: noRetry, errorRetry: noRetry } }
             hls = new Hls({ fLoader: tsCheckLoader(), maxBufferLength: 90, maxMaxBufferLength: 120, backBufferLength: 60,
               manifestLoadPolicy: policy, playlistLoadPolicy: policy, keyLoadPolicy: policy, fragLoadPolicy: policy })
+            hls.on(Hls.Events.FRAG_BUFFERED, function(e, d){
+              if (gen === generation && d.frag) tapeEvent('frag ' + d.frag.sn + ' ' + d.frag.type, video)
+            })
             hls.on(Hls.Events.BUFFER_CODECS, function(e, d){
               slog('hls codecs ' + Object.keys(d).map(function(k){ return k + '=' + (d[k] && d[k].codec) }).join(' ') + ' mms=' + !!window.ManagedMediaSource)
             })
@@ -699,27 +797,29 @@ ${PLAYBACK_BEACON}
       }
     })
     var v = art.video, me = art
+    // 只观察这一台播放器，不替换页面原型，也不改变调用方收到的 Promise
+    var nativePlay = v.play
+    ;['pause', 'load'].forEach(function(method){
+      var original = v[method]
+      v[method] = function(){
+        if (art === me) tapeEvent(method + '() ' + (navigator.userActivation && navigator.userActivation.isActive ? 'gesture' : 'script'), v)
+        return original.call(v)
+      }
+    })
+    v.play = function(){
+      var g = generation
+      if (art === me) tapeEvent('play() ' + (navigator.userActivation && navigator.userActivation.isActive ? 'gesture' : 'script'), v)
+      var result = nativePlay.call(v)
+      if (result) result.then(function(){
+        if (art === me && generation === g) tapeEvent('play fulfilled', v)
+      }, function(e){
+        if (art === me && generation === g) slog('play rejected gen=' + g + ' ' + (e && e.name) + ' ' + snapshot(v), true)
+      })
+      return result
+    }
     qosStart(pl.source)
-    // ready = 打开到播放按钮可点（拿到时长）；startup = 点播放到画面开始走
-    v.addEventListener('loadedmetadata', function(){ if (qos && qos.readyMs < 0) qos.readyMs = performance.now() - qos.mountAt })
-    v.addEventListener('play', function(){ if (qos && !qos.playAt) qos.playAt = performance.now() })
-    v.addEventListener('playing', function(){ if (qos && qos.playAt && qos.startupMs < 0) qos.startupMs = performance.now() - qos.playAt })
-    v.addEventListener('playing', function(){
-      if (!switchAt || art !== me) return
-      slog('slow switch playing after ' + Math.round(performance.now() - switchAt) + 'ms t=' + v.currentTime.toFixed(1))
-      switchAt = 0
-    })
-    v.addEventListener('seeking', function(){
-      seekAt = performance.now(); seekPending = true
-      if (slow && slow.gen === generation) slow.hist = []
-      if (qos) qos.lastSeekAt = seekAt
-    })
-    // 这些监听跟着 <video> 活，退路换源（swapSource）不重挂，所以认「还是不是这台播放器」，代次取当下的
-    v.addEventListener('seeked', function(){ if (art === me){ seekPending = false; if (slow && slow.gen === generation) slow.hist = [] } })
-    v.addEventListener('play', function(){ if (art === me) playedGen = generation })
-    v.addEventListener('playing', function(){ if (art === me) firstGen = generation })
     v.addEventListener('timeupdate', function(){
-      if (nextAsked || art !== me || src !== 'xifan' || (cur && cur.localHash)) return
+      if (!cur || nextAsked || art !== me || src !== 'xifan' || (cur && cur.localHash)) return
       if (!Number.isFinite(v.duration) || v.duration <= 0 || v.currentTime < v.duration * 0.7) return
       nextAsked = true
       fetch('/api/player/prefetch-next?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + ep, { method: 'POST', keepalive: true })
@@ -727,6 +827,7 @@ ${PLAYBACK_BEACON}
         .catch(function(e){ slog('prefetch-next failed ' + (e && e.message)) })
     })
     startTape(v)
+    tapeEvent('src ' + pl.kind + ' gen=' + generation, v)
     startStallWatch(v)
     agentWatch(v)
     pendingResume = resumeAt || 0; seekPending = false
@@ -764,7 +865,7 @@ ${PLAYBACK_BEACON}
           var d = res && res.data
           var bad = d && d.byteLength >= 188 && d.byteLength % 188 !== 0 && new Uint8Array(d, 0, 1)[0] === 0x47
           if (!bad || ctx.mtBusted) return cbs.onSuccess(res, stats, c, net)
-          slog('ts truncated ' + d.byteLength + 'B url=' + ctx.url)
+          slog('ts truncated ' + d.byteLength + 'B host=' + hostOf(ctx.url))
           ctx.mtBusted = true
           var retry = Object.assign({}, ctx, { url: ctx.url + (ctx.url.indexOf('?') < 0 ? '?' : '&') + '_mt=' + Date.now() })
           inner.destroy(); inner = new Base(config); self.stats = inner.stats
@@ -790,11 +891,11 @@ ${PLAYBACK_BEACON}
   }
 
   // 退路：同一台播放器、同一个 <video> 只换地址。整台销毁重建会退出全屏、控件和进度条先归 0，
-  // 用户以为看着看着断了。换集 / 手动换线路仍走 mount
+  // 用户以为看着看着断了。控制栏下一集也复用播放器，手动换线路仍走 mount
   function swapSource(pl, at, playing, why){
-    if (!art || !cur) return mount(pl, at, playing)
+    if (!art) return mount(pl, at, playing)
     stopSource()
-    var gen = generation, v = art.video
+    var gen = generation, v = art.video, beforePause = pauseSerial
     cur = pl; clearFail(); renderLines()
     switchDownload(pl)
     agentReport('source_selected', 'line ' + pl.source + ' ' + pl.kind)
@@ -809,8 +910,8 @@ ${PLAYBACK_BEACON}
       v.removeEventListener('loadedmetadata', once)
       if (gen !== generation) return
       pendingResume = 0
-      try { v.currentTime = Math.min(at, Number.isFinite(v.duration) ? Math.max(0, v.duration - .25) : at) } catch (e) {}
-      if (playing) v.play().catch(function(e){ slog('swap play rejected ' + (e && e.name)) })
+      try { if (at > 0) v.currentTime = Math.min(at, Number.isFinite(v.duration) ? Math.max(0, v.duration - .25) : at) } catch (e) {}
+      if (playing && beforePause === pauseSerial) v.play().catch(function(e){ slog('swap play rejected ' + (e && e.name)) })
     })
     // ArtPlayer 每次换地址都按 option.type 重新挑播放方式（m3u8 走上面的 hls.js，mp4 直接给 <video>），
     // stopSource 已经拆掉旧的 hls.js，所以 mp4 / HLS 互换也能留在同一台播放器里
@@ -818,19 +919,25 @@ ${PLAYBACK_BEACON}
     art.url = mediaUrl(pl)
     setBuffering(v, true, why || '换线路中')
     startTape(v)
+    tapeEvent('src ' + pl.kind + ' gen=' + generation, v)
     startStallWatch(v)
   }
 
-  // 播放出错：不换线、不探测。只区分「断网」和「这条线路真坏了」，两种都给用户一个明确的出口。
-  var autoRetries = 0, bootFirst = null, retryWait = false, decodeFix = { gen: -1, n: 0, at: 0 }
+  // 本机文件有独立退路；浏览器不暴露 MP4 失败的 HTTP 状态，不能当作传输中断自动重发。
+  var bootFirst = null, decodeFix = { gen: -1, n: 0, at: 0 }
   // 每个播放页（一集）只触发一次下一集预取；换线重挂播放器也不再发
   var nextAsked = false
-  function onMediaError(why){
+  function checkConnection(){
+    var signal = AbortSignal.any([mediaOwner.signal, AbortSignal.timeout(8000)])
+    return fetch('/api/health?playback=1', { cache: 'no-store', signal: signal })
+  }
+  var checkingLocal = -1
+  async function onMediaError(why){
     if (!cur || !art) return
     var v = art.video
-    slog('media error ' + why + ' ' + snapshot(v) + ' url=' + cur.url, true)
-    var at = v.currentTime || 0, pl = cur
-    if (!navigator.onLine){ holdForNetwork(); return }
+    slog('media error ' + why + ' ' + snapshot(v) + ' host=' + hostOf(cur.url), true)
+    var at = pendingResume || v.currentTime || 0, pl = cur
+    if (!navigator.onLine && !(pl.localHash && localComplete)){ holdForNetwork(); return }
     // hls.js 的解码错按它官方做法原地恢复：先 recoverMediaError，再不行换音频编码再恢复，都在同一个 <video> 上，不黑屏不换源。
     // 数据本身坏了（如 11-15 飙马野郎 ep1 第 4 片被截断）原地恢复救不回来，4 秒没走过出错点就照原来的路退回
     if (hls && (v.error && v.error.code === 3 || /mediaError/.test(why))){
@@ -851,6 +958,7 @@ ${PLAYBACK_BEACON}
           if (wasPlaying) v.play().catch(function(){})
           setTimeout(function(){
             if (g !== generation || decodeFix.n !== n || !art || art.video !== v) return
+            if (v.paused || v.seeking || document.hidden) return
             if (v.currentTime > at + .5) { slog('decode recover #' + n + ' ok t=' + v.currentTime.toFixed(1)); return }
             slog('decode recover #' + n + ' stuck t=' + v.currentTime.toFixed(1) + ' ' + snapshot(v))
             decodeFix.at = 0
@@ -860,57 +968,70 @@ ${PLAYBACK_BEACON}
         } catch (e){ slog('decode recover failed ' + (e && e.message)) }
       }
     }
+    if (!navigator.onLine){ fail('本机缓存读取失败，联网后请重试', 'LOCAL_UNREADABLE', boot); return }
+    if (pl.localHash){
+      var checkGen = generation
+      if (checkingLocal === checkGen) return
+      checkingLocal = checkGen
+      try {
+        var health = await checkConnection()
+        if (checkGen !== generation || offlineAt !== null) return
+        if (!health.ok){
+          fail('本站连接检查返回 HTTP ' + health.status, 'HEALTH_HTTP', boot)
+          return
+        }
+      } catch (e){
+        if (checkGen !== generation) return
+        slog('local fallback connectivity ' + e.name)
+        if (!navigator.onLine) holdForNetwork()
+        else fail('暂时连接不上本站，请检查网络后重试', 'HEALTH_FAILED', boot)
+        return
+      } finally { if (checkingLocal === checkGen) checkingLocal = -1 }
+    }
     if (pl.localHash && !pl.source && bootFirst){
       // 开播直接用了本机下完的那份（可能是别的线路 / 别的站下的），坏了就回到正常挑线路
       localOff = true
       var playing = !v.paused
-      pickFastest(bootFirst, ep, lines).then(function(p){ swapSource(p, at, playing) })
+      var owner = generation
+      pickFastest(bootFirst, ep, lines).then(function(p){ if (generation === owner) swapSource(p, at, playing && !v.paused) })
       return
+    }
+    if (pl.localHash && !pl.source && !bootFirst){
+      stashResume(); localOff = true; boot(); return
     }
     if (pl.localHash){
       localOff = true
       keepCaching(pl)
       var plain = serverOf(pl)
-      if (!plain){ fail('这一集没有下到本机，本机文件也读不出来', 'LOCAL_UNREADABLE', function(){ autoRetries = 0; boot() }); return }
+      if (!plain){ fail('这一集没有下到本机，本机文件也读不出来', 'LOCAL_UNREADABLE', function(){ boot() }); return }
       delete plain.viaServer
       resolved[pl.source] = plain
       swapSource(plain, at, !v.paused)
       return
     }
-    // 源站建连慢时服务端偶尔还是会 502 → code=4。第一次别急着红框，等 2 秒自己重挂一次（保留进度），
-    // 第二次才把「重试」交给用户。换线 / 换集会把计数清零。
-    // 重挂用 swapSource 不用 mount：整台重建会退出全屏、画面黑掉（真机 11-15 ep7 播到 19:45 解码出错 code=3，重挂后被踢出全屏）。
-    // 等待的 2 秒里同一个源再冒的错（hls.js 跟着报 fragLoadError）不算第二次
-    if (retryWait) return
-    if (autoRetries < 1){
-      autoRetries++
-      setBuffering(v, true, '线路没响应，正在重试')
-      retryWait = true
-      setTimeout(function(){ retryWait = false; if (cur === pl) swapSource(pl, at, true, '线路没响应，正在重试') }, 2000)
-      return
-    }
-    fail('这条线路播放出错（' + why + '）', 'MEDIA_ERROR', function(){ autoRetries = 0; mount(pl, at, true) })
+    fail('这条线路播放出错（' + why + '）', 'MEDIA_ERROR', function(){ mount(pl, at, true) })
   }
 
   // ——— 断网：记住位置，online 后同线路恢复一次 ———
   function holdForNetwork(){
-    if (!art || offlineAt !== null) return
+    if (!art || !cur || offlineAt !== null) return
     // 整集已经在本机：断网不影响播放，不打断
     if (cur && cur.localHash && localComplete) return
     var v = art.video
-    offlineAt = performance.now(); offlineTime = v.currentTime || 0; offlineWasPlaying = !v.paused
+    offlineAt = performance.now(); offlineTime = pendingResume || v.currentTime || 0; offlineWasPlaying = !v.paused
     slog('offline t=' + offlineTime.toFixed(1))
     try { v.pause() } catch (e) {}
     fail('网络已断开 · 恢复后接着播', 'OFFLINE', function(){ recover() })
   }
   function recover(){
     if (offlineAt === null || !cur) return
-    var t = offlineTime, playing = offlineWasPlaying, pl = cur
+    var t = offlineTime, playing = offlineWasPlaying, pl = cur, gen = generation, req = epRequest
     offlineAt = null
-    fetch('/api/health?playback=1', { cache: 'no-store' }).then(function(r){
+    checkConnection().then(function(r){
+      if (gen !== generation || req !== epRequest) return
       if (!r.ok) throw new Error('health ' + r.status)
       clearFail(); mount(pl, t, playing)
-    }).catch(function(){ offlineAt = performance.now(); offlineTime = t; offlineWasPlaying = playing })
+    }).catch(function(e){ if (gen !== generation || req !== epRequest) return; slog('recover failed ' + e.name); offlineAt = performance.now(); offlineTime = t; offlineWasPlaying = playing })
   }
   window.addEventListener('offline', holdForNetwork)
   window.addEventListener('online', function(){ setTimeout(recover, 600) })
@@ -926,8 +1047,9 @@ ${PLAYBACK_BEACON}
   // ——— 线路 / 选集 / 源 ———
   var lineRequest = 0
   async function selectLine(source){
-    if (cur && cur.source === source) return
-    var req = ++lineRequest
+    if (cur && cur.source === source && !bootController && !$('err').classList.contains('show')) return
+    cancelBoot()
+    var req = ++lineRequest, owner = mediaOwner
     clearFail()
     if (emptyLines[source]){ noEpisode(source); return }
     var pl = resolved[source]
@@ -935,23 +1057,24 @@ ${PLAYBACK_BEACON}
       try {
         pl = await resolveSource(source, ep)
       } catch (e){
-        if (req !== lineRequest) return
+        if (req !== lineRequest || owner.signal.aborted) return
         slog('resolve failed source=' + source + ' msg=' + (e && e.message))
         if (e && e.code === 'LINE_EMPTY'){ emptyLines[source] = true; renderLines(); noEpisode(source); return }
         fail('线路 ' + source + ' 解析失败：' + (e && e.message), e && e.code, function(){ selectLine(source) })
         return
       }
     }
-    if (req !== lineRequest) return
-    autoRetries = 0
+    if (req !== lineRequest || owner.signal.aborted) return
     pl = await prepareLocal(pl)
-    if (req !== lineRequest) return
+    if (req !== lineRequest || owner.signal.aborted) return
     mount(pl, 0, true)
   }
   async function resolveSource(source, n){
     if (n === ep && resolved[source]) return resolved[source]
-    var r = await fetch('/api/player/resolve?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + n + '&source=' + source, { cache: 'no-store' })
+    var owner = mediaOwner, request = lineRequest
+    var r = await fetch('/api/player/resolve?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + n + '&source=' + source, { cache: 'no-store', signal: owner.signal })
     var d = await r.json()
+    if (owner.signal.aborted || request !== lineRequest) throw new DOMException('线路请求已取消', 'AbortError')
     if (!r.ok || !d.url){
       if (n === ep && d.code === 'LINE_EMPTY'){ emptyLines[source] = true; renderLines() }
       throw Object.assign(new Error(d.error || ('HTTP ' + r.status)), { code: d.code })
@@ -978,7 +1101,7 @@ ${PLAYBACK_BEACON}
           slog('auto line ep' + n + ' ' + first.source + ' -> ' + pl.source + ' ' + (lineSpeed(pl.source) / 1e6).toFixed(1) + 'Mbps vs ' + (base / 1e6).toFixed(1))
           return pl
         }
-      } catch (e){ slog('auto line resolve failed ep' + n + ' source=' + x.source + ' ' + (e && e.message)) }
+      } catch (e){ if (e.name === 'AbortError') return first; slog('auto line resolve failed ep' + n + ' source=' + x.source + ' ' + (e && e.message)) }
     }
     return first
   }
@@ -1021,14 +1144,18 @@ ${PLAYBACK_BEACON}
   async function switchEp(n){
     if (!art || !cur) return goEp(n)
     slog('switch ep ' + ep + ' -> ' + n + ' in place')
-    try { art.video.pause() } catch (e) {}
+    freezeFrame(art.video)
+    stopSource()
+    cur = null; bg = null; offlineAt = null
+    try { art.video.pause(); art.video.removeAttribute('src'); art.video.load() } catch (e){ slog('episode detach ' + e.name) }
+    if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
     ep = n
     RESUME_KEY = 'player:resume:' + src + ':' + id + ':' + ep
     var q = new URLSearchParams(location.search); q.set('ep', String(n))
     history.replaceState(null, '', location.pathname + '?' + q.toString())
     if (art.option) art.option.id = src + ':' + id + ':' + ep
     ++lineRequest
-    resolved = {}; emptyLines = {}; triedLines = {}; nextAsked = false; nextQueued = false; bootFirst = null; autoRetries = 0; localOff = false
+    resolved = {}; emptyLines = {}; triedLines = {}; nextAsked = false; nextQueued = false; bootFirst = null; localOff = false
     clearFail()
     renderSources(); renderNextBtn()
     await boot(true)
@@ -1036,11 +1163,11 @@ ${PLAYBACK_BEACON}
   function goEp(n){
     var q = new URLSearchParams({ src: src, id: id, ep: String(n) })
     if (bgmId) q.set('bgmId', String(bgmId))
-    destroyPlayer(); location.search = '?' + q.toString()
+    cancelBoot(); destroyPlayer(); location.search = '?' + q.toString()
   }
   function renderEps(){
     var box = $('eps'); box.textContent = ''
-    if (!eps.length){ var one = document.createElement('div'); one.className = 'ep-cell on'; one.textContent = ep; box.appendChild(one); return }
+    if (!eps.length) return
     eps.forEach(function(n){
       var b = document.createElement('button'); b.type = 'button'
       b.className = 'ep-cell' + (n === ep ? ' on' : '') + (goodEps[n] ? ' good' : '')
@@ -1067,7 +1194,7 @@ ${PLAYBACK_BEACON}
       if (s.active) b.setAttribute('aria-current', 'true')
       // href 由服务端 playerSourceOptions 直接生成（已是 /api/player/page?src=&id=&ep=&bgmId=），原样跳。
       // 早先这里还按旧播放页的 animeId 参数重新拼，拼出来 id 为空 → 整页变成一行 JSON「animeId 不合法」。
-      else if (s.href) b.onclick = function(){ destroyPlayer(); location.assign(sourceHref(s.href)) }
+      else if (s.href) b.onclick = function(){ cancelBoot(); destroyPlayer(); location.assign(sourceHref(s.href)) }
       else b.onclick = function(){ fail(s.label + ' 尚未关联，请回「我的追番」选择片源') }
       box.appendChild(b)
     })
@@ -1133,9 +1260,24 @@ ${PLAYBACK_BEACON}
     box.classList.add('show')
   }
 
-  var epRequest = 0
+  var epRequest = 0, bootController = null
+  function cancelBoot(){
+    epRequest++
+    if (bootController) bootController.abort()
+    bootController = null
+  }
+  function showCatalog(d){
+    lines = d.lines || []; eps = d.eps || []; epLabels = d.epLabels || {}
+    mergeSpeeds(d)
+    cacheTitle = d.title || ''
+    if (d.title){ $('ttl').textContent = d.title; document.title = d.title + ' · EP' + ep }
+    renderEps(); renderLines(); renderGoodNote(); renderNextBtn()
+  }
   async function boot(inPlace){
-    var req = ++epRequest
+    cancelBoot()
+    ++lineRequest
+    clearFail()
+    var req = epRequest, controller = bootController = new AbortController()
     // 原地换集：同一台播放器换地址（保住全屏），用户刚点了下一集所以直接播
     var start = inPlace === true
       ? function(pl){ if (req === epRequest) swapSource(pl, 0, true, '换集中') }
@@ -1145,24 +1287,41 @@ ${PLAYBACK_BEACON}
     renderSources()
     $('epbadge').textContent = 'EP ' + ep + (epOffset && ep > epOffset ? ' · 本番第 ' + (ep - epOffset) + ' 集' : '')
     renderEps()
-    var good = loadGoodEpisodes()
-    try {
-      var r = await fetch('/api/player/playlist?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + ep, { cache: 'no-store' })
-      if (r.status >= 500 && await bootOffline('playlist ' + r.status, start)) return
+    void loadGoodEpisodes().then(function(){ if (req === epRequest){ renderEps(); renderGoodNote() } })
+    var url = '/api/player/playlist?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + ep
+    var catalogReady = false
+    async function readPlaylist(suffix){
+      var r = await fetch(url + suffix, { cache: 'no-store', signal: controller.signal })
+      if (req !== epRequest) return null
       var d = await r.json()
-      if (!r.ok || d.error){ fail('加载失败：' + (d.error || r.status), d.code, boot); return }
-      lines = d.lines || []; eps = d.eps || []; epLabels = d.epLabels || {}
-      mergeSpeeds(d)
-      cacheTitle = d.title || ''
-      if (req !== epRequest) return
-      if (d.title){ $('ttl').textContent = d.title; document.title = d.title + ' · EP' + ep }
-      await good
-      renderEps(); renderLines(); renderGoodNote(); renderNextBtn()
+      if (req !== epRequest) return null
+      if (!r.ok || d.error){
+        if (!localOff && r.status >= 500 && !catalogReady && await bootOffline('playlist ' + r.status, start, req, false)) return null
+        var stage = catalogReady ? '播放地址获取失败：' : '选集加载失败：'
+        fail(stage + (d.error || r.status), d.code, boot)
+        return null
+      }
+      return d
+    }
+    try {
+      if (src === 'xifan'){
+        var catalog = await readPlaylist('&catalog=1')
+        if (!catalog || req !== epRequest) return
+        showCatalog(catalog)
+        catalogReady = true
+        if (!localOff && await bootOffline('catalog cache hit', start, req, true)) return
+        if (req !== epRequest) return
+        if (!lines.length){ fail('该集暂无可用线路，请选其他集', 'LINE_EMPTY'); return }
+      }
+      var d = await readPlaylist('')
+      if (!d || req !== epRequest) return
+      showCatalog(d)
       var resume = takeResume()
       if (resume) slog('resume from ' + resume.t.toFixed(1) + (resume.playing ? ' (was playing)' : ''))
       bootFirst = d.first || null
       if (d.first) resolved[d.first.source] = d.first
-      var have = await findOffline()
+      var have = catalogReady || localOff ? null : await findOffline()
+      if (req !== epRequest) return
       if (have){
         slog('local done ep' + ep + ' from ' + have.meta.src + ':' + have.meta.id + ' hash=' + have.hash.slice(0, 8))
         localComplete = true
@@ -1173,14 +1332,17 @@ ${PLAYBACK_BEACON}
       if (d.first){
         resolved[d.first.source] = d.first
         var pick = await pickFastest(d.first, ep, lines)
+        if (req !== epRequest) return
         start(await prepareLocal(pick), resume ? resume.t : 0, !!(resume && resume.playing))
       }
       else fail('这一集解析不到 —— 可能还没更新，点上面别的集试试', 'LINE_EMPTY')
     } catch (e){
-      if (await bootOffline('playlist ' + (e && e.message), start)) return
+      if (req !== epRequest || controller.signal.aborted) return
+      slog('boot failed stage=' + (catalogReady ? 'media' : 'catalog') + ' ' + (e.stack || e.name))
+      if (!localOff && !catalogReady && await bootOffline('playlist request', start, req, false)) return
       if (!navigator.onLine){ fail('网络已断开，这一集没有下载到本机', 'OFFLINE', boot); return }
-      fail('请求失败：' + (e && e.message || e), 'FETCH_FAILED', boot)
-    }
+      fail((catalogReady ? '播放地址请求失败：' : '选集请求失败：') + (e && e.message || e), 'FETCH_FAILED', boot)
+    } finally { if (req === epRequest) bootController = null }
   }
   boot()
 })()

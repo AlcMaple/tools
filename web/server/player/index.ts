@@ -241,7 +241,7 @@ player.get('/stream', async (c) => {
   const range = c.req.header('range') ?? '-'
   const startedAt = Date.now()
   try {
-    // 源站 mp4 一律先落盘、从盘上答（disk.ts）；太大或探不到长度的才回到原来的内存会话。
+    // 只有允许落盘的源站先查磁盘；其余直接走流式代理。
     const origin = async (range: string | undefined) =>
       (canProxy(media.url) ? await serveFromDisk(media.url, new URL(media.url).pathname.slice(-40), range) : null)
       ?? await serveStream(media.url, range, true)

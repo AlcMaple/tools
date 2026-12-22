@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="398" viewBox="0 0 800 398" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<rect x="1" y="1" width="798" height="396" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<text x="24" y="33" font-size="19" font-weight="700" fill="#282529">缓冲到了，画面为什么还停在开头？</text>
+<text x="24" y="55" font-size="12.5" font-weight="400" fill="#756f73">能拖到某一帧，只说明那一帧可读；判断是否真的播起来，要看时间和画面能否一起向前走</text>
+<text x="24" y="86" font-size="14" font-weight="700" fill="#282529">这次手机上的经过  ·  12 月 21 日，石之海第 10 集</text>
+<rect x="24" y="98" width="240" height="101" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="37" y="120" font-size="12.5" font-weight="700" fill="#36566d">① 先从本机缓存读</text>
+<text x="37" y="141" font-size="11" font-weight="400" fill="#36566d">打开时本机还没有这一集</text>
+<text x="37" y="161" font-size="11" font-weight="400" fill="#36566d">手机直连取文件尾部时中断</text>
+<text x="37" y="180" font-size="11" font-weight="400" fill="#36566d">改由本站送同一份视频</text>
+<text x="266" y="151" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="280" y="98" width="240" height="101" rx="10" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="293" y="120" font-size="12.5" font-weight="700" fill="#96434f">② 点了播放，仍停在 00:00</text>
+<text x="293" y="141" font-size="11" font-weight="400" fill="#96434f">截图显示已缓冲 18.3 → 59.0 秒</text>
+<text x="293" y="161" font-size="11" font-weight="400" fill="#96434f">本站到手机约 1.55 Mbps</text>
+<text x="293" y="180" font-size="11" font-weight="400" fill="#96434f">低于整集平均码率 2.15 Mbps</text>
+<text x="522" y="151" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="536" y="98" width="240" height="101" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="549" y="120" font-size="12.5" font-weight="700" fill="#7a6234">③ 拖动能看见画面</text>
+<text x="549" y="141" font-size="11" font-weight="400" fill="#7a6234">跳到 42.9 秒、再回到开头</text>
+<text x="549" y="161" font-size="11" font-weight="400" fill="#7a6234">旧记录把两次跳转都当成恢复</text>
+<text x="549" y="180" font-size="11" font-weight="400" fill="#7a6234">网速偏慢，仍不足以证明停播原因</text>
+<text x="24" y="230" font-size="14" font-weight="700" fill="#282529">现在怎样区分等待、起播和卡顿？</text>
+<rect x="24" y="242" width="240" height="101" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="37" y="264" font-size="12.5" font-weight="700" fill="#36566d">打开 → 手动点播放</text>
+<text x="37" y="285" font-size="11" font-weight="400" fill="#36566d">打开后保持暂停，点播放才开始等</text>
+<text x="37" y="305" font-size="11" font-weight="400" fill="#36566d">仅收到播放通知，不算起播成功</text>
+<text x="37" y="324" font-size="11" font-weight="400" fill="#36566d">还没起播时，后台补存给播放让路</text>
+<text x="266" y="295" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="280" y="242" width="240" height="101" rx="10" fill="#edf7f1" stroke="#7fad91"/>
+<text x="293" y="264" font-size="12.5" font-weight="700" fill="#316247">时间和画面持续前进</text>
+<text x="293" y="285" font-size="11" font-weight="400" fill="#316247">排除跳转，再看连续的时间与帧变化</text>
+<text x="293" y="305" font-size="11" font-weight="400" fill="#316247">读不到帧数时只记录时间在走</text>
+<text x="293" y="324" font-size="11" font-weight="400" fill="#316247">正常播放后停住，才统计播放卡顿</text>
+<text x="522" y="295" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="536" y="242" width="240" height="101" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="549" y="264" font-size="12.5" font-weight="700" fill="#7a6234">暂停、拖动或切到后台</text>
+<text x="549" y="285" font-size="11" font-weight="400" fill="#7a6234">暂停就停，拖动后从新位置重新观察</text>
+<text x="549" y="305" font-size="11" font-weight="400" fill="#7a6234">后台时间不计入卡顿</text>
+<text x="549" y="324" font-size="11" font-weight="400" fill="#7a6234">有数据却不走时记录现场，不强推</text>
+<text x="24" y="376" font-size="12" font-weight="400" fill="#4a4450">正常观看无需额外操作  ·  下载跟不上时保留同文件退路，暂停再播不是修复手段</text>
+</svg>

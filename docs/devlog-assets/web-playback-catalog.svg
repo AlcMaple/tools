@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="398" viewBox="0 0 800 398" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<rect x="1" y="1" width="798" height="396" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<text x="24" y="33" font-size="19" font-weight="700" fill="#282529">选集先显示，播放地址单独取</text>
+<text x="24" y="55" font-size="12.5" font-weight="400" fill="#756f73">稀饭返回了哪些集，就先显示哪些集；某一集拿不到播放地址，不再清空整部番的选集</text>
+<text x="24" y="86" font-size="14" font-weight="700" fill="#282529">为什么官网能列出 24 集，小站却只剩第 10 集？</text>
+<rect x="24" y="98" width="240" height="101" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="37" y="120" font-size="12.5" font-weight="700" fill="#36566d">① 详情里已有完整集数</text>
+<text x="37" y="141" font-size="11" font-weight="400" fill="#36566d">服务器匿名复测：227 毫秒取得详情</text>
+<text x="37" y="161" font-size="11" font-weight="400" fill="#36566d">石之海 · 稀饭旧番主线-1</text>
+<text x="37" y="180" font-size="11" font-weight="400" fill="#36566d">第 1 至 24 集都在</text>
+<text x="266" y="151" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="280" y="98" width="240" height="101" rx="10" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="293" y="120" font-size="12.5" font-weight="700" fill="#96434f">② 第 10 集的地址没拿到</text>
+<text x="293" y="141" font-size="11" font-weight="400" fill="#96434f">同次复测：签发等待 20,003 毫秒超时</text>
+<text x="293" y="161" font-size="11" font-weight="400" fill="#96434f">以前两步绑在一起返回</text>
+<text x="293" y="180" font-size="11" font-weight="400" fill="#96434f">第二步失败，第一步的结果也看不到</text>
+<text x="522" y="151" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="536" y="98" width="240" height="101" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="549" y="120" font-size="12.5" font-weight="700" fill="#7a6234">③ 旧页面只画了当前集</text>
+<text x="549" y="141" font-size="11" font-weight="400" fill="#7a6234">标题退回「继续看」，只见第 10 集</text>
+<text x="549" y="161" font-size="11" font-weight="400" fill="#7a6234">这个数字来自打开页面时选的集号</text>
+<text x="549" y="180" font-size="11" font-weight="400" fill="#7a6234">并不是稀饭只返回了一集</text>
+<text x="24" y="230" font-size="14" font-weight="700" fill="#282529">现在打开或切到稀饭，会看到什么？</text>
+<rect x="24" y="242" width="240" height="101" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="37" y="264" font-size="12.5" font-weight="700" fill="#36566d">先显示标题、选集和线路</text>
+<text x="37" y="285" font-size="11" font-weight="400" fill="#36566d">详情失败时明确提示选集加载失败</text>
+<text x="37" y="305" font-size="11" font-weight="400" fill="#36566d">不猜集数，不借其他作品的列表</text>
+<text x="37" y="324" font-size="11" font-weight="400" fill="#36566d">已完整缓存时可直接读本机</text>
+<text x="266" y="295" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="280" y="242" width="240" height="101" rx="10" fill="#edf7f1" stroke="#7fad91"/>
+<text x="293" y="264" font-size="12.5" font-weight="700" fill="#316247">再取当前集播放地址</text>
+<text x="293" y="285" font-size="11" font-weight="400" fill="#316247">复用同一会话的详情和在途请求</text>
+<text x="293" y="305" font-size="11" font-weight="400" fill="#316247">拿到地址后，整页打开等你点播放</text>
+<text x="293" y="324" font-size="11" font-weight="400" fill="#316247">后续视频加载失败，列表仍保留</text>
+<text x="522" y="295" font-size="12" font-weight="400" fill="#756f73">→</text>
+<rect x="536" y="242" width="240" height="101" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="549" y="264" font-size="12.5" font-weight="700" fill="#7a6234">签发超时也能换集</text>
+<text x="549" y="285" font-size="11" font-weight="400" fill="#7a6234">显示「稀饭播放地址签发超时」</text>
+<text x="549" y="305" font-size="11" font-weight="400" fill="#7a6234">可手动重试，或点其他已有的集数</text>
+<text x="549" y="324" font-size="11" font-weight="400" fill="#7a6234">有多条线路时也能自己换线</text>
+<text x="24" y="376" font-size="12" font-weight="400" fill="#4a4450">正常情况下选集先出现，随后显示播放器  ·  复测定位了这次超时，昨晚旧日志没有记录失败阶段</text>
+</svg>
