@@ -74,7 +74,7 @@ async function withUpstreamSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-// 进程内缓存（1h）+ singleflight：同一条正在解析时所有调用复用一个 Promise，不重复打上游。
+// 进程内缓存（播放列表和地址 30 秒）+ singleflight：同一条正在解析时所有调用复用一个 Promise，不重复打上游。
 const cache = new Map<string, { v: unknown; at: number }>()
 const inflight = new Map<string, Promise<unknown>>()
 function cached<T>(key: string, ttl = CACHE_TTL_MS): { hit: true; v: T } | { hit: false } {
@@ -105,7 +105,10 @@ function put<T>(key: string, v: T): T {
 
 function singleflight<T>(key: string, load: () => Promise<T>): Promise<T> {
   const current = inflight.get(key) as Promise<T> | undefined
-  if (current) return current
+  if (current) {
+    console.log('[xifan:resolve] singleflight join')
+    return current
+  }
   const job = load()
   inflight.set(key, job)
   const clear = (): void => {
@@ -131,16 +134,27 @@ export function clearXifanResolveCache(uid: number): void {
 export async function sourcePage(animeId: string, ep: number, uid: number | null, source?: number): Promise<string> {
   return nextPage(await upstream(() => nextXifan(uid).detail(Number(animeId))), ep, source)
 }
+export async function getCatalog(animeId: string, ep: number, uid: number | null): Promise<Playlist> {
+  const started = Date.now()
+  const detail = await upstream(() => nextXifan(uid).detail(Number(animeId)))
+  const lines = detail.sources.filter(s => s.episodes.some(e => e.number === ep))
+    .map(s => ({ source: s.id, name: s.name }))
+  const eps = [...new Set(detail.sources.flatMap(s => s.episodes.map(e => e.number)))].sort((a, b) => a - b)
+  console.log(`[xifan:catalog] id=${animeId} ep=${ep} eps=${eps.length} lines=${lines.length} ms=${Date.now() - started}`)
+  return { title: detail.title, lines, first: null, eps }
+}
+
 export async function getPlaylist(animeId: string, ep: number, uid: number | null = null): Promise<Playlist> {
   const key = `${scope(uid)}:pl:${animeId}:${ep}`
   const hit = cached<Playlist>(key)
-  if (hit.hit) return hit.v
+  if (hit.hit) {
+    console.log('[xifan:resolve] cache hit')
+    return hit.v
+  }
   return singleflight(key, async () => {
-    const detail = await upstream(() => nextXifan(uid).detail(Number(animeId)))
-    const available = detail.sources.filter(s => s.episodes.some(e => e.number === ep))
-    const lines = available.map(s => ({ source: s.id, name: s.name }))
-    const eps = [...new Set(detail.sources.flatMap(s => s.episodes.map(e => e.number)))].sort((a, b) => a - b)
-    if (!lines.length) return put(key, { title: detail.title, lines, first: null, eps })
+    const { title, lines, eps } = await getCatalog(animeId, ep, uid)
+    if (key !== `${scope(uid)}:pl:${animeId}:${ep}`) throw new Error('稀饭登录状态已改变，请重新操作')
+    if (!lines.length) return put(key, { title, lines, first: null, eps })
     const fastKey = `${scope(uid)}:fast:${animeId}`
     const known = cached<number>(fastKey, 60 * 60_000)
     const preferred = known.hit && lines.some(l => l.source === known.v) ? known.v : lines[0].source
@@ -158,13 +172,16 @@ export async function getPlaylist(animeId: string, ep: number, uid: number | nul
         console.error('[xifan:resolve] 备用线路测速失败，保留已解析线路：', error)
       }
     }
-    return put(key, { title: detail.title, lines, first, eps })
+    return put(key, { title, lines, first, eps })
   })
 }
 export async function resolveLine(animeId: string, ep: number, source: number, uid: number | null = null): Promise<PlayLine | null> {
   const key = `${scope(uid)}:ln:${animeId}:${ep}:${source}`
   const hit = cached<PlayLine>(key)
-  if (hit.hit) return hit.v
+  if (hit.hit) {
+    console.log('[xifan:resolve] cache hit')
+    return hit.v
+  }
   return singleflight(key, async () => {
     const media = await upstream(() => nextXifan(uid).playback(Number(animeId), ep, source))
     return put<PlayLine>(key, { source, url: media.url, kind: /\.m3u8(?:[?#]|$)/i.test(media.url) ? 'hls' : 'mp4', from: media.code })

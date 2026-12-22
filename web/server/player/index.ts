@@ -39,6 +39,7 @@ import { canProxy } from '../xifan/proxy-hosts'
 import * as xifan from '../xifan/resolve'
 import * as girigiri from '../girigiri/resolve'
 import { GirigiriError } from '../girigiri/api'
+import { XifanTimeout } from '../xifan/next'
 import { XifanResolveError } from '../xifan/resolve'
 import { XifanLocalRateLimitError, XifanUpstreamError } from '../xifan/session'
 import probe from './probe'
@@ -101,6 +102,9 @@ function resolveFailure(c: Context, error: unknown): Response {
   const message = error instanceof Error ? error.message : '解析失败'
   const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined
   console.error('[player] 解析失败: ' + message + (cause ? ' | cause=' + String(cause) : ''))
+  if (error instanceof XifanTimeout) {
+    return c.json({ error: message, code: 'XIFAN_' + error.stage + '_TIMEOUT' }, 504)
+  }
   if (error instanceof XifanResolveError) {
     return c.json({ error: message, code: error.code }, error.code === 'XIFAN_AUTH_REQUIRED' ? 401 : 403)
   }
@@ -109,6 +113,7 @@ function resolveFailure(c: Context, error: unknown): Response {
     return c.json({ error: message, code: 'RATE_LIMITED' }, 429)
   }
   if (error instanceof XifanUpstreamError) {
+    if (error.retryAfterSec !== null) c.header('Retry-After', String(error.retryAfterSec))
     return c.json({ error: message, code: 'UPSTREAM_' + error.status, upstreamStatus: error.status }, error.status === 429 ? 429 : 502)
   }
   if (error instanceof GirigiriError) {
@@ -131,6 +136,9 @@ player.get('/playlist', async (c) => {
   if (!session) return c.json({ error: '未登录', code: 'AUTH_REQUIRED' }, 401)
   c.header('Cache-Control', 'no-store')
   try {
+    if (args.src === 'xifan' && c.req.query('catalog') === '1') {
+      return c.json(await xifan.getCatalog(args.id, args.ep, session.uid))
+    }
     const playlist = await playlistOf(args.src, args.id, args.ep, session.uid)
     // 播放器拿到地址到发第一个 Range 之间有几秒空档，先把 mp4 结构（尾部 moov）拉好。
     if (playlist.first?.kind === 'mp4') {
