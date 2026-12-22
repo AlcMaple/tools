@@ -95,7 +95,7 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
               <input type="checkbox" checked={checked} disabled={saving || (editingAdmins ? user.configured || user.id === owner : admin)}
                 onChange={e => changeRole(user, e.target.checked)} />
               <span>{user.username} <small className="faint">#{user.id}</small></span>
-              <small className="muted">{[user.id === owner && '我', user.configured ? '固定管理员' : !editingAdmins && admin && '管理员'].filter(Boolean).join(' · ')}</small>
+              <small className="muted">{[user.id === owner && '我', user.configured ? '超级管理员' : !editingAdmins && admin && '管理员'].filter(Boolean).join(' · ')}</small>
             </label>
           })}
           {!matches.length && <p className="small muted">没有匹配的用户</p>}

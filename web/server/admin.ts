@@ -59,7 +59,7 @@ export const updateAdminAccounts = db.transaction((actor: number, changes: Admin
     const user = byId.get(id)
     if (!user) return { status: 404, error: '选中的用户已不存在，请重新打开管理员设置' } as const
     if (admin !== undefined && id === actor) return { status: 409, error: '不能修改自己的管理员权限' } as const
-    if (admin !== undefined && user.configured) return { status: 409, error: '固定管理员的权限由服务器配置' } as const
+    if (admin !== undefined && user.configured) return { status: 409, error: '超级管理员的权限由服务器配置' } as const
   }
   // 只写勾选发生变化的账号，同时编辑其他用户的管理员不会互相覆盖
   for (const { id, admin, restrictedCatalog } of changes) {
