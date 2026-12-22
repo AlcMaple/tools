@@ -86,6 +86,7 @@ async function playlistOf(src: WebPlayerSource, id: string, ep: number, uid: num
     return { title: p.title, lines: p.lines, first: signed(p.first), eps: p.eps, speeds: speedsFor(src, p.lines) }
   }
   const p = await girigiri.getPlaylist(id, ep)
+  if (p.first) noteLineHost(src, p.first.source, p.first.url)
   return { title: p.title, lines: p.lines, first: signed(p.first), eps: p.eps, epLabels: p.epLabels, speeds: speedsFor(src, p.lines) }
 }
 

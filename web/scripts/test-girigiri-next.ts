@@ -214,8 +214,11 @@ try {
       const detailFallback = await get('/api/girigiri/source-page?animeId=GV27203&ep=999')
       assert.equal(detailFallback.status, 302)
       assert.equal(detailFallback.headers.get('location'), 'https://ani.girigirilove.com/detail/27203')
-      const playlist = await (await get('/api/player/playlist?src=girigiri&id=GV27203&ep=2')).json() as { first: { s: string; kind: string }; eps: number[] }
+      const playlist = await (await get('/api/player/playlist?src=girigiri&id=GV27203&ep=2')).json() as { first: { s: string; kind: string; url: string }; eps: number[] }
       assert.equal(playlist.first.s.length, 32)
+      const speed = await app.request('/api/player/line-speed', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ src: 'girigiri', host: new URL(playlist.first.url).hostname, bps: 1000000 }) })
+      assert.equal(speed.status, 204)
       assert.equal(playlist.first.kind, 'hls')
       assert.deepEqual(playlist.eps, [1, 2, 3])
       const empty = await get('/api/player/resolve?src=girigiri&id=GV27203&ep=999&source=2')
@@ -245,5 +248,6 @@ try {
 } finally {
   globalThis.fetch = realFetch
   closeDb?.()
-  rmSync(directory, { recursive: true, force: true })
+  // 线路测速会延迟写盘，等最后一个写入定时器结束再清理夹具
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }))
 }
