@@ -68,6 +68,23 @@ try {
     const res = await app.request('/session/' + id)
     cookies.push(res.headers.get('set-cookie')!.split(';')[0])
   }
+  const limits = '/auth/admins/login-limits'
+  const login = () => request(0, '/auth/login', { username: 'ALICE', password: 'wrong' })
+  for (let i = 0; i < 10; i++) assert.equal((await login()).status, 401)
+  for (let i = 0; i < 11; i++) assert.equal((await login()).status, 429)
+  assert.equal((await request(2, limits)).status, 403)
+  const rows: import('../shared/admin').LoginLimit[] = await (await request(1, limits)).json()
+  assert.equal(rows.length, 2)
+  const userLimit = { expectedOwner: 1, id: rows.find(row => row.name === 'alice')!.id }
+  assert.equal((await request(2, limits, userLimit)).status, 403)
+  assert.equal((await request(1, limits, { ...userLimit, expectedOwner: 2 })).status, 409)
+  assert.equal((await request(1, limits, userLimit)).status, 200)
+  assert.equal((await request(1, limits, userLimit)).status, 409)
+  assert.equal((await login()).status, 429)
+  assert.equal((await request(1, limits, { expectedOwner: 1, id: rows.find(row => row.kind === 'IP')!.id })).status, 200)
+  assert.equal((await login()).status, 401)
+  assert.equal(db.prepare("SELECT count(*) FROM admin_audit WHERE action = 'login.unlock'").pluck().get(), 2)
+
   const reviews = '/auth/admins/bgm'
   const snapshot = JSON.stringify({ work: {name:'A'} })
   db.prepare(`INSERT INTO bgm_reviews(subject,fingerprint,original,candidate,reason,first_seen,last_seen)

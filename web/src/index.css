@@ -85,6 +85,7 @@
 .form-note.err { color: var(--sakura); }
 
 .admin-settings { display: grid; gap: 10px; max-width: 36rem; padding-top: 12px; }
+.admin-settings .seg { flex-wrap: wrap; max-width: 100%; }
 .admin-settings .seg > button { white-space: nowrap; }
 @media (max-width: 480px) {
   .admin-settings .seg > button { padding-inline: clamp(4px, calc(12vw - 34px), 12px); }

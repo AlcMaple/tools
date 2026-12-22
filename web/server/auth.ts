@@ -243,7 +243,7 @@ export async function getSession(c: Context): Promise<Session | null> {
  * 固定窗口限流 —— 凡是「拿密码/答案来猜」的入口都必须挂,否则等于敞开暴力破解。
  * 内存 Map、单进程有效,重启即清空(可接受:攻击者拿不到重启时机)。将来上多实例得换 Redis。
  */
-const buckets = new Map<string, { n: number; resetAt: number }>()
+const buckets = new Map<string, { n: number; resetAt: number; loginId?: string }>()
 
 export function rateLimited(key: string, max: number, windowMs: number): boolean {
   const now = Date.now()
@@ -257,6 +257,9 @@ export function rateLimited(key: string, max: number, windowMs: number): boolean
     return false
   }
   hit.n += 1
+  if (hit.n === max && (key.startsWith('login-user:') || key.startsWith('login-ip:'))) {
+    hit.loginId = randomBytes(16).toString('hex')
+  }
   return hit.n > max
 }
 
@@ -1166,6 +1169,38 @@ auth.get('/admins', async (c) => {
   const session = await getSession(c)
   if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
   return c.json({ users: listAdminAccounts() })
+})
+
+function activeLoginLimits() {
+  const now = Date.now()
+  const limits = []
+  for (const [key, { loginId, resetAt }] of buckets) {
+    if (!loginId || resetAt < now) continue
+    const kind = key.startsWith('login-ip:') ? 'IP' : '登录名'
+    const name = key.slice(key.indexOf(':') + 1, key.indexOf(':') + 161)
+    limits.push({ key, item: { id: loginId, kind, name, resetAt } })
+  }
+  return limits
+}
+
+auth.get('/admins/login-limits', async c => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  c.header('Cache-Control', 'no-store')
+  return c.json(activeLoginLimits().map(limit => limit.item))
+})
+
+auth.post('/admins/login-limits', async c => {
+  const body = await readJson(c)
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  if (body?.expectedOwner !== session.uid) return c.json({ error: '登录账号已变化，请重新打开管理员设置' }, 409)
+  const limit = activeLoginLimits().find(limit => limit.item.id === body.id)
+  if (!limit) return c.json({ error: '这条登录限制已失效，请刷新列表' }, 409)
+  const { id, kind, name } = limit.item
+  recordAdminAction(session.uid, 'login.unlock', id, kind + '：' + name)
+  clearRateLimit(limit.key)
+  return c.json({ ok: true })
 })
 
 auth.post('/admins', async (c) => {

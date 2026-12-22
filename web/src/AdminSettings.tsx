@@ -1,7 +1,7 @@
 import { BgmReviews } from './BgmReviews'
 import { ask } from './ConfirmAction'
 import { useEffect, useState } from 'react'
-import type { AdminAccount, AdminChange } from '../shared/admin'
+import type { AdminAccount, AdminChange, LoginLimit } from '../shared/admin'
 import { AdminAuditLog } from './AdminAuditLog'
 import { auth } from './auth'
 import { toast } from './Toast'
@@ -12,7 +12,7 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
   const [loadError, setLoadError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
-  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs' | 'bgm'>('admin')
+  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs' | 'limits' | 'bgm'>('admin')
   const [changes, setChanges] = useState(new Map<number, AdminChange>())
   const [saving, setSaving] = useState(false)
 
@@ -31,7 +31,7 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
   }, [attempt])
 
   function changeRole(user: AdminAccount, checked: boolean): void {
-    if (role === 'logs' || role === 'bgm') return
+    if (role === 'limits' || role === 'logs' || role === 'bgm') return
     setChanges(current => {
       const next = new Map(current)
       const change = { ...next.get(user.id), id: user.id, [role]: user[role] === checked ? undefined : checked }
@@ -74,9 +74,10 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
         <button type="button" className={role === 'restrictedCatalog' ? 'on' : ''} aria-pressed={role === 'restrictedCatalog'} onClick={() => setRole('restrictedCatalog')}>受限番剧</button>
         <button type="button" className={role === 'logs' ? 'on' : ''} aria-pressed={role === 'logs'} onClick={() => setRole('logs')}>操作日志</button>
         <button type="button" className={role === 'bgm' ? 'on' : ''} aria-pressed={role === 'bgm'} onClick={() => setRole('bgm')}>BGM</button>
+        <button type="button" className={role === 'limits' ? 'on' : ''} aria-pressed={role === 'limits'} onClick={() => setRole('limits')}>登录限制</button>
       </div>
     </div>
-    {role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
+    {role === 'limits' ? <LoginLimits owner={owner} /> : role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
       : loadError ? <div className="row mt12">
         <span role="alert" className="small">{loadError}</span>
         <button className="btn btn-sm" type="button" onClick={() => setAttempt(attempt + 1)}>重新读取</button>
@@ -104,4 +105,61 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
         </button>
     </>}
   </div>
+}
+
+function LoginLimits({ owner }: { owner: number }) {
+  const [limits, setLimits] = useState<LoginLimit[]>([])
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+
+  async function refresh() {
+    setBusy(true)
+    setError('')
+    try {
+      setLimits(await auth.loginLimits())
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '读取登录限制失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => { void refresh() }, [])
+  useEffect(() => {
+    if (!limits.length) return
+    const timer = window.setTimeout(() => {
+      setLimits(rows => rows.filter(row => row.resetAt > Date.now()))
+    }, Math.min(...limits.map(row => row.resetAt)) - Date.now() + 1)
+    return () => window.clearTimeout(timer)
+  }, [limits])
+
+  async function unlock(row: LoginLimit) {
+    const note = row.kind === 'IP' ? '共用此 IP 的所有人都能重新尝试，登录名限制仍然有效' : '仅解除这个登录名的限制，IP 限制仍然有效'
+    if (!await ask('解除' + row.kind + '限制？', row.name + '\n' + note, '解除限制', false)) return
+    setBusy(true)
+    try {
+      await auth.unlockLogin(owner, row.id)
+      setLimits(rows => rows.filter(item => item.id !== row.id))
+      toast('已解除登录限制')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '解除登录限制失败', { err: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <div className="row">
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={refresh}>刷新</button>
+      <span className="small muted" role="status">{error || (busy ? '处理中…' : !limits.length ? '当前没有登录限制' : '')}</span>
+    </div>
+    {!error && <div className="admin-settings-list">
+      {limits.map(row => <div key={row.id} className="admin-settings-user" style={{ cursor: 'default' }}>
+        <span>{row.kind}：<bdi>{row.name || '（空）'}</bdi><br />
+          <small className="muted">{new Date(row.resetAt).toLocaleTimeString()} 自动解除</small>
+        </span>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => unlock(row)}>解除限制</button>
+      </div>)}
+    </div>}
+  </>
 }

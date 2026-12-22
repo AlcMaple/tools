@@ -14,6 +14,7 @@ export const ADMIN_ACTIONS = {
   'admin.revoke': '移除管理员权限',
   'restricted.grant': '授予受限番剧权限',
   'restricted.revoke': '移除受限番剧权限',
+  'login.unlock': '解除登录限制',
   'reset.issue': '签发账号重置链接',
   'feedback.reply': '回复反馈',
   'feedback.status': '处理反馈状态',

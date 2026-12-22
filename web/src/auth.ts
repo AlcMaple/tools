@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { fetchApi } from './request'
 import type { AdminAuditPage } from '../shared/admin-audit'
-import type { AdminAccount, AdminChange } from '../shared/admin'
+import type { AdminAccount, AdminChange, LoginLimit } from '../shared/admin'
 
 const INVITE_STORAGE_KEY = 'mapletools-pending-invite'
 
@@ -255,6 +255,8 @@ export const auth = {
   bgmReviews: () => request<{rows:BgmReview[]}>('/admins/bgm'),
   bgmDecision: (expectedOwner:number,id:number,revision:number,decision:BgmReview['decision']) =>
     request('/admins/bgm',{expectedOwner,id,revision,decision}),
+  loginLimits: () => request<LoginLimit[]>('/admins/login-limits'),
+  unlockLogin: (expectedOwner: number, id: string) => request('/admins/login-limits', { expectedOwner, id }),
   adminAccounts(): Promise<{ users: AdminAccount[] }> {
     return request('/admins')
   },
