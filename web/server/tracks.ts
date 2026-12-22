@@ -1,3 +1,4 @@
+import { trackCatalog, type TrackCatalog } from './bgm/catalog'
 import { withCoverFileLock } from './cover-file-lock'
 import { isProtectedAnime, protectedWork } from './bgm/anime-index'
 // 追番 API —— 用户数据,必须登录。
@@ -168,29 +169,55 @@ function subjectTypeOf(extra: Record<string, unknown>): 'anime' | 'manga' | 'nov
     : 'anime'
 }
 
-type Ranking = { bgm_id: number; votes: number; score: number; date: string }
-// 新索引通过换文件生效；按只读句柄共用一次批量读取，单条修改的回包也保留人数
-const rankings = new WeakMap<object, Map<number, Ranking>>()
-function rankingOf(chapters: ReturnType<typeof chapterIndex>, id: number): Ranking | undefined {
-  if (!chapters || id <= 0) return
-  const h = chapters.index
-  let rows = rankings.get(h)
-  if (!rows) {
-    rows = new Map()
-    const columns = new Set((h.pragma('table_info(anime)') as { name: string }[]).map(c => c.name))
-    if (columns.has('votes') && columns.has('date') && columns.has('score')) {
-      for (const row of h.prepare<[], Ranking>('SELECT bgm_id, votes, score, date FROM anime').iterate()) rows.set(row.bgm_id, row)
-    }
-    rankings.set(h, rows)
-  }
-  return rows.get(id)
+function localTrack(id: number, chapters = chapterIndex()) {
+  return id > 0 && chapters ? trackCatalog([id], chapters.index).get(id) ?? null : null
 }
 
-function toJson(r: TrackRow, chapters = chapterIndex(), includeCoverRevision = true): Record<string, unknown> & { bgmId: number; status: string; subjectType: string; airWeekday: number; airDate: string } {
+type NewTrack = Omit<TrackRow, 'id' | 'created_at' | 'cover_mime' | 'cover_revision'>
+
+function insertAnime(row: NewTrack, local: TrackCatalog | null) {
+  if (row.bgm_id > 0 && !isProtectedAnime(row.bgm_id) && !local?.adult) {
+    // 只保存基础值，管理员撤销覆盖后也能恢复；旧行没有来源标志，不据此猜测个人改名
+    const extra = parseExtra(row.extra)
+    row.extra = JSON.stringify({ ...extra, catalogTitle: true, catalogCover: true })
+    if (local) {
+      row.title = local.name || row.title
+      row.title_cn = local.name_cn ?? row.title_cn
+      row.air_date = local.date || row.air_date
+      row.air_weekday ||= weekdayFromDate(row.air_date)
+      row.score = local.score ?? row.score
+      row.bgm_tags = local.tags ?? row.bgm_tags
+      row.aliases = local.aliases ?? row.aliases
+      row.cover = local.defaultCover || (row.cover.startsWith('/api/catalog/') ? '' : row.cover)
+      if (extra.episodeTotalMode !== 'manual' && !isRecentAir(row.air_date)) {
+        const layout = chapterIndex()?.layouts.get(row.bgm_id)
+        row.total_episodes = layout ? layout.main + layout.specials.length : local.eps || row.total_episodes
+      }
+    }
+  }
+  insertStmt.run(row)
+}
+
+function toJson(r: TrackRow, chapters = chapterIndex(), includeCoverRevision = true, local: TrackCatalog | null | undefined = includeCoverRevision ? localTrack(r.bgm_id, chapters) : undefined): Record<string, unknown> & { bgmId: number; status: string; subjectType: string; airWeekday: number; airDate: string } {
   const extra = parseExtra(r.extra)
   const subjectType = subjectTypeOf(extra)
-  const restricted = subjectType === 'anime' && isRestrictedIndexedAnime(r.bgm_id, chapters?.index)
-  const ranking = includeCoverRevision && subjectType === 'anime' ? rankingOf(chapters, r.bgm_id) : undefined
+  const ranking = subjectType === 'anime' ? local : undefined
+  const restricted = subjectType === 'anime' && (ranking ? !!ranking.adult : local !== null && isRestrictedIndexedAnime(r.bgm_id, chapters?.index))
+  const info = restricted ? undefined : ranking
+  if (info) {
+    const followTitle = extra.catalogTitle === true
+    const followCover = !r.cover_mime && (extra.catalogCover === true || (extra.catalogCover !== false &&
+      (!r.cover || r.cover.startsWith(`/api/catalog/${r.bgm_id}/cover-file?`))))
+    r = {
+      ...r,
+      title: followTitle || (extra.catalogTitle !== false && !r.title) ? info.name || r.title : r.title,
+      title_cn: followTitle || (extra.catalogTitle !== false && !r.title_cn && r.title === info.name) ? info.override?.name_cn ?? info.name_cn ?? r.title_cn : r.title_cn,
+      cover: followCover ? info.cover || (r.cover.startsWith('/api/catalog/') ? '' : r.cover) : r.cover,
+      bgm_tags: info.override?.tags ?? (info.tags && info.tags !== '[]' ? info.tags : r.bgm_tags),
+      aliases: info.aliases && info.aliases !== '[]' ? info.aliases : r.aliases,
+      air_weekday: r.air_weekday || weekdayFromDate(info.date),
+    }
+  }
   const airDate = ranking?.date && ranking.date.startsWith(r.air_date) ? ranking.date : r.air_date
   const layout = chapters?.layouts.get(r.bgm_id)
   const shared = findSharedAnime(r.bgm_id)
@@ -345,7 +372,7 @@ const bumpViewRevStmt = db.prepare('UPDATE users SET tracks_view_rev = tracks_vi
 const currentRev = (uid: number): number => (revStmt.get(uid) as { rev: number } | undefined)?.rev ?? 0
 // 客户端有旧快照时只询问 revision；换章节索引后，即使用户没编辑过，也要让它重取一次
 const currentViewRev = (uid: number, chapters = chapterIndex()): number =>
-  ((viewRevStmt.get(uid) as { rev: number } | undefined)?.rev ?? 0) + (chapters?.version ?? 0)
+  ((viewRevStmt.get(uid) as { rev: number } | undefined)?.rev ?? 0) + (chapters?.viewVersion ?? 0) + 1
 
 /** 任何会改动该用户追番数据的写入都要调 —— 漏一处,桌面端就会拿着过期 rev 静默覆盖掉网页的改动。 */
 const bumpRev = (uid: number): void => {
@@ -359,16 +386,21 @@ const publishedReviewModesStmt = db.prepare<[number]>(
 const readTracksSnapshot = db.transaction((uid: number) => {
   const chapters = chapterIndex()
   const rows = alignTrackRows(uid, listNewestFirstStmt.all(uid) as TrackRow[], chapters)
+  const catalog = trackCatalog(rows.filter(r => r.bgm_id > 0).map(r => r.bgm_id), chapters?.index)
   const byBgm = new Map<number, string[]>()
   for (const row of publishedReviewModesStmt.all(uid) as { bgm_id: number; mode: string }[]) {
     const list = byBgm.get(row.bgm_id) ?? []
     if (row.mode === 'review' || row.mode === 'recommend') list.push(row.mode)
     byBgm.set(row.bgm_id, list)
   }
+  const pending = rows.filter(r => r.bgm_id > 0 && (!r.cover || !r.air_date) &&
+    !detailScheduled.has(`${uid}:${r.bgm_id}`) && needsDetail(r, catalog.get(r.bgm_id) ?? null)).slice(0, 20).map(row => ({ row, local: catalog.get(row.bgm_id) ?? null }))
   return {
+    needsCalendar: rows.some(r => !r.air_weekday || !r.air_date || !r.cover),
+    pending,
     rev: currentRev(uid),
     viewRev: currentViewRev(uid, chapters),
-    data: rows.map(r => ({ ...toJson(r, chapters), publishedReviews: byBgm.get(r.bgm_id) ?? [] })),
+    data: rows.map(r => ({ ...toJson(r, chapters, true, catalog.get(r.bgm_id) ?? null), publishedReviews: byBgm.get(r.bgm_id) ?? [] })),
   }
 })
 
@@ -424,7 +456,7 @@ async function fillCalendarMetadata(uid: number): Promise<Map<number, CalendarMe
         bgm_id: row.bgm_id,
         air_weekday: item.weekday,
         air_date: item.airDate,
-        cover: item.cover,
+        cover: parseExtra(row.extra).catalogCover === false ? '' : item.cover,
       })
     }
   })
@@ -469,11 +501,17 @@ function initialTotal(bgmId: number, airDate: string): number | null {
   return epsOf(bgmId) || null
 }
 
-// 这次详情请求能补的四样东西，只要还缺一样就值得发。
-// **别只看 bgm_tags**：在线搜 Bangumi 加进来的条目自带标签、却没有日期和评分，
-// 用「有标签 = 都齐了」当闸门会让这类卡永久停在缺日期缺评分的状态（分享图上就是
-// 「放送」和「评分」两张卡整块不画）。
-function needsDetail(row: TrackRow): boolean {
+// 空数组和零分是归档结果，不等于没拿过资料；成功查过详情后即使没有海报也不再排队
+function needsDetail(row: TrackRow, local: TrackCatalog | null | undefined = localTrack(row.bgm_id)): boolean {
+  const extra = parseExtra(row.extra)
+  if (extra.detailChecked || subjectTypeOf(extra) !== 'anime') return false
+  if (local) {
+    if (local.adult) return false
+    if (!local.eps && !row.total_episodes && extra.episodeTotalMode !== 'manual' && !isRecentAir(local.date || row.air_date)) return true
+    return (!row.cover && !local.cover && !local.coverChecked && extra.catalogCover !== false) ||
+      (!row.air_date && !local.date) || (local.tags == null && !local.override?.tags && !parseList(row.bgm_tags).length) ||
+      (local.aliases == null && !parseList(row.aliases).length) || (local.score == null && !row.score)
+  }
   return (
     !row.cover ||
     parseList(row.bgm_tags).length === 0 ||
@@ -493,10 +531,11 @@ function needsDetail(row: TrackRow): boolean {
 const detailScheduled = new Set<string>()
 // provisionalTitle：从同好处加入、索引里查不到官方名时先借用分享者那条的标题（可能是对方的自定义标题）。
 // 补全时只要标题仍是这份临时值就换成官方的；读者在等待期间自己改过就以读者为准
-function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title: string; titleCn: string }): void {
+function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisionalTitle?: { title: string; titleCn: string }): void {
+  const { user_id: uid, bgm_id: bgmId } = existing
   if (bgmId <= 0 || isProtectedAnime(bgmId)) return
-  const existing = oneStmt.get(uid, bgmId) as TrackRow | undefined
-  if (!existing || (!needsDetail(existing) && !provisionalTitle)) return
+  if (local?.name) provisionalTitle = undefined
+  if (!needsDetail(existing, local) && !provisionalTitle) return
   const key = `${uid}:${bgmId}`
   if (detailScheduled.has(key)) return
   detailScheduled.add(key)
@@ -515,7 +554,7 @@ function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title:
 
           const sets: string[] = []
           const args: unknown[] = []
-          if (provisionalTitle && (d.name.trim() || d.nameCn.trim())
+          if (provisionalTitle && parseExtra(current.extra).catalogTitle !== false && (d.name.trim() || d.nameCn.trim())
             && current.title === provisionalTitle.title && current.title_cn === provisionalTitle.titleCn) {
             sets.push('title = ?', 'title_cn = ?')
             args.push(d.name.trim() || current.title, d.nameCn.trim())
@@ -528,6 +567,10 @@ function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title:
             sets.push('aliases = ?')
             args.push(JSON.stringify(d.aliases))
           }
+          if (!current.air_weekday && weekdayFromDate(d.date)) {
+            sets.push('air_weekday = ?')
+            args.push(weekdayFromDate(d.date))
+          }
           if (d.date && !current.air_date) {
             sets.push('air_date = ?')
             args.push(d.date)
@@ -536,7 +579,7 @@ function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title:
             sets.push('score = ?')
             args.push(d.score)
           }
-          if (d.cover && !current.cover) {
+          if (d.cover && !current.cover && parseExtra(current.extra).catalogCover !== false) {
             sets.push('cover = ?')
             args.push(d.cover)
           }
@@ -553,6 +596,11 @@ function fillDetailLater(uid: number, bgmId: number, provisionalTitle?: { title:
           // 详情请求本来就会执行；顺手把权威别名补进已晋升的共享条目，不增加任何 BGM 请求。
           // 该 UPDATE 只命中已有补充行，本地索引加番或普通详情回填不会凭空创建共享记录。
           enrichSearchAddition(bgmId, d.aliases, d.date)
+          const checked = JSON.stringify({ ...parseExtra(current.extra), detailChecked: true })
+          if (checked.length <= MAX_EXTRA_BYTES) {
+            sets.push('extra = ?')
+            args.push(checked)
+          }
           if (!sets.length) return
 
           // **不动 updated_at、也不 bump rev**:这是系统回填不是用户操作。动了 rev 的话,一次纯粹的
@@ -626,6 +674,7 @@ function importedTotal(item: BgmCollectionAnime, airDate: string, previous?: Tra
 function applyBgmImport(uid: number, items: BgmCollectionAnime[]): { added: number; updated: number; orphaned: number[] } {
   const now = Date.now()
   const orphaned: number[] = []
+  const catalog = trackCatalog(items.map(item => item.bgmId))
   const apply = db.transaction(() => {
     orphaned.length = 0
     let added = 0
@@ -636,7 +685,7 @@ function applyBgmImport(uid: number, items: BgmCollectionAnime[]): { added: numb
       const status = BGM_STATUS[item.collectionType]
       if (!previous) {
         const total = importedTotal(item, item.airDate)
-        insertStmt.run({
+        insertAnime({
           user_id: uid,
           bgm_id: item.bgmId,
           status,
@@ -654,7 +703,7 @@ function applyBgmImport(uid: number, items: BgmCollectionAnime[]): { added: numb
           extra: '{}',
           observe_count: 0,
           updated_at: now,
-        })
+        }, catalog.get(item.bgmId) ?? null)
         added++
         continue
       }
@@ -702,7 +751,9 @@ function applyBgmImport(uid: number, items: BgmCollectionAnime[]): { added: numb
  * 见 `fillDetailLater` 同样的哲学。也不 bump rev：这是系统回填，不是用户操作。
  */
 async function backfillImportTags(uid: number, bgmIds: number[]): Promise<void> {
+  const catalog = trackCatalog(bgmIds)
   for (const bgmId of bgmIds) {
+    if (catalog.get(bgmId)?.tags != null) continue
     const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
     if (!current || parseList(current.bgm_tags).length > 0) continue
     try {
@@ -824,15 +875,9 @@ tracks.get('/', async (c) => {
   if (!uid) return c.json({ error: '未登录' }, 401)
   const owner = c.req.header('X-Tracks-Owner')
   if (owner !== undefined && owner !== String(uid)) return c.json({ error: '账号已变化，请重新打开追番', code: 'OWNER_CHANGED' }, 409)
-  const snapshot = readTracksSnapshot.immediate(uid)
-  fillCalendarMetadataLater(uid)
-  // 逐字段判缺：只挑「缺封面」会让有封面、缺放送日期的条目永远补不上（卡片播出季印章一直是「未定」）。
-  // 本进程已排过的跳过再取 20 条，否则 BGM 本身就没日期的条目会一直占着这 20 个名额
-  const pending = (listNewestFirstStmt.all(uid) as TrackRow[])
-    .filter((track) => track.bgm_id > 0 && (!track.cover || !track.air_date) && !detailScheduled.has(`${uid}:${track.bgm_id}`))
-  for (const row of pending.slice(0, 20)) {
-    fillDetailLater(uid, row.bgm_id)
-  }
+  const { pending, needsCalendar, ...snapshot } = readTracksSnapshot.immediate(uid)
+  if (needsCalendar) fillCalendarMetadataLater(uid)
+  for (const { row, local } of pending) fillDetailLater(row, local)
   c.header('Server-Timing', `snapshot;dur=${(performance.now() - started).toFixed(1)}`)
   if (c.req.header('Accept')?.includes('application/x-ndjson')) {
     const counts = { all: 0, watching: 0, plan: 0, considering: 0, done: 0 }
@@ -932,29 +977,30 @@ tracks.post('/add', async (c) => {
   const now = Date.now()
   const shared = findSharedAnime(bgmId)
   if (isSharedAnimeId(bgmId) && !shared) return c.json({ error: '公开资料已不存在，请重新搜索', code: 'CATALOG_NOT_FOUND' }, 404)
+  const local = localTrack(bgmId)
   const candidate = verifySearchAdditionToken(body.searchAdditionToken, bgmId, now)
   const saved = db.transaction(() => {
     // 丢了回执或两页同时点加番时，只返回现有记录，不重置进度、状态或自定义封面。
     const existing = oneStmt.get(uid, bgmId) as TrackRow | undefined
     if (existing) return { row: existing, created: false }
     const retained = protectedWork(bgmId)
-    insertStmt.run({
+    insertAnime({
       user_id: uid, bgm_id: bgmId, status: 'plan', episode: 0,
       total_episodes: initialTotal(bgmId, retained?.date ?? airDate), title: retained ? retained.name : shared ? (shared.name || shared.name_cn) : title, title_cn: retained?.name_cn ?? shared?.name_cn ?? titleCn, cover: retained || shared ? '' : cover,
       air_weekday: retained ? weekdayFromDate(retained.date) : shared ? weekdayFromDate(shared.date) : airWeekday || weekdayFromDate(airDate), air_date: retained?.date ?? shared?.date ?? airDate, score: retained ? retained.score : shared ? 0 : score,
       bgm_tags: retained?.tags ?? shared?.tags ?? '[]', user_tags: '[]', aliases: retained?.aliases ?? shared?.aliases ?? '[]', extra: '{}', observe_count: 0, updated_at: now,
-    })
+    }, local)
     if (candidate) saveSearchAddition(candidate, now)
     bumpRev(uid)
     return { row: oneStmt.get(uid, bgmId) as TrackRow, created: true }
   }).immediate()
 
   if (saved.created) {
-    try { fillDetailLater(uid, bgmId) } catch (error) {
+    try { fillDetailLater(saved.row, local) } catch (error) {
       console.warn(`[tracks] 排队补全条目 ${bgmId} 失败:`, error)
     }
   }
-  return c.json(toJson(saved.row), saved.created ? 201 : 200)
+  return c.json(toJson(saved.row, chapterIndex(), true, local), saved.created ? 201 : 200)
 })
 
 tracks.put('/:bgmId', async (c) => {
@@ -967,6 +1013,7 @@ tracks.put('/:bgmId', async (c) => {
   if (isSharedAnimeId(bgmId) && !shared) return c.json({ error: '公开资料已不存在' }, 404)
 
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>
+  const local = localTrack(bgmId)
   if ('communitySource' in body) {
     if (body.expectedOwner !== uid) return c.json({ error: '账号已变化，请重新打开这页', code: 'OWNER_CHANGED' }, 409)
     // 公开性与是否已有记录在同一写事务内确认，另一个标签页刚保存也只回读，不覆盖
@@ -976,16 +1023,16 @@ tracks.put('/:bgmId', async (c) => {
       const existing = oneStmt.get(uid, bgmId) as TrackRow | undefined
       if (existing) return { row: existing, created: false, provisional: undefined }
       const now = Date.now()
-      insertStmt.run({ user_id: uid, bgm_id: bgmId, status: 'plan', episode: 0,
+      insertAnime({ user_id: uid, bgm_id: bgmId, status: 'plan', episode: 0,
         total_episodes: initialTotal(bgmId, item.airDate), title: item.name, title_cn: item.name_cn,
         cover: '', air_weekday: weekdayFromDate(item.airDate), air_date: item.airDate, score: 0,
-        bgm_tags: '[]', user_tags: '[]', aliases: '[]', extra: '{}', observe_count: 0, updated_at: now })
+        bgm_tags: '[]', user_tags: '[]', aliases: '[]', extra: '{}', observe_count: 0, updated_at: now }, local)
       bumpRev(uid)
       return { row: oneStmt.get(uid, bgmId) as TrackRow, created: true, provisional: item.titleOfficial ? undefined : { title: item.name, titleCn: item.name_cn } }
     }).immediate()
     if (!saved) return c.json({ error: '这部作品的公开分享已不可用', code: 'PUBLIC_ANIME_UNAVAILABLE' }, 404)
-    if (saved.created) fillDetailLater(uid, bgmId, saved.provisional)
-    return c.json(toJson(saved.row))
+    if (saved.created) fillDetailLater(saved.row, local, saved.provisional)
+    return c.json(toJson(saved.row, chapterIndex(), true, local))
   }
 
   let playbackProgress: { ownerId: number; revision: number } | null = null
@@ -1083,6 +1130,7 @@ tracks.put('/:bgmId', async (c) => {
   const write = db.transaction((): { row: TrackRow; fillDetail: boolean; orphanedCover: boolean; error?: string } => {
     const stored = oneStmt.get(uid, bgmId) as TrackRow | undefined
     const prev = stored && alignTrackRows(uid, [stored], chapterIndex())[0]
+    if (prev && body.addOnly === true) return { row: prev, fillDetail: false, orphanedCover: false }
     if (playbackProgress) {
       if (!prev) throw new PlaybackProgressError('手帐记录已移除，请返回手帐确认', 404)
       if (currentRev(uid) !== playbackProgress.revision) throw new PlaybackProgressError('手帐已在其他页面更新，请重新读取后确认', 409)
@@ -1098,12 +1146,12 @@ tracks.put('/:bgmId', async (c) => {
       const insertedEpisode = isPrivateAnimeId(bgmId) && hasEpisode
         ? (insertedTotal != null ? Math.min(nextEpisode, insertedTotal) : nextEpisode)
         : 0
-      insertStmt.run({
+      insertAnime({
         user_id: uid,
         bgm_id: bgmId,
         status: nextStatus ?? 'watching',
         episode: insertedEpisode,
-        total_episodes: insertedTotal,
+        total_episodes: hasTotal && bgmId > 0 ? nextTotal ?? null : insertedTotal ?? null,
         title: retained ? retained.name : shared ? (shared.name || shared.name_cn) : isPrivateAnimeId(bgmId) ? customTitle : String(body.title ?? ''),
         title_cn: retained?.name_cn ?? shared?.name_cn ?? String(body.titleCn ?? ''),
         cover: shared || retained ? '' : String(body.cover ?? ''),
@@ -1113,8 +1161,9 @@ tracks.put('/:bgmId', async (c) => {
         bgm_tags: retained?.tags ?? shared?.tags ?? '[]',
         user_tags: JSON.stringify(nextUserTags ?? []),
         aliases: retained?.aliases ?? shared?.aliases ?? '[]',
-        extra: (hasGoodEpisodes || hasGoodEpisodeNotes || hasFavorite)
+        extra: (hasGoodEpisodes || hasGoodEpisodeNotes || hasFavorite || hasTotal)
           ? JSON.stringify({
+              ...(hasTotal && bgmId > 0 ? { episodeTotalMode: 'manual' } : {}),
               goodEpisodes: normalizeGoodEpisodes(body.goodEpisodes),
               goodEpisodeNotes: normalizeGoodEpisodeNotes(body.goodEpisodeNotes, normalizeGoodEpisodes(body.goodEpisodes)),
               ...(hasFavorite ? { favorite: normalizeFavorite(body.favorite) } : {}),
@@ -1122,7 +1171,7 @@ tracks.put('/:bgmId', async (c) => {
           : '{}', // 网页端建的记录默认没有 app 专属字段；app 上传时才会填
         observe_count: hasObserve ? nextObserve : 0,
         updated_at: now,
-      })
+      }, local)
       if (searchAddition) saveSearchAddition(searchAddition, now)
       bumpRev(uid)
       return { row: oneStmt.get(uid, bgmId) as TrackRow, fillDetail: true, orphanedCover: false }
@@ -1166,12 +1215,24 @@ tracks.put('/:bgmId', async (c) => {
       sets.push('user_tags = ?')
       args.push(JSON.stringify(nextUserTags))
     }
+    const rename = bgmId > 0 && ('title' in body || 'titleCn' in body)
+    if (rename) {
+      for (const field of ['title', 'titleCn'] as const) {
+        if (!(field in body)) continue
+        const value = body[field]
+        if (typeof value !== 'string' || value.length > 1024) {
+          return { row: prev, fillDetail: false, orphanedCover: false, error: '番名格式不正确' }
+        }
+        sets.push(field === 'title' ? 'title = ?' : 'title_cn = ?')
+        args.push(value.trim())
+      }
+    }
     if (hasCover) {
       sets.push('cover = ?', 'cover_mime = ?')
       // 手填网图 URL 顶替掉本地上传：这条不再是 local 哨兵值，cover_mime 归零。
       args.push(nextCover, '')
     }
-    if (hasGoodEpisodes || hasGoodEpisodeNotes || hasFavorite || hasTotal) {
+    if (hasGoodEpisodes || hasGoodEpisodeNotes || hasFavorite || hasTotal || hasCover || rename) {
       const prevExtra = parseExtra(prev.extra)
       const nextEpisodes = hasGoodEpisodes ? normalizeGoodEpisodes(body.goodEpisodes) : normalizeGoodEpisodes(prevExtra.goodEpisodes)
       const nextNotes = normalizeGoodEpisodeNotes(
@@ -1181,6 +1242,8 @@ tracks.put('/:bgmId', async (c) => {
       const nextFavorite = hasFavorite ? normalizeFavorite(body.favorite) : normalizeFavorite(prevExtra.favorite)
       const nextExtraStr = JSON.stringify({
         ...prevExtra,
+        ...(hasCover ? { catalogCover: false } : {}),
+        ...(rename ? { catalogTitle: false } : {}),
         ...(hasGoodEpisodes || hasGoodEpisodeNotes ? { goodEpisodes: nextEpisodes, goodEpisodeNotes: nextNotes } : {}),
         ...(hasFavorite ? { favorite: nextFavorite } : {}),
         ...(hasTotal && bgmId > 0 ? { episodeTotalMode: 'manual' } : {}),
@@ -1212,10 +1275,10 @@ tracks.put('/:bgmId', async (c) => {
   if (result.error) return c.json({ error: result.error }, 400)
 
   if (result.orphanedCover) cleanupOrphanedCover(uid, bgmId)
-  if (result.fillDetail) fillDetailLater(uid, bgmId)
+  if (result.fillDetail) fillDetailLater(result.row, local)
   // 播放页拿这个 revision 接着做下一次保存；不带的话同一页第二次保存必然 409
-  if (playbackProgress) return c.json({ ...toJson(result.row), revision: currentRev(uid) })
-  return c.json(toJson(result.row))
+  if (playbackProgress) return c.json({ ...toJson(result.row, chapterIndex(), true, local), revision: currentRev(uid) })
+  return c.json(toJson(result.row, chapterIndex(), true, local))
 })
 
 function sharedTrackDetail(fields: SharedAnimeFields): SubjectDetail {
@@ -1727,9 +1790,14 @@ async function syncTracks(c: Context): Promise<Response> {
       }
       const old = parseExtra(previous.extra)
       const totalChanged = id > 0 && 'totalEpisodes' in t && (asTotal(t.totalEpisodes) ?? null) !== previous.total_episodes
-      if (!totalChanged && !('extra' in t)) continue
+      const renamed = ('title' in t && t.title !== previous.title) || ('titleCn' in t && t.titleCn !== previous.title_cn)
+      const changedCover = (t.replaceCover === true || !!syncCover(t.cover)) && syncCover(t.cover) !== previous.cover
+      if (!totalChanged && !renamed && !changedCover && !('extra' in t)) continue
       // 网页扩展值可能早于桌面支持。只更新上传明确带来的键，并保留网页版的集数来源。
       const extra = { ...old, ...syncExtra(t.extra) }
+      extra.catalogTitle = renamed ? false : old.catalogTitle
+      extra.catalogCover = changedCover ? false : old.catalogCover
+      extra.detailChecked = old.detailChecked
       if (totalChanged) extra.episodeTotalMode = 'manual'
       else if ('episodeTotalMode' in old) extra.episodeTotalMode = old.episodeTotalMode
       if (JSON.stringify(extra).length > MAX_EXTRA_BYTES) return { invalidExtra: id } as const

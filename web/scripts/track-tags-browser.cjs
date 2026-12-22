@@ -117,7 +117,11 @@ async function main(){
  await open('候补手帐三号');await fill('失焦保存');await read("document.querySelector('.tagx-input').dispatchEvent(new FocusEvent('focusout',{bubbles:true,relatedTarget:document.querySelector('#trkSearch')}))")
  await wait(card('候补手帐三号')+`.querySelector('button[aria-label="删除标签 失焦保存"]')`)
  await wait("fetch('/api/tracks').then(r=>{if(!r.ok)throw Error('FIXTURE_READ_FAILED');return r.json()}).then(r=>{const t=r.data.find(x=>x.bgmId===-13);return t?.userTags.includes('周末再看')&&t.userTags.includes('失焦保存')})")
- await win.reload();await wait("document.querySelectorAll('article').length===4")
+ // reload 不返回加载 Promise；等新文档和服务端快照，避免把刷新前的四张旧卡当成结果
+ const loaded=new Promise(resolve=>win.webContents.once('did-finish-load',resolve))
+ win.reload();await loaded
+ await wait("document.querySelectorAll('article').length===4")
+ await wait(card('候补手帐三号')+".textContent.includes('失焦保存')")
  assert((await read(card('候补手帐三号')+'.textContent')).includes('周末再看'))
  await win.loadURL(origin+'/__agent-test/login/bob');await wait("document.body.textContent.includes('ui_bob')&&document.querySelectorAll('article').length===1")
  await open('另一账号');assert.equal(await read("document.querySelectorAll('[role=option]').length"),0,'PREVIOUS_OWNER_TAGS_MUST_NOT_REMAIN')

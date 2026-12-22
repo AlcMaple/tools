@@ -151,18 +151,73 @@ function parseTags(raw: string, max: number): string[] {
   try { return (JSON.parse(raw) as unknown[]).filter((t): t is string => typeof t === 'string').slice(0, max) } catch { return [] }
 }
 
+function catalogCover(row: IndexRow, ov: OverrideRow | undefined, fallback: () => string): string {
+  return ov && (ov.cover_mime || legacyCoverUrl(ov.cover_url))
+    ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
+    : row.adult ? '' : fallback()
+}
+
+// 版本与公共写入同事务提交，恢复默认、服务重启也不会误用旧快照；不改变桌面同步的写版本
+db.exec('CREATE INDEX IF NOT EXISTS tracks_by_anime ON tracks(bgm_id,user_id)')
+for (const table of ['catalog_override', 'anime_cover']) {
+  for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+    const guard = table === 'anime_cover' && op === 'UPDATE' ? 'WHEN OLD.path != NEW.path OR OLD.status != NEW.status' : ''
+    db.exec(`CREATE TRIGGER IF NOT EXISTS tracks_view_${table}_${op} AFTER ${op} ON ${table} ${guard}
+      BEGIN
+        UPDATE users SET tracks_view_rev = tracks_view_rev + 1 WHERE id IN
+          (SELECT user_id FROM tracks WHERE bgm_id = ${op === 'DELETE' ? 'OLD' : 'NEW'}.bgm_id);
+      END`)
+  }
+}
+
+type TrackIndexRow = IndexRow & { aliases: string | null }
+export type TrackCatalog = TrackIndexRow & {
+  override?: OverrideRow
+  defaultCover: string
+  cover: string
+  coverChecked: boolean
+}
+const trackRows = new WeakMap<object, Map<number, TrackIndexRow>>()
+const trackPublic = db.prepare<[string], OverrideRow & { id: number; path: string; status: string }>(`
+  SELECT j.value AS id, o.*, c.path, c.status FROM json_each(?) j
+  LEFT JOIN catalog_override o ON o.bgm_id=j.value LEFT JOIN anime_cover c ON c.bgm_id=j.value`)
+
+// 仅缓存只读索引，换库自动淘汰；可编辑资料每份快照一次批量读取，标签不走卡片截断
+export function trackCatalog(ids: number[], h = openOfflineIndex()): Map<number, TrackCatalog> {
+  const result = new Map<number, TrackCatalog>()
+  if (!h || !ids.length) return result
+  const cols = offlineAnimeColumns(h)
+  if (!cols.has('bgm_id')) return result
+  let cache = trackRows.get(h)
+  if (!cache) trackRows.set(h, cache = new Map())
+  const missing = ids.filter(id => !cache.has(id))
+  if (missing.length) {
+    const fields = ['name','name_cn','date','score','votes','eps','tags','aliases']
+      .map(key => cols.has(key) ? key : `NULL AS ${key}`)
+    const rows = h.prepare<[string], TrackIndexRow>(`SELECT bgm_id,${fields.join(',')}, NOT (${publicAnimeCondition(h)}) AS adult
+      FROM anime WHERE bgm_id IN (SELECT value FROM json_each(?))`)
+    for (const row of rows.iterate(JSON.stringify(missing))) cache.set(row.bgm_id, row)
+  }
+  for (const ov of trackPublic.iterate(JSON.stringify(ids))) {
+    const row = cache.get(ov.id)
+    if (!row) continue
+    const override = ov.updated_at == null ? undefined : ov
+    const defaultCover = ov.status === 'ok' ? ov.path : ''
+    result.set(ov.id, { ...row, override, defaultCover, cover: catalogCover(row, override, () => defaultCover),
+      coverChecked: ov.status === 'none' || ov.status === 'ok' })
+  }
+  return result
+}
+
 function toItem(row: IndexRow, admin: boolean): CatalogItem {
   const ov = overrideRow.get(row.bgm_id) as OverrideRow | undefined
   // 受限条目的归档标签不展示，后台也不补它们的封面
   const tags = ov?.tags != null ? parseTags(ov.tags, MAX_TAGS) : row.adult ? [] : parseTags(row.tags, 6)
-  const legacyUrl = ov ? legacyCoverUrl(ov.cover_url) : ''
-  // 受限封面的旧地址可能还在浏览器缓存里。
-  const cover = ov && (ov.cover_mime || legacyUrl) ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
-    : row.adult ? '' : (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? ''
+  const cover = catalogCover(row, ov, () => (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? '')
   const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
   const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, votes: row.votes, eps, tags, cover }
   if (row.adult) item.downloadBlocked = true
-  if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!legacyUrl }
+  if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!(ov && legacyCoverUrl(ov.cover_url)) }
   return item
 }
 

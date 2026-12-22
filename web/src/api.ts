@@ -346,6 +346,7 @@ export function compressGoodEpisodes(eps: number[]): string {
 }
 
 interface TrackWriteOptions {
+  addOnly?: boolean
   /** 服务端在线搜索签发的候选凭证；仅用于把成功新增的条目晋升到共享补充库。 */
   searchAdditionToken?: string
 }
@@ -487,9 +488,7 @@ export async function putTrack(bgmId: number, patch: TrackPatch, options: TrackW
   const res = await fetchApi(`/api/tracks/${bgmId}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(options.searchAdditionToken
-      ? { ...patch, searchAdditionToken: options.searchAdditionToken }
-      : patch),
+    body: JSON.stringify({ ...patch, addOnly: options.addOnly, searchAdditionToken: options.searchAdditionToken }),
   })
   return json<Track>(res)
 }

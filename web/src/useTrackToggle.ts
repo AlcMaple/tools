@@ -72,8 +72,9 @@ export function useTrackToggle(): {
           titleCn: item.name_cn,
           ...(isSharedAnimeId(item.id) ? {} : { cover: item.cover }),
           airWeekday: weekday,
+          airDate: item.airDate,
           score: item.score,
-        })
+        }, { addOnly: true })
       }
     }).then(() => {
       toast(on ? '已取消追番' : `已把『${title}』加入追番`)

@@ -18,7 +18,7 @@ const profile = mkdtempSync(join(tmpdir(), 'track-sp-browser-'))
 try {
   const indexFile = join(process.env.DATA_DIR!, 'bgm_index.db')
   const old = new Database(indexFile)
-  old.exec('CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY, eps INTEGER); INSERT INTO anime VALUES (11577,25)')
+  old.exec('CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT); CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY, eps INTEGER); INSERT INTO anime VALUES (11577,25)')
   old.close()
   const date = '2011-07-07'
   const id = 11577
@@ -50,7 +50,7 @@ try {
   assert.equal(track(before, id).episodeLayout, undefined)
   assert.deepEqual(await (await req('/11577/chapters')).json(), { main: [], specials: [] })
   const temp = process.cwd()
-  const subjects = [id, 301, 302, 303, 304, 305, 306, 3271].map(key => ({ id: key, type: 2, name: '样本', date }))
+  const subjects = [id, 301, 302, 303, 304, 305, 306, 3271].map(key => ({ id: key, type: 2, name: key === 304 ? '新加入样本' : '样本', date }))
   const chapter = (subject_id: number, type: number, sort: number, name_cn = '') => ({ subject_id, id: subject_id * 100 + type * 30 + sort, type, sort, name_cn })
   const chapters = [
     ...Array.from({ length: 25 }, (_, i) => chapter(id, 0, i + 1)),

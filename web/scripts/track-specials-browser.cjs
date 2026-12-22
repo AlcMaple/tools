@@ -116,7 +116,7 @@ async function main() {
   assert(last.every(b => Math.abs(b[0]-last[0][0]) < 1 && Math.abs(b[1]-last[0][1]) < 1), 'SP 与末集同排且等高：' + JSON.stringify(last))
   await shot('.ge-dlg', 'idol-grid.png')
   await hover(position(26))
-  await wait(() => document.querySelector('.ge-tip')?.textContent.includes('名为765的故事'))
+  await wait(() => document.querySelector('.ge-tip')?.textContent.includes('765プロという物語'))
   assert.match(await tip(), /SP 26765プロという物語中文标题名为765的故事首播2012-06-16时长25:29/)
   await shot('.ge-dlg', 'idol-sp26.png')
   assert.equal(await run(() => document.querySelector('[data-position="26"]').getAttribute('aria-pressed')), 'false')

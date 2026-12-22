@@ -101,7 +101,7 @@ try {
   const { cacheSet, cachePeek } = await import('../src/dataCache')
   const { loadTracks, saveTracksCache, runTracksMutation, runTrackMutation, runSearchTrackAdd, watchSearchTrackAdds } = await import('../src/tracksSync')
   const flush = () => new Promise(resolve => setTimeout(resolve, 10))
-  const streamRows = Array.from({ length: 20 }, (_, index) => ({ bgmId: index + 1, title: `流式番剧${index + 1}`, subjectType: 'anime', status: 'watching' }))
+  const streamRows = Array.from({ length: 20 }, (_, index) => ({ bgmId: index + 1, title: `流式番剧${index + 1}`, votes: 0, subjectType: 'anime', status: 'watching' }))
   const streamCounts = { all: 20, watching: 20, plan: 0, considering: 0, done: 0 }
   const frame = (indices: number[], done = false) => new TextEncoder().encode(JSON.stringify({ rev: 10, total: 20, counts: streamCounts, indices, data: indices.map(index => streamRows[index]), done }) + '\n')
   await check('首批到达就通知页面，不等剩余响应；最后还原完整原始顺序', async () => {
@@ -164,23 +164,25 @@ try {
     stop()
   })
   await check('重开页面复用权威缓存，仅版本变化才拉全量，失败不周期探测', async () => {
-    const data = [{ bgmId: 1, title: '权威标题', subjectType: 'anime' }]
+    const data = [{ bgmId: 1, title: '权威标题', votes: 0, subjectType: 'anime' }]
     cacheSet('tracksServer:fixture', { rev: 7, data })
     cacheSet('tracks:fixture', [{ ...data[0], title: '未完成的乐观修改' }])
     const paths: string[] = []
-    let revision = 7
+    const revision = 7
+    let viewRev = 0
     let fail = false
     globalThis.fetch = async url => {
       paths.push(String(url))
       if (fail) return Response.json({ error: '服务维护中' }, { status: 503 })
-      return String(url).endsWith('/revision') ? Response.json({ rev: revision }) : Response.json({ rev: revision, data })
+      return String(url).endsWith('/revision') ? Response.json({ rev: revision, viewRev }) : Response.json({ rev: revision, viewRev, data })
     }
     let visibleTitle = ''
     const stop = loadTracks('fixture', rows => { visibleTitle = rows[0]?.title })
     assert.equal(visibleTitle, '权威标题')
     await flush()
     assert.deepEqual(paths, ['/api/tracks/revision'])
-    revision = 8
+    viewRev++
+    data[0].title = '管理员新标题'
     for (const callback of intervals.values()) callback()
     await flush()
     assert.deepEqual(paths, ['/api/tracks/revision', '/api/tracks/revision', '/api/tracks'])
@@ -191,7 +193,7 @@ try {
     for (const callback of intervals.values()) callback()
     await flush()
     assert.equal(paths.length, failureCount)
-    assert.equal(visibleTitle, '权威标题')
+    assert.equal(visibleTitle, '管理员新标题')
     stop()
     assert.equal(intervals.size, 0)
   })
@@ -394,13 +396,13 @@ try {
   index.prepare('INSERT INTO anime VALUES (?,?,?,?,?,?)').run(633618, 'Unanswered//butterfly', '寂静不语的蝴蝶', '[]', '2026-01-01', 3.4)
   index.close()
   const { default: app } = await import('../server/index')
+  const { db } = await import('../server/db')
   await check('真实后端首帧 18 条、完整统计、禁止 nginx 缓冲、与旧 JSON 快照一致', async () => {
-    const { db } = await import('../server/db')
     const { Hono } = await import('hono')
     const { issueSession } = await import('../server/auth')
     const uid = Number(db.prepare('INSERT INTO users(username,pass_hash,created_at) VALUES(?,?,?)').run('stream-fixture', 'unused', new Date().toISOString()).lastInsertRowid)
-    const insert = db.prepare('INSERT INTO tracks(user_id,bgm_id,title,status,air_weekday,air_date) VALUES(?,?,?,?,?,?)')
-    for (let index = 0; index < 240; index++) insert.run(uid, index + 1, `番剧${index}`, 'watching', index === 0 ? 5 : 0, new Date().toISOString().slice(0, 10))
+    const insert = db.prepare('INSERT INTO tracks(user_id,bgm_id,title,status,air_weekday,air_date,cover) VALUES(?,?,?,?,?,?,?)')
+    for (let index = 0; index < 240; index++) insert.run(uid, index + 1, `番剧${index}`, 'watching', index === 0 ? 5 : 0, new Date().toISOString().slice(0, 10), 'https://lain.bgm.tv/fixture.jpg')
     const issuer = new Hono().get('/', async c => { await issueSession(c, { uid, username: 'stream-fixture', tv: 0 }); return c.text('ok') })
     const cookie = (await issuer.request('/')).headers.get('set-cookie')!.split(';')[0]
     const response = await app.request('/api/tracks', { headers: { Cookie: cookie, Accept: 'application/x-ndjson', 'X-Calendar-Day': '5' } })
@@ -450,11 +452,11 @@ try {
     assert.equal(response.headers.get('Cache-Control'), 'no-store')
   })
   await check('完整图片字节与缓存头一起返回', async () => {
-    globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/jpeg' } })
+    globalThis.fetch = async () => new Response(new Uint8Array([255, 216, 255, 255, 217]), { headers: { 'Content-Type': 'image/jpeg' } })
     const response = await app.request('/api/cover/pic/cover/l/test.jpg')
     assert.equal(response.status, 200)
     assert.match(response.headers.get('Cache-Control') ?? '', /immutable/)
-    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3])
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [255, 216, 255, 255, 217])
   })
   await check('官方封面地址解析后只重定向到本机白名单代理，并缓存元数据', async () => {
     calls = 0
@@ -469,7 +471,6 @@ try {
     }
     assert.equal(calls, 1)
   })
-  const { db } = await import('../server/db')
   db.close()
   // 索引只读句柄在 Windows 上仍可能持有文件；随进程退出释放，清理由下一轮临时目录回收负责。
   console.log(`${checks} checks passed; isolated fixture: ${directory}`)

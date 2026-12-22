@@ -97,7 +97,7 @@ if (process.argv.includes('--serve')) {
     assert((await ids(restrictedSearch, member, 'data')).includes(8105))
     assert((await ids(restrictedList, member)).includes(8105))
     assert.equal((await browse('/api/catalog/8105/related', member)).status, 200)
-    assert.equal((await browse('/api/catalog/8105/downloads', member)).status, 200)
+    assert.equal((await browse('/api/catalog/8105/downloads', member)).status, 404, '受限浏览权限不开放下载')
     assert.equal((await browse('/api/catalog?missingCovers=1', member)).status, 403)
     assert.equal((await browse('/api/catalog?missingCovers=1')).status, 403)
     assert.equal((await request('8105', cookie)).status, 200)

@@ -43,12 +43,16 @@ try {
     index.close()
   }
 
+  const seedCover = fixture.db.prepare("INSERT INTO anime_cover VALUES (?, 'https://lain.bgm.tv/fixture.jpg', 'ok', 1)")
+  for (const group of groups) for (const item of group.items) seedCover.run(item.id)
+  const details: number[] = []
   const titles = new Map(groups.flatMap(group => group.items.map(item => [item.id, item.title] as const)))
   titles.set(910090, '接口只新增样本')
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     const id = Number(url.pathname.split('/').at(-1))
     if (url.hostname === 'api.bgm.tv' && url.pathname.startsWith('/v0/subjects/') && titles.has(id)) {
+      details.push(id)
       return Response.json({
         name: 'Fixture ' + id, name_cn: titles.get(id), date: '2025-01-01', total_episodes: 1,
         tags: [{ name: '样本' }], infobox: [{ key: '别名', value: '样本别名' }],
@@ -130,7 +134,8 @@ try {
   assert.deepEqual(missingDetail.all(fixture.alice), [])
   assert.equal(fixture.metrics.externalRequests, 0)
   assert.equal(fixture.metrics.modelCalls, 0)
-  console.log('TRACK_ADD_DB', JSON.stringify({ confirmed: rows.length, mockedDetails: rows.length + 1, externalRequests: 0, modelCalls: 0 }))
+  assert.deepEqual(details, [id])
+  console.log('TRACK_ADD_DB', JSON.stringify({ confirmed: rows.length, mockedDetails: details.length, externalRequests: 0, modelCalls: 0 }))
 } finally {
   try { await fixture.close() } finally {
     // 断言提早失败也不得让未收尾的测试任务落到真实网络。

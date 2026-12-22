@@ -4,7 +4,7 @@ import { isArchiveId } from '../../shared/archive-id'
 // 为什么本地：BGM 在线搜索对「单服务器 IP 高频查询」不友好，一旦把 IP 搞进限流/黑名单，周历和封面
 // 代理会一起挂（都靠 BGM）。所以把 BGM 官方**离线数据档**（bangumi/Archive，每周三更新）里 type=2 的
 // 动画灌进一个**独立只读**的 `bgm_index.db`，搜索全打本地 → 毫秒级、零 BGM 请求、动漫量=BGM 全量、中文名齐全。
-// 索引由 `scripts/build-bgm-index.ts` 生成/重建（原子替换）；封面档里没有，加追番时按老路径拉 detail 补。
+// 索引由 `scripts/build-bgm-index.ts` 生成/重建（原子替换）；封面优先复用目录缓存。
 //
 // 跟 web.db 分开两张库：历史作品和章节也保存在这里，重建和恢复都要带上上一版索引
 import Database from 'better-sqlite3'
@@ -78,7 +78,7 @@ function readChapterIndex(h: DB) {
   const details = h.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='anime_episode'").get()
     ? h.prepare<[number], EpisodeDetail & { type: number }>(`SELECT type, sort, name, name_cn AS nameCn, airdate, duration
         FROM anime_episode WHERE bgm_id=? ORDER BY type, sort IS NULL, sort, episode_id`) : null
-  return { main, layouts, details, index: h, version: grouped ? Math.trunc(dbMtime) : 0 }
+  return { main, layouts, details, index: h, viewVersion: Math.trunc(dbMtime), version: grouped ? Math.trunc(dbMtime) : 0 }
 }
 
 // 周更索引以 rename 换库。分组只随只读句柄解析一次；老库没有分类时仍可正常追番
