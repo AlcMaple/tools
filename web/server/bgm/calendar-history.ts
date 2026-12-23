@@ -7,7 +7,7 @@
 //
 // 接入这个功能之前的季度，BGM 没有现成周历，只能按「首播日在这个季度首月」翻出来补（见 deriveSeason）：
 // 星期由首播日推算，实测和 BGM 当季周历对上 100 部里的 98 部。补出来的快照标 derived，页面上要说明。
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../data-dir'
 import { fetchJson } from '../http'
@@ -24,8 +24,9 @@ try {
 const KEY_RE = /^(\d{4})-(01|04|07|10)$/
 
 export const HISTORY_START = '1963-01'
-// 早期季度只由后台逐页补，避免访客点选或预热脚本绕过请求间隔
+// 早期季度只由后台或预热脚本补，避免访客点击触发早年季度抓取
 export const ON_DEMAND_START = '2013-01'
+export const SEASON_FETCH_TIMEOUT_MS = 30_000
 
 export interface SeasonSnapshot {
   key: string
@@ -197,20 +198,66 @@ export function toCalendar(subjects: BgmSubject[]): CalendarWeekday[] {
 const building = new Map<string, Promise<SeasonSnapshot>>()
 let queue: Promise<unknown> = Promise.resolve()
 
+export function earlySeasonKeys(): string[] {
+  const keys: string[] = []
+  for (let year = Number(HISTORY_START.slice(0, 4)); year < Number(ON_DEMAND_START.slice(0, 4)); year++) {
+    for (const month of ['01', '04', '07', '10']) keys.push(`${year}-${month}`)
+  }
+  return keys
+}
+
 export function seasonPageUrl(key: string, offset: number): string {
   const year = Number(key.slice(0, 4))
   const month = Number(key.slice(5))
   return `https://api.bgm.tv/v0/subjects?type=2&year=${year}&month=${month}&sort=date&limit=50&offset=${offset}`
 }
 
+export function parseSeasonPage(raw: unknown, offset: number, expectedTotal?: number): { total: number; data: BgmSubject[] } {
+  const page = (raw ?? {}) as { total?: unknown; data?: unknown }
+  if (!Number.isSafeInteger(page.total) || (page.total as number) < 0 || (page.total as number) > 5000 ||
+      !Array.isArray(page.data) || page.data.length !== Math.min(50, (page.total as number) - offset) ||
+      (offset > 0 && page.total !== expectedTotal)) {
+    throw new Error('BGM 分页数量异常')
+  }
+  return { total: page.total as number, data: page.data as BgmSubject[] }
+}
+
+export function validateSeasonRows(key: string, rows: BgmSubject[]): BgmSubject[] {
+  if (rows.some((s) => !Number.isSafeInteger(s.id) || s.id <= 0 || (s.date && !s.date.startsWith(key))) ||
+      new Set(rows.map((s) => s.id)).size !== rows.length) {
+    throw new Error('BGM 条目重复或月份不符')
+  }
+  return rows
+}
+
+/** 仅当目标季档尚不存在时原子写入，拒绝覆盖已有快照。 */
+export function writeSeasonExclusive(key: string, data: CalendarWeekday[], updatedAt = Date.now()): boolean {
+  const target = fileOf(key)
+  if (existsSync(target)) return false
+  const tmp = `${target}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ updatedAt, data, derived: true }), { flag: 'wx' })
+  try {
+    linkSync(tmp, target)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw error
+  } finally {
+    unlinkSync(tmp)
+  }
+}
+
 async function fetchSeasonSubjects(key: string, pageGapMs: number): Promise<BgmSubject[]> {
-  const all: BgmSubject[] = []
+  let all: BgmSubject[] = []
+  let expectedTotal: number | undefined
   for (let offset = 0; ; offset += 50) {
-    const page = await fetchJson<{ total: number; data: BgmSubject[] }>(
+    const raw = await fetchJson(
       seasonPageUrl(key, offset),
-      { headers: BGM_HEADERS, timeoutMs: 15000 },
+      { headers: BGM_HEADERS, timeoutMs: SEASON_FETCH_TIMEOUT_MS },
     )
-    all.push(...page.data)
+    const page = parseSeasonPage(raw, offset, expectedTotal)
+    expectedTotal = page.total
+    all = validateSeasonRows(key, all.concat(page.data))
     if (offset + 50 >= page.total || !page.data.length) break
     if (pageGapMs > 0) await new Promise((resolve) => setTimeout(resolve, pageGapMs))
   }

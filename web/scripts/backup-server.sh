@@ -110,7 +110,10 @@ FREE_KB="$(df -k "$OUT" | awk 'NR==2{print $4}')"
 # 只警告不拦截：这里要拿的是一份新快照，每日备份出问题不该让你拿不到它
 SRV="$("${SSH[@]}" -n "$HOST" 'echo "last_ok=$(cat /opt/mapletools-backup/LAST_OK 2>/dev/null)"
   echo "collect=$(sha256sum /usr/local/bin/mapletools-backup-collect.sh 2>/dev/null | cut -d" " -f1)"
-  echo "daily=$(sha256sum /usr/local/bin/mapletools-backup.sh 2>/dev/null | cut -d" " -f1)"')"
+  echo "daily=$(sha256sum /usr/local/bin/mapletools-backup.sh 2>/dev/null | cut -d" " -f1)"
+  echo "history_cron=$(sha256sum /etc/cron.d/mapletools-history 2>/dev/null | cut -d" " -f1)"
+  echo "history_done=$([ -e /opt/mapletools-data/calendar-seasons/.history-done ] && echo 1 || echo 0)"
+  echo "history_paused=$(head -n 1 /opt/mapletools-data/calendar-seasons/.history-paused 2>/dev/null || true)"')"
 srv_field() { printf '%s\n' "$SRV" | sed -n "s/^$1=//p"; }
 LAST_OK="$(srv_field last_ok)"
 if [ -z "$LAST_OK" ]; then
@@ -122,6 +125,14 @@ for pair in "collect:backup-collect.sh" "daily:backup-daily.sh"; do
   want="$(normalize_script "$(dirname "$0")/${pair#*:}" | shasum -a 256 | cut -d' ' -f1)"
   [ "$(srv_field "${pair%%:*}")" = "$want" ] || say "⚠ 服务器上的 ${pair#*:} 和仓库不一致（没装或已落后），需要重新复制到 /usr/local/bin/"
 done
+want_cron="$(normalize_script "$(dirname "$0")/mapletools-history.cron" | shasum -a 256 | cut -d' ' -f1)"
+if [ -z "$(srv_field history_cron)" ]; then
+  [ "$(srv_field history_done)" = 1 ] || say "⚠ 服务器缺少 /etc/cron.d/mapletools-history，且早期周历尚未补完"
+elif [ "$(srv_field history_cron)" != "$want_cron" ]; then
+  say "⚠ 服务器上的 /etc/cron.d/mapletools-history 和仓库不一致，需要重新安装"
+fi
+PAUSED="$(srv_field history_paused)"
+[ -z "$PAUSED" ] || say "⚠ 服务器往期周历补录处于暂停状态（$PAUSED），看 /var/log/mapletools-history.log"
 
 # ── 1. 快照：服务器上暂存 → 流式拉回 → 本机校验 → 才改成正式文件名 ──────────────
 say "== 快照：库、用户上传文件、服务器配置"
