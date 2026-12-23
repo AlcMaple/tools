@@ -1,4 +1,5 @@
-import { premiere, type AnimeOrder } from '../shared/anime-order'
+import { isAnimeOrder, premiere, type AnimeOrder } from '../shared/anime-order'
+import type { TrackSort } from './tracks/season'
 import './styles/anime-order.css'
 
 const choices = [
@@ -7,17 +8,25 @@ const choices = [
   ['score', '评分', '最高', '最低'],
 ] as const
 
-export function AnimeOrderBar({ value, onChange, onToday }: {
-  value: AnimeOrder | 'today'
-  onChange: (order: AnimeOrder) => void
-  onToday?: () => void
-}): JSX.Element {
-  const current = choices.find(([key]) => value.startsWith(key))
+const trackChoices = [['added', '加入时间', '最新', '最早'], ...choices] as const
+
+type OrderProps =
+  | { value: AnimeOrder; onChange: (order: AnimeOrder) => void; onToday?: never }
+  | { value: TrackSort; onChange: (order: TrackSort) => void; onToday: () => void }
+
+export function AnimeOrderBar(props: OrderProps): JSX.Element {
+  const { value, onToday } = props
+  const options = onToday ? trackChoices : choices
+  const current = options.find(([key]) => value.startsWith(key))
+  function onChange(order: Exclude<TrackSort, 'today'>): void {
+    if (props.onToday) props.onChange(order)
+    else if (isAnimeOrder(order)) props.onChange(order)
+  }
   const ascending = value.endsWith('-asc')
   return <div className="order-tools">
     <div className="anime-order" role="group" aria-label="排序依据">
       {onToday && <button type="button" className={value === 'today' ? 'on' : ''} aria-pressed={value === 'today'} onClick={onToday}>今日优先</button>}
-      {choices.map(([key, label, desc, asc]) => {
+      {options.map(([key, label, desc, asc]) => {
         const active = current?.[0] === key
         const direction = key === 'votes' ? (ascending ? '评分人数从少到多' : '评分人数从多到少') : (ascending ? asc : desc) + '优先'
         return <button key={key} type="button" className={active ? 'on' : ''} aria-pressed={active}

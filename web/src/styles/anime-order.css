@@ -1,4 +1,4 @@
-/* 方向单独占位，今日优先没有方向，切换时左侧四项也不移动 */
+/* 方向单独占位，今日优先没有方向，切换时左侧选项也不移动 */
 .order-tools {
   --pair: 108px;
   display: grid; grid-template-columns: minmax(0, 1fr) var(--pair);
@@ -10,7 +10,7 @@
   font: inherit; font-size: 14px; color: var(--ink-sub); white-space: nowrap;
   background: transparent; border: none; cursor: pointer; text-align: center;
 }
-.track-tools .anime-order button:first-child { flex: 1.55; }
+.track-tools .anime-order button:nth-child(-n+2) { flex: 1.65; }
 .anime-order .on { color: var(--teal); }
 .anime-order .on::after {
   content: ''; position: absolute; bottom: 4px; left: 50%; width: 2em; height: 3px;
@@ -57,8 +57,16 @@
 .catalog-applied button .ic { width: 13px; height: 13px; color: var(--teal); }
 .catalog-applied .link { margin-left: 6px; color: var(--ink-sub); font-size: 13px; min-height: 36px; }
 .catalog-page .catalog-meta > span:first-child { color: var(--teal); font-variant-numeric: tabular-nums; }
-.track-tools { width: 100%; display: grid; gap: 10px; }
-.track-order-row { flex-wrap: wrap; }
+.track-tools { container-type: inline-size; width: 100%; display: grid; gap: 10px; }
+.track-order-row .order-direction button[aria-pressed=true] { background: var(--teal); color: var(--paper); }
+@container (width < 580px) {
+  .track-order-row { display: grid; grid-template-columns: 108px 1fr; gap: 4px 8px; }
+  .track-order-row .order-tools { display: contents; }
+  .track-order-row .anime-order { grid-column: 1 / -1; }
+  .track-order-row .order-direction { grid-column: 1; }
+  .track-order-row .view-mode { grid-column: 2; }
+  .track-order-row .view-mode button { min-width: 0; padding-inline: 7px; }
+}
 .track-order-row .order-tools { flex: 1; }
 .track-order-row .view-mode { margin-left: auto; }
 body[data-page='tracks'] .sketch-hero { padding-block: 10px 16px; margin-bottom: 12px; }
@@ -107,7 +115,7 @@ body[data-page='tracks'] .badge-num { min-width: 4em; font-variant-numeric: tabu
   .catalog-heading { min-height: 68px; }
 }
 @media (min-width: 961px) {
-  .track-tools { max-width: 536px; }
+  .track-tools { max-width: 650px; }
 }
 @media (max-width: 960px) {
   .track-heading, .track-mobile-actions {
@@ -115,8 +123,8 @@ body[data-page='tracks'] .badge-num { min-width: 4em; font-variant-numeric: tabu
     width: 100%; gap: 8px; flex-wrap: wrap;
   }
   .track-mobile-actions .row { gap: 6px; }
-  .track-mobile-actions .btn { padding-inline: 10px; min-height: 40px; }
-  .track-mobile-actions .view-mode button { min-width: 0; padding-inline: 8px; }
+  .track-mobile-actions .btn { padding-inline: 7px; min-height: 40px; }
+  .track-mobile-actions { margin-top: 8px; }
   .track-note {
     min-width: 0; flex: 1; max-width: 46%; padding: 7px 10px;
     background: color-mix(in srgb, var(--sakura) 10%, var(--paper));

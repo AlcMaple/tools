@@ -19,15 +19,20 @@ export function airSeasonOf(airDate: string): AirSeason | null {
   return { year, season, label: SEASON_NAME[season], title: `${year}年${month}月${day}放送` }
 }
 
-export type TrackSort = 'today' | AnimeOrder
+export type TrackSort = 'today' | 'added' | 'added-asc' | AnimeOrder
 
 export function trackOrder(saved: string | null): TrackSort {
+  if (saved === 'added' || saved === 'added-asc') return saved
   if (saved === 'air-asc') return 'date-asc'
   if (saved === 'air-desc') return 'date'
   return isAnimeOrder(saved) ? saved : 'today'
 }
 
 export function sortTracks(list: Track[], sort: TrackSort): Track[] {
+  // 网页快照按自增 id 倒序，流式响应按 indices 还原；同毫秒也有唯一顺序
+  // createdAt 可被时间线调季覆盖，updatedAt 会随编辑改变，均不代表入库顺序
+  if (sort === 'added') return list
+  if (sort === 'added-asc') return [...list].reverse()
   if (sort === 'today') return [...list].sort((a, b) => addedAtOf(b) - addedAtOf(a))
   const asc = sort.endsWith('-asc')
   return list.map(t => ({ t, value: metric(sort, t.airDate, t.score, t.votes) }))

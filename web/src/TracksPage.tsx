@@ -54,6 +54,7 @@ import { TrackCard } from './tracks/TrackCard'
 import { reusableUserTags } from './tracks/TagInput'
 import { TrackListRow } from './tracks/TrackList'
 import { TrackTimeline } from './tracks/TrackTimeline'
+import { isAnimeOrder } from '../shared/anime-order'
 import { AnimeOrderBar, orderLabel } from './AnimeOrderBar'
 import { trackOrder, sortTracks, type TrackSort } from './tracks/season'
 import { useSourceWatch } from './tracks/useSourceWatch'
@@ -512,10 +513,10 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
   const toolbar = (
     <div className="track-tools">
       <TrackFilters query={query} onQueryChange={onQueryChange} all={allTags} selected={tags} setSelected={setTags} />
-      {(wide || view !== 'timeline') && <div className="track-order-row">
+      <div className="track-order-row">
         {view !== 'timeline' && <AnimeOrderBar value={sort} onChange={setSort} onToday={() => setSort('today')} />}
-        {wide && viewToggle}
-      </div>}
+        {viewToggle}
+      </div>
     </div>
   )
 
@@ -542,13 +543,14 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                   '登录后，这一页就是你的手帐'
                 )}
               </p>
+              {!wide && user && <div className="track-mobile-actions">{headActions}</div>}
             </div>
             {!wide && homework.length > 0 && <div className="track-note">
               <strong>今天的功课</strong>
               {homework.slice(0, 2).map(h => <span className={h.done ? 'done' : ''} key={h.id}>{h.title}</span>)}
             </div>}
           </div>
-          {wide ? toolbar : <div className="track-mobile-actions">{viewToggle}{headActions}</div>}
+          {wide && toolbar}
         </div>
         {!legacySprite && <SketchSheet src="/assets/pop/tracks.webp" paper="note" className={`sketch-hero-art${homework.length ? ' with-list' : ''}`}>
           {homework.length > 0 && (
@@ -638,7 +640,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
         <div className={view === 'list' ? 'trk-list' : 'trk-grid'}>
           {filtered.slice(0, visibleCount).map((t) => {
             const card = mainStoryTrack(t)
-            const ranking = sort === 'today' ? undefined : orderLabel(sort, t.airDate, t.score, t.votes)
+            const ranking = isAnimeOrder(sort) ? orderLabel(sort, t.airDate, t.score, t.votes) : undefined
             const bound: Partial<Record<SourceId, SourceBinding>> = {}
             for (const s of SOURCES) {
               const b = bindings[s.id][t.bgmId]
