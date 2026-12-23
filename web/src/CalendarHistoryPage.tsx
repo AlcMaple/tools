@@ -13,6 +13,8 @@ const SEASONS = [
   { q: 3, kanji: '秋', month: 10 },
 ] as const
 
+const YEAR_WINDOW = 10
+
 export function CalendarHistoryPage(): JSX.Element {
   const legacySprite = useSpriteStyle() === 'old'
   const [seasons, setSeasons] = useState<SeasonSummary[] | null>(null)
@@ -42,6 +44,33 @@ export function CalendarHistoryPage(): JSX.Element {
   const annual = pickedKey?.length === 4
   const year = Number(pickedKey?.slice(0, 4))
   const years = useMemo(() => [...new Set((seasons ?? []).map(s => s.year))].sort((a, b) => b - a), [seasons])
+  const yearIdx = years.indexOf(year)
+  const maxYearStart = Math.max(0, years.length - YEAR_WINDOW)
+  const [yearStart, setYearStart] = useState(0)
+
+  useEffect(() => {
+    if (yearIdx < 0) return
+    setYearStart((prev) => {
+      const s = Math.min(prev, maxYearStart)
+      if (yearIdx >= s && yearIdx < s + YEAR_WINDOW) return s
+      return Math.min(maxYearStart, Math.floor(yearIdx / YEAR_WINDOW) * YEAR_WINDOW)
+    })
+  }, [yearIdx, maxYearStart])
+
+  const clampedStart = Math.min(yearStart, maxYearStart)
+  const visibleYears = years.length > YEAR_WINDOW ? years.slice(clampedStart, clampedStart + YEAR_WINDOW) : years
+  const hasYearPager = years.length > YEAR_WINDOW
+  const canNewer = clampedStart > 0
+  const canOlder = clampedStart < maxYearStart
+  const pageNewer = () => {
+    if (!canNewer) return
+    const isClampedTail = clampedStart === maxYearStart && maxYearStart % YEAR_WINDOW !== 0
+    setYearStart(isClampedTail ? Math.floor((maxYearStart - 1) / YEAR_WINDOW) * YEAR_WINDOW : Math.max(0, clampedStart - YEAR_WINDOW))
+  }
+  const pageOlder = () => {
+    if (!canOlder) return
+    setYearStart(Math.min(maxYearStart, clampedStart + YEAR_WINDOW))
+  }
   const inYear = useMemo(() => (seasons ?? []).filter(s => s.year === year).sort((a, b) => a.q - b.q), [seasons, year])
   const picked = inYear.find(s => s.key === pickedKey)
   const mineOnly = mine && track.canTrack
@@ -120,12 +149,44 @@ export function CalendarHistoryPage(): JSX.Element {
 
       {years.length > 0 && (
         <div className="hist-picker">
-          <div className="hist-years" role="group" aria-label="选择年份">
-            {years.map((y) => (
-              <button key={y} type="button" className={`hist-year-btn${y === year ? ' on' : ''}`} aria-pressed={y === year} onClick={() => pickYear(y)}>
-                {y}
-              </button>
-            ))}
+          <div className="hist-year-bar" role="group" aria-label="选择年份">
+            <div className="hist-years">
+              {visibleYears.map((y) => (
+                <button
+                  key={y}
+                  type="button"
+                  className={`hist-year-btn${y === year ? ' on' : ''}`}
+                  aria-pressed={y === year}
+                  onClick={() => pickYear(y)}
+                >
+                  {y}
+                </button>
+              ))}
+            </div>
+            {hasYearPager && (
+              <div className="hist-year-pager">
+                <button
+                  type="button"
+                  className="hist-year-page"
+                  disabled={!canNewer}
+                  onClick={pageNewer}
+                  aria-label="查看较新年份"
+                >
+                  <Ic name="back" cls="ic ic-sm" />
+                  <span>较新</span>
+                </button>
+                <button
+                  type="button"
+                  className="hist-year-page"
+                  disabled={!canOlder}
+                  onClick={pageOlder}
+                  aria-label="查看更早年份"
+                >
+                  <span>更早</span>
+                  <Ic name="back" cls="ic ic-sm hist-arrow-next" />
+                </button>
+              </div>
+            )}
           </div>
           <div className="hist-tools">
             <div className="hist-seasons" role="group" aria-label="选择时段">
