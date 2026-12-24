@@ -727,15 +727,36 @@ async function readLegacyCover(id: number, ov: OverrideRow): Promise<LegacyImage
   return job
 }
 
-export async function readCatalogCover(id: number): Promise<LegacyImage | null> {
+export async function readCatalogCover(id: number): Promise<(LegacyImage & { updatedAt: number }) | null> {
   const ov = overrideRow.get(id) as OverrideRow | undefined
   if (!ov) return null
-  if (!ov.cover_mime) return legacyCoverUrl(ov.cover_url) ? readLegacyCover(id, ov) : null
+  if (!ov.cover_mime) return legacyCoverUrl(ov.cover_url) ? { ...await readLegacyCover(id, ov), updatedAt: ov.updated_at } : null
   try {
-    return { bytes: await readFile(coverFile(id)), mime: ov.cover_mime }
+    return { bytes: await readFile(coverFile(id)), mime: ov.cover_mime, updatedAt: ov.updated_at }
   } catch (error) {
     console.warn(`[catalog] 手动封面文件读取失败 bgm_id=${id}:`, error)
     return null
+  }
+}
+
+// 只读本机已有的封面记录，不触发任何 BGM 请求
+export function cachedSubjectCoverPath(id: number): string | null {
+  const ov = overrideRow.get(id) as OverrideRow | undefined
+  if (ov && (ov.cover_mime || legacyCoverUrl(ov.cover_url))) return `/api/catalog/${id}/cover-file?v=${ov.updated_at}`
+  const row = coverRow.get(id) as { path: string } | undefined
+  if (!row?.path) return null
+  try {
+    const url = new URL(row.path)
+    if (url.hostname !== 'lain.bgm.tv' || !/^\/(r\/\d{2,4}\/)?pic\//.test(url.pathname)) return null
+    return `/api/cover${url.pathname.startsWith('/pic/') ? '/r/400' : ''}${url.pathname}`
+  } catch { return null }
+}
+
+export function warmCatalogSnapshot(): void {
+  try {
+    if (hasAnimeTable()) catalogSnapshot(openOfflineIndex())
+  } catch (error) {
+    console.warn('[catalog] 快照预热失败', error)
   }
 }
 

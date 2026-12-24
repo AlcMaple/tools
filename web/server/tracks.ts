@@ -1642,7 +1642,8 @@ tracks.get('/:bgmId/cover-file', async (c) => {
   try {
     const bytes = await readFile(coverFilePath(uid, bgmId))
     c.header('Content-Type', row.cover_mime)
-    c.header('Cache-Control', 'private, no-store')
+    const versioned = /^[a-f0-9]{32}$/.test(row.cover_revision) && c.req.query('v') === `${uid}-${row.cover_revision}`
+    c.header('Cache-Control', versioned ? 'private, max-age=604800, immutable' : 'private, no-store')
     return c.body(bytes)
   } catch {
     return c.json({ error: '封面文件丢失' }, 404)

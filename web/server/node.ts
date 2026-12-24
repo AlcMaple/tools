@@ -2,7 +2,7 @@ import { serve } from '@hono/node-server'
 import { compress } from 'hono/compress'
 import { serveStatic } from '@hono/node-server/serve-static'
 import app from './index'
-import { startCatalogCoverBackfill } from './bgm/catalog'
+import { startCatalogCoverBackfill, warmCatalogSnapshot } from './bgm/catalog'
 
 // 生产 / 自有 VPS 运行入口：同一个 Hono 应用（/api/* 已在 index.ts 里定义、优先匹配）
 // + 服务 `npm run build` 打包出的前端 dist/。
@@ -118,4 +118,5 @@ const hostname = process.env.HOST || '127.0.0.1'
 startCatalogCoverBackfill()
 serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[web] listening on http://${hostname}:${info.port}`)
+  setTimeout(() => warmCatalogSnapshot(), 1000).unref()
 })

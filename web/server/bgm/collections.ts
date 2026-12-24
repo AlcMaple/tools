@@ -1,5 +1,6 @@
 // BGM 动画收藏分页。收藏接口已经内嵌条目元数据，导入时绝不能再逐条请求 subject detail。
 import { fetchJson } from '../http'
+import { coverUrl } from './calendar'
 
 const HEADERS = {
   'User-Agent': 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)',
@@ -143,10 +144,7 @@ export function normalizeBgmCollectionAnime(raw: unknown): BgmCollectionAnime | 
   const images = subject.images && typeof subject.images === 'object'
     ? subject.images as Record<string, unknown>
     : {}
-  const cover = ['large', 'common', 'medium']
-    .map((key) => images[key])
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-    ?.trim() ?? ''
+  const cover = coverUrl(images as Record<string, string>)
   const score = Number(subject.score)
   const eps = Number(subject.eps)
 

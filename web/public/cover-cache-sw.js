@@ -1,10 +1,11 @@
-// 只接管公开、内容地址稳定的 Bangumi 封面代理。不能泛化到 `/api/tracks/*`：其中的
-// `cover-file` 是登录用户私有图片，同一路径在换账号后可能对应另一份数据。
+// 只接管公开、内容地址稳定的封面：Bangumi 封面代理，以及带版本号的目录公开封面。不能泛化到 `/api/tracks/*`：其中的
+// `cover-file` 是登录用户私有图片，同一路径在换账号后可能对应另一份数据；目录封面是否公开由响应头的 public 判定。
 const CACHE_NAME = 'mt-bgm-cover-v2'
 const CACHE_PREFIX = 'mt-bgm-cover-'
-const MAX_ENTRIES = 360
-const EVICTION_BATCH = 32
-const MAX_PENDING_COVERS = 32
+const MAX_ENTRIES = 1200
+const EVICTION_BATCH = 64
+const MAX_PENDING_COVERS = 64
+let coverCachePromise = null
 let freeCoverSlots = 0
 let oldestCovers = []
 let coverWrites = Promise.resolve()
@@ -14,7 +15,17 @@ let reportedCoverError = false
 function isCacheableCover(request) {
   if (request.method !== 'GET') return false
   const url = new URL(request.url)
-  return url.origin === self.location.origin && url.pathname.startsWith('/api/cover/')
+  if (url.origin !== self.location.origin) return false
+  return url.pathname.startsWith('/api/cover/') ||
+    (/^\/api\/catalog\/\d+\/cover-file$/.test(url.pathname) && /^\d+$/.test(url.searchParams.get('v') || ''))
+}
+
+function openCoverCache() {
+  coverCachePromise ??= caches.open(CACHE_NAME).catch((error) => {
+    coverCachePromise = null
+    throw error
+  })
+  return coverCachePromise
 }
 
 function saveCover(cache, request, response) {
@@ -56,7 +67,7 @@ function saveCover(cache, request, response) {
 async function respondWithCachedCover(event) {
   let cache
   try {
-    cache = await caches.open(CACHE_NAME)
+    cache = await openCoverCache()
     if (event.request.headers.has('X-Cover-Repair')) {
       await coverWrites
       await cache.delete(event.request)

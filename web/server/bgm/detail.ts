@@ -14,6 +14,7 @@ import { isProtectedAnime } from './anime-index'
 // `totalEpisodes == null` = 「连载中、由用户手填」这条 app 语义仍然成立，只是它现在只适用于**新番**：
 // 新番的集数 BGM 自己也常常没定，填了反而是错的；老番已完结，集数是确定值，没理由让用户手敲。
 import { fetchJson } from '../http'
+import { coverUrl } from './calendar'
 
 const BGM_HEADERS = {
   'User-Agent': 'MapleTools-Web/0.1 (https://github.com/AlcMaple/tools)',
@@ -70,7 +71,7 @@ export async function fetchSubjectDetail(bgmId: number, timeoutMs = 10000): Prom
 
   // 封面：images.large / .common 任一（都是 lain.bgm.tv 图床，前端 coverUrl() 会改写成 /api/cover 代理）
   const images = (raw.images ?? {}) as Record<string, unknown>
-  const cover = ['large', 'common', 'medium'].map((k) => images[k]).find((v): v is string => typeof v === 'string' && !!v) ?? ''
+  const cover = coverUrl(images as Record<string, string>)
 
   // 优先采用条目标注的话数。汇总数不是分组依据，只有章节档能确定哪些是 SP
   const eps = Number(raw.eps) || Number(raw.total_episodes) || 0

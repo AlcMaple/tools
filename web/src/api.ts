@@ -53,7 +53,7 @@ export function coverUrl(raw: string, bgmId?: number): string {
     if (url.hostname === 'bkimg.cdn.bcebos.com' && Number.isSafeInteger(bgmId) && bgmId! > 0) {
       return `/api/subject-cover/${bgmId}`
     }
-    if (url.hostname === 'lain.bgm.tv') return `/api/cover${url.pathname}`
+    if (url.hostname === 'lain.bgm.tv') return `/api/cover${url.pathname.startsWith('/pic/') ? '/r/400' : ''}${url.pathname}`
     if (url.protocol === 'http:') url.protocol = 'https:'
     return url.protocol === 'https:' ? url.toString() : ''
   } catch {

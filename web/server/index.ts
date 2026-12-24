@@ -13,10 +13,10 @@ import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
 // 否则将来任何一个自动 integration 被重新打开都会因为加载顺序而静默失效。
 import { captureCatalogPerformance, monitoringErrorHandler, monitoringMiddleware } from './monitoring'
-import { getCalendar, type CalendarWeekday } from './bgm/calendar'
+import { getCalendar, coverUrl as bgmCoverUrl, type CalendarWeekday } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
-import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText } from './bgm/catalog'
+import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText, cachedSubjectCoverPath } from './bgm/catalog'
 import { officialDownloadPages, configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
 import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
 import { searchAnime, indexStatus, isRestrictedIndexedAnime } from './bgm/anime-index'
@@ -481,7 +481,7 @@ app.get('/api/catalog/:id/cover-file', async (c) => {
   }
   if (!cover) return c.json({ error: '没有封面' }, 404)
   c.header('Content-Type', cover.mime)
-  if (publicCover) c.header('Cache-Control', 'private, max-age=604800')
+  if (publicCover) c.header('Cache-Control', c.req.query('v') === String(cover.updatedAt) ? 'public, max-age=2592000, immutable' : 'private, max-age=604800')
   return c.body(new Uint8Array(cover.bytes))
 })
 
@@ -644,6 +644,8 @@ app.get('/api/subject-cover/:id', async (c) => {
   c.header('Cache-Control', 'no-store')
   if (isRestrictedIndexedAnime(id) && !canSeeRestrictedCatalog((await getSession(c))?.uid)) return c.text('no cover', 404)
   if (isProtectedAnime(id)) return c.text('no cover', 404)
+  const localPath = cachedSubjectCoverPath(id)
+  if (localPath) return c.redirect(localPath)
   const version = indexStatus().builtAt
   const cached = subjectCovers.get(id)
   if (cached && cached.at >= version && Date.now() - cached.at < 3600_000) return c.redirect(cached.path)
@@ -667,8 +669,8 @@ app.get('/api/subject-cover/:id', async (c) => {
         await response.body?.cancel()
         throw new Error(`BGM HTTP ${response.status}`)
       }
-      const data = await response.json() as { images?: { common?: string; large?: string } }
-      const url = new URL(data.images?.common || data.images?.large || '')
+      const data = await response.json() as { images?: Record<string, string> }
+      const url = new URL(bgmCoverUrl(data.images ?? {}))
       if (url.hostname !== 'lain.bgm.tv' || !COVER_PATH_RE.test(url.pathname)) throw new Error('BGM cover missing')
       const path = `/api/cover${url.pathname}`
       if (subjectCovers.size >= 128) subjectCovers.delete(subjectCovers.keys().next().value!)
