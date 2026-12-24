@@ -13,7 +13,7 @@ export async function checkAuditBrowser(origin: string, minute: number): Promise
     const open = async (account: 'alice' | 'empty') => {
       await page.goto(origin + '/__agent-test/login/' + account)
       await page.goto(origin + '/#/settings/admins')
-      await page.waitForSelector('.pocket[data-mod="privacy"]')
+      await page.waitForSelector('.pocket[data-mod="ai"]')
     }
     await page.emulateTimezone('Asia/Taipei')
     await page.setViewport({ width: 1150, height: 900 })

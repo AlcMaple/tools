@@ -9,13 +9,12 @@ import { auth, captureInviteFromLocation, useAuth } from './auth'
 import type { AuthMode } from './AuthModal'
 import { CalendarPage } from './CalendarPage'
 import { NagBar } from './NagBar'
-import { REWARDS_ENABLED, navigate, useRoute, type Route } from './router'
+import { AGENT_ENABLED, COMMUNITY_ENABLED, ORDER_JUDGE_ENABLED, REWARDS_ENABLED, navigate, useRoute, type Route } from './router'
 import { tracksNavigationForOwner, type TracksNavigationMemory } from './tracks/navigationMemory'
 import { Ic, SketchSprite, type SketchIconName } from './SketchIcon'
 import { Splash } from './Splash'
 import { Popover } from './Popover'
 import { toast, ToastRoot } from './Toast'
-import { AgentEntry } from './agent/AgentEntry'
 import { openAgent } from './agent/navigation'
 import { CANCEL_WATCH_EVENT, OPEN_EVENT, WATCH_EVENT, cancelWatchLogin, openFindAnime, type WatchRequest } from './findAnimeEvents'
 import { readWatchIntent } from './watchIntent'
@@ -73,6 +72,7 @@ const AuthModal = lazyPage(async () => (await import('./AuthModal')).AuthModal, 
 const ResetPasswordDialog = lazyPage(async () => (await import('./ResetPasswordDialog')).ResetPasswordDialog, () => null)
 const AnnouncementModal = lazyPage(async () => (await import('./AnnouncementModal')).AnnouncementModal, () => null)
 const FindAnime = lazyPage(async () => (await import('./FindAnime')).FindAnime, () => null)
+const AgentEntry = lazyPage(async () => (await import('./agent/AgentEntry')).AgentEntry, () => null)
 
 // 各页书脊的小 accents：胶带色 / 印章 / 拟声词（原型稿逐页配置）
 const SPINE: Record<Route, { tape: string; stamp: string; stampCls: string; kira: string }> = {
@@ -299,7 +299,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
           番外小站
         </a>
         <span style={{ marginLeft: 'auto' }} />
-        {introComplete && (
+        {AGENT_ENABLED && introComplete && (
           <button type="button" className="m-agent-btn" onClick={openAgent}>
             <span className="m-dir-avatar" aria-hidden="true" />
             问纱雾
@@ -380,12 +380,16 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
             <IdxLink route="tracks" active={route === 'tracks'} icon="tracks">
               我的追番
             </IdxLink>
-            <IdxLink route="community" active={route === 'community'} icon="user">
-              同好手帐
-            </IdxLink>
-            <IdxLink route="judge" active={route === 'judge'} icon="judge">
-              接单评估
-            </IdxLink>
+            {COMMUNITY_ENABLED && (
+              <IdxLink route="community" active={route === 'community'} icon="user">
+                同好手帐
+              </IdxLink>
+            )}
+            {ORDER_JUDGE_ENABLED && (
+              <IdxLink route="judge" active={route === 'judge'} icon="judge">
+                接单评估
+              </IdxLink>
+            )}
             <IdxLink route="room" active={route === 'room'} icon="video">
               放映室
             </IdxLink>
@@ -456,13 +460,13 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
                     ? <CatalogPage key={`${user?.id ?? 'guest'}:${user?.admin === true}:${user?.restrictedCatalog === true}`} prepareBackToTop={prepareCatalogBackToTop} />
                   : route === 'history'
                     ? <CalendarHistoryPage />
-                  : route === 'community'
+                  : COMMUNITY_ENABLED && route === 'community'
                     ? <CommunityPage />
-                  : route === 'judge'
+                  : ORDER_JUDGE_ENABLED && route === 'judge'
                     ? <OrderJudgePage key={user?.id ?? 'guest'} onLogin={openLogin} />
                   : route === 'room'
                     ? <RoomPage />
-                  : route === 'rewards'
+                  : REWARDS_ENABLED && route === 'rewards'
                     ? <RewardsPage />
                     : <CalendarPage onBackToTop={backToTop} />}
             </Suspense>
@@ -516,7 +520,11 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
           />
         </Suspense>
       )}
-      <AgentEntry enabled={introComplete} userId={ready ? user?.id ?? null : undefined} onLogin={openLogin} />
+      {AGENT_ENABLED && (
+        <Suspense fallback={null}>
+          <AgentEntry enabled={introComplete} userId={ready ? user?.id ?? null : undefined} onLogin={openLogin} />
+        </Suspense>
+      )}
       {feedbackOpen && (
         <Suspense fallback={
           <div className="dlg-backdrop open">
@@ -576,15 +584,15 @@ const DIRECTORY: { route: Route; icon: SketchIconName; label: string }[] = [
   { route: 'calendar', icon: 'calendar', label: '番剧周历' },
   { route: 'catalog', icon: 'shelf', label: '全部番剧' },
   { route: 'tracks', icon: 'tracks', label: '我的追番' },
-  { route: 'community', icon: 'user', label: '同好手帐' },
-  { route: 'judge', icon: 'judge', label: '接单评估' },
+  ...(COMMUNITY_ENABLED ? [{ route: 'community' as const, icon: 'user' as const, label: '同好手帐' }] : []),
+  ...(ORDER_JUDGE_ENABLED ? [{ route: 'judge' as const, icon: 'judge' as const, label: '接单评估' }] : []),
   { route: 'room', icon: 'video', label: '放映室' },
   ...(REWARDS_ENABLED ? [{ route: 'rewards' as const, icon: 'gift' as const, label: '放映福利' }] : []),
   { route: 'settings', icon: 'settings', label: '设置' },
 ]
 
 // 设计稿里浮钮只出现在列表类页面；播放、设置这类页面不挡内容
-const FIND_FAB_ROUTES = new Set<Route>(['catalog', 'history', 'tracks', 'community'])
+const FIND_FAB_ROUTES = new Set<Route>(['catalog', 'history', 'tracks', ...(COMMUNITY_ENABLED ? ['community' as const] : [])])
 
 // 入口都同样重要，不分主次：底部只留「现在在哪」，点开是全部入口一样大的目录
 function MobileDirectory({ route, feedbackUnread, onBack }: { route: Route; feedbackUnread: number; onBack?: () => void }): JSX.Element {
@@ -614,10 +622,12 @@ function MobileDirectory({ route, feedbackUnread, onBack }: { route: Route; feed
                 {d.label}
               </a>
             ))}
-            <button type="button" className="m-dir-it" onClick={() => { setOpen(false); openAgent() }}>
-              <span className="m-dir-avatar" aria-hidden="true" />
-              纱雾助手
-            </button>
+            {AGENT_ENABLED && (
+              <button type="button" className="m-dir-it" onClick={() => { setOpen(false); openAgent() }}>
+                <span className="m-dir-avatar" aria-hidden="true" />
+                纱雾助手
+              </button>
+            )}
             <button type="button" className="m-dir-it" onClick={() => { setOpen(false); openFeedback() }}>
               <Ic name="mail" />
               反馈与建议

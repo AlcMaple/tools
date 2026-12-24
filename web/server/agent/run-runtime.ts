@@ -4,7 +4,7 @@ import { AgentPlaybackStore,initializeAgentPlaybackSchema,proposePlaybackOpenToo
 import { locate as locateXifan } from '../xifan/locate'
 import { playbackBindingFor, writePlaybackBindings } from '../playback-bindings'
 import { searchXifan,getXifanCaptcha,verifyXifanCaptcha } from '../xifan/search'
-import { enabledSiteFeatures } from './site-features'
+import { communityWebEnabled, enabledSiteFeatures, orderJudgeWebEnabled } from './site-features'
 import { openOfflineIndex } from '../bgm/anime-index'
 import { canSeeRestrictedCatalog } from '../admin'
 import { borrowDeployedOfflineSearch } from '../bgm/dev-index-borrow'
@@ -24,12 +24,14 @@ import { AgentRunService } from './run-service'
 
 const loaded=readLoadedRelease()
 const AUTHENTICATED_TOOLS=[...READ_DATA_TOOLS,...PROPOSAL_DATA_TOOLS] as const
+const COMMUNITY_TOOLS=new Set(['listPublicReviews','aggregatePublicData'])
 const registry=new AgentKnowledgeRegistry(loaded.release,AGENT_FEATURE_REGISTRATIONS,AGENT_FEATURES,AUTHENTICATED_TOOLS,loaded.matches)
 export function currentAgentKnowledge(uid:number){
   const row=db.prepare('SELECT token_version,ai_config FROM users WHERE id=?').get(uid) as {token_version:number;ai_config:string}|undefined
   if(!row)throw new AgentRunError('AUTH_REQUIRED',401)
-  return registry.snapshot(uid,{enabled:true,permissionVersion:knowledgeHash({tv:row.token_version,aiConfig:row.ai_config,modelReady:externalReady(uid)}),
-    features:[...AGENT_FEATURES.filter(f=>f.id.startsWith('agent.')).map(f=>f.id),...enabledSiteFeatures({email:emailDeliveryConfigured(),google:Boolean(GOOGLE_CLIENT_ID&&GOOGLE_CLIENT_SECRET),github:Boolean(GITHUB_CLIENT_ID&&GITHUB_CLIENT_SECRET),linuxdo:Boolean(LINUXDO_CLIENT_ID&&LINUXDO_CLIENT_SECRET),rewards:rewardsEnabled(uid),invites:invitesEnabled(uid),lottery:lotteryEnabled(uid)})],tools:[...AUTHENTICATED_TOOLS],conditions:{answerModelAutoConnect:externalCanPrepare(uid),answerModelReady:externalReady(uid),dataToolsReady:true,chatUiReady:true,trackChangeReady:true,playbackOpenReady:true,
+  const community=communityWebEnabled(),orderJudge=orderJudgeWebEnabled()
+  return registry.snapshot(uid,{enabled:true,permissionVersion:knowledgeHash({tv:row.token_version,aiConfig:row.ai_config,modelReady:externalReady(uid),community,orderJudge}),
+    features:[...AGENT_FEATURES.filter(f=>f.id.startsWith('agent.')).map(f=>f.id),...enabledSiteFeatures({email:emailDeliveryConfigured(),google:Boolean(GOOGLE_CLIENT_ID&&GOOGLE_CLIENT_SECRET),github:Boolean(GITHUB_CLIENT_ID&&GITHUB_CLIENT_SECRET),linuxdo:Boolean(LINUXDO_CLIENT_ID&&LINUXDO_CLIENT_SECRET),rewards:rewardsEnabled(uid),invites:invitesEnabled(uid),lottery:lotteryEnabled(uid),community,orderJudge})],tools:AUTHENTICATED_TOOLS.filter(t=>community||!COMMUNITY_TOOLS.has(t)),conditions:{answerModelAutoConnect:externalCanPrepare(uid),answerModelReady:externalReady(uid),dataToolsReady:true,chatUiReady:true,trackChangeReady:true,playbackOpenReady:true,
       contextModelReady:externalReady(uid)}})
 }
 export const agentRunStore=new AgentRunStore(db)
@@ -67,7 +69,8 @@ export function bindAgentDataRun(uid:number,sessionId:string,provider:RunProvide
 }
 
 export function currentGuestKnowledge(){
- return registry.guestSnapshot({enabled:true,permissionVersion:knowledgeHash({modelReady:externalReady(null)}),features:AGENT_FEATURES.filter(f=>(f.id!=='web.github'||Boolean(GITHUB_CLIENT_ID&&GITHUB_CLIENT_SECRET))&&(f.id!=='web.linuxdo'||Boolean(LINUXDO_CLIENT_ID&&LINUXDO_CLIENT_SECRET))).map(f=>f.id),tools:GUEST_DATA_TOOLS,
+ const community=communityWebEnabled()
+ return registry.guestSnapshot({enabled:true,permissionVersion:knowledgeHash({modelReady:externalReady(null),community}),features:AGENT_FEATURES.filter(f=>(f.id!=='web.github'||Boolean(GITHUB_CLIENT_ID&&GITHUB_CLIENT_SECRET))&&(f.id!=='web.linuxdo'||Boolean(LINUXDO_CLIENT_ID&&LINUXDO_CLIENT_SECRET))&&(f.id!=='web.community'||community)).map(f=>f.id),tools:GUEST_DATA_TOOLS.filter(t=>community||!COMMUNITY_TOOLS.has(t)),
   conditions:{answerModelAutoConnect:externalCanPrepare(null),answerModelReady:externalReady(null),dataToolsReady:true,chatUiReady:true,contextModelReady:false}})
 }
 export function guestDataTools(){return createAgentDataTools({db,index:openOfflineIndex,calendar:readCalendarSnapshot},{kind:'guest'})}

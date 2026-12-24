@@ -32,6 +32,7 @@
 .page-fabs > button { pointer-events: auto; }
 @media (min-width: 961px) {
   body:has(.agent-layer[data-phone=false] .agent-intro) { --agent-intro-space: 64px; }
+  body:not(:has(.agent-layer)) .page-fabs { bottom: 24px; }
 }
 .back-to-top {
   display: grid;

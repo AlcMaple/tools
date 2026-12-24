@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react'
 import type { HistorySource } from '../../shared/agent-history'
 import { PUBLIC_METRIC_LABELS,SOURCE_STATUS_LABELS } from '../../shared/agent-sources'
-import { navigate } from '../router'
+import { COMMUNITY_ENABLED, navigate } from '../router'
 
 const SOURCE_LABEL:Record<HistorySource['kind'],string>={offline_index:'离线资料',current_page:'当前页面',calendar_cache:'周历缓存',my_tracks:'我的追番',public_reviews:'公开点评',public_aggregate:'公开统计'}
 export function groupAgentSources(sources:readonly HistorySource[]){
@@ -24,7 +24,7 @@ function openCommunity(event:MouseEvent<HTMLAnchorElement>,onNavigate?:()=>void)
   if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
   event.preventDefault();navigate('community');onNavigate?.()
 }
-export function AgentSources({sources,onNavigate}:{sources:readonly HistorySource[];onNavigate?:()=>void}){
+export function AgentSources({sources,onNavigate,communityEnabled=COMMUNITY_ENABLED}:{sources:readonly HistorySource[];onNavigate?:()=>void;communityEnabled?:boolean}){
   const {items,legacy,other}=groupAgentSources(sources)
   if(!sources.length)return null
   return <div className="agent-sources" aria-label="来源">
@@ -41,7 +41,7 @@ export function AgentSources({sources,onNavigate}:{sources:readonly HistorySourc
         })}
         {legacy.length>0&&<div className="agent-stat-item"><p>旧记录未保存指标与统计口径，明细暂缺；未从回答正文推测补齐。</p><ul>{legacy.map(source=><li key={source.sourceId}>查询时间：<SourceTime at={source.retrievedAt}/></li>)}</ul></div>}
         <p className="agent-stat-note">记录的是当时的查询结果，当前大厅可能已更新。</p>
-        <a className="agent-source-link" href="/#/community" onClick={event=>openCommunity(event,onNavigate)}>查看大厅 <span aria-hidden="true">↗</span></a>
+        {communityEnabled&&<a className="agent-source-link" href="/#/community" onClick={event=>openCommunity(event,onNavigate)}>查看大厅 <span aria-hidden="true">↗</span></a>}
       </div>
     </details>}
     {other.map(source=><div className="agent-source" key={source.sourceId}><span><b>{source.label}</b><small>{SOURCE_LABEL[source.kind]}{source.bgmId!==undefined?` · #${source.bgmId}`:''}</small></span></div>)}

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 // 字体：正文走系统中日韩栈、标题/数字用手写体 Yusei Magic（woff2 在 src/assets/fonts，
 // 由 sketch-tokens.css 的 @font-face 引入并经 Vite 打包）。不再引入 Inter / Space Grotesk。
 import App from './App'
+import { COMMUNITY_ENABLED, ORDER_JUDGE_ENABLED } from './router'
 import { registerCoverCacheWorker } from './coverCache'
 import { cleanupExpiredEpisodes } from './mediaCache'
 import './index.css'
@@ -32,7 +33,7 @@ const monitoringReady: Promise<CaptureRecoverableError | undefined> = import.met
 // 发给客户的确认页：不是这个站的用户，不启动 App、追番缓存和开屏
 const scopeToken = /^#\/scope\/([\w-]+)/.exec(window.location.hash)?.[1]
 
-if (scopeToken) {
+if (scopeToken && ORDER_JUDGE_ENABLED) {
   const root = createRoot(document.getElementById('root')!)
   root.render(<div role="status">加载中…</div>)
   const scopePage = import('./orderJudge/ScopePage')
@@ -46,7 +47,7 @@ if (scopeToken) {
 }
 else {
   const landingCalendar = (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/')
-    && window.location.pathname !== '/u' && !window.location.pathname.startsWith('/u/')
+    && (!COMMUNITY_ENABLED || (window.location.pathname !== '/u' && !window.location.pathname.startsWith('/u/')))
   if (landingCalendar) prefetchCalendar()
   void cachedSplashArt().then((splashArt) => {
   registerCoverCacheWorker()

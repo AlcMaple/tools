@@ -109,6 +109,7 @@ Vercel / 生产 VPS 不走这套本地自动对齐；按部署环境显式配置
 | `AGENT_MODEL_APPROVAL` | 维护者 | 启用更强服务器模型的审批记录 JSON（`model` `baselineEvaluationId` `baselinePassed` `strongerModelVerified` `approvedBy` `approvedAt`）；对应模型须已在 `AGENT_BYOK_PROFILES` 中，不自动降档 |
 | `MAPLETOOLS_ENV_FILE` | 生产建议 | 绝对路径，指向仓库外的简单 `KEY=VALUE` 文件（如 `/opt/mapletools-data/.env.ai`）；生产设置后不再读取仓库内 `.env` |
 | `REWARDS_ENABLED` `INVITES_ENABLED` `LOTTERY_ENABLED` | 开发 / 测试 | 积分、邀请与扭蛋后端接口开关（dev 默认开启、生产默认关闭）；前端入口目前仅在开发环境露出（`src/router.ts`） |
+| `COMMUNITY_ENABLED` `ORDER_JUDGE_ENABLED` | 开发 / 测试 | 同好手帐与网页版接单评估对 Agent 的功能可见性开关（dev 默认开启、生产默认关闭）；同好手帐、接单评估与纱雾助手的前端入口默认只在开发环境露出（`src/router.ts`，构建期也可设 `VITE_COMMUNITY_ENABLED=1` / `VITE_ORDER_JUDGE_ENABLED=1` / `VITE_AGENT_ENABLED=1` 开启） |
 | `REWARD_TEST_USERS` | 测试可选 | 逗号分隔的测试用户名；配置后只有名单账号能调用奖励接口 |
 | `REWARD_TIME_ZONE` | 可选 | 每日首次登录与邮件时间使用的时区，默认 `Asia/Taipei` |
 | `DEV_SEARCH_ORIGIN` | 仅本地 dev | 本地没有离线索引时借哪个线上站提供离线结果；用户主动在线搜索仍走本地受控入口 |

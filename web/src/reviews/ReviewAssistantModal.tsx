@@ -2,6 +2,7 @@ import { ask, discard } from '../ConfirmAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Track } from '../api'
 import { useAuth, type AiConfig } from '../auth'
+import { COMMUNITY_ENABLED } from '../router'
 import { readByokKey } from '../ai-key'
 import { Ic, Spinner } from '../SketchIcon'
 import { toast } from '../Toast'
@@ -328,7 +329,8 @@ export function ReviewAssistantModal({
       toast('还什么都没写呢', { err: true })
       return
     }
-    if ((currentContent?.published || user?.tracksPublic) && !await ask('发布点评？', `将更新《${track.titleCn || track.title}》当前模式的点评，${user?.tracksPublic ? '其他用户可以看到' : '目前只有你自己可见'}`, '发布点评', false)) return
+    const publiclyVisible = COMMUNITY_ENABLED && Boolean(user?.tracksPublic)
+    if ((currentContent?.published || publiclyVisible) && !await ask('发布点评？', `将更新《${track.titleCn || track.title}》当前模式的点评，${publiclyVisible ? '其他用户可以看到' : '目前只有你自己可见'}`, '发布点评', false)) return
     setBusy(true)
     try {
       await finishAutosave()
@@ -338,7 +340,7 @@ export function ReviewAssistantModal({
         tagsShown: track.userTags.slice(0, 5),
       })
       setState((s) => (s && mode ? { ...s, [mode]: next } : s))
-      toast(user?.tracksPublic ? '发出去了……哼，别紧张' : '发出去了')
+      toast(publiclyVisible ? '发出去了……哼，别紧张' : '发出去了')
       onClose()
     } catch (err) {
       toast(err instanceof Error ? err.message : '没发出去……再试一次', { err: true })

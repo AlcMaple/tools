@@ -201,6 +201,9 @@
   transform: translateX(-50%);
   color: var(--teal);
 }
+@media (min-width: 961px) {
+  body:not(:has(.agent-layer)) .sketch-dock { bottom: 44px; }
+}
 @media (min-width: 961px) and (hover: hover) {
   .shell:has(.sketch-dock.on) ~ .page-fabs .back-to-top { display: none; }
 }

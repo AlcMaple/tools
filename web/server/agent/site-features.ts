@@ -39,8 +39,16 @@ export const SITE_API_FEATURES:Readonly<Record<string,string>>={
  '/api/rewards':'web.rewards','/api/community':'web.community','/api/announcements':'web.announcements',
  '/api/feedback':'web.feedback','/api/tracks':'web.tracks','/api/reviews':'web.reviews','/api/backup':'web.backup','/api/order-judge':'web.orderJudge','/api/order-judge-scope':'web.orderJudge','/api/agent':'agent.run','/api/xifan':'web.xifan','/api/girigiri':'web.girigiri','/api/player':'web.xifan','/api/search':'web.search','/api/catalog':'web.catalog','/api/catalog/genres':'web.catalog','/api/catalog/:id':'web.catalog','/api/catalog/:id/details':'web.catalog','/api/catalog/:id/cover':'web.catalog','/api/catalog/:id/cover-file':'web.catalog','/api/search-log':'web.search','/api/calendar':'web.calendar','/api/calendar/seasons':'web.calendar','/api/calendar/seasons/:key':'web.calendar',
 }
-export interface SiteFeatureAccess { email:boolean;google:boolean;github:boolean;linuxdo?:boolean;rewards:boolean;invites:boolean;lottery:boolean }
+export interface SiteFeatureAccess { email:boolean;google:boolean;github:boolean;linuxdo?:boolean;rewards:boolean;invites:boolean;lottery:boolean;community?:boolean;orderJudge?:boolean }
+function webFeatureFlag(name:string):boolean{
+ const raw=process.env[name]?.trim().toLowerCase()
+ if(raw==='true'||raw==='1')return true
+ if(raw==='false'||raw==='0')return false
+ return process.env.NODE_ENV!=='production'
+}
+export const communityWebEnabled=():boolean=>webFeatureFlag('COMMUNITY_ENABLED')
+export const orderJudgeWebEnabled=():boolean=>webFeatureFlag('ORDER_JUDGE_ENABLED')
 export function enabledSiteFeatures(flags:SiteFeatureAccess,guest=false):string[]{
- const gates:Record<string,boolean>={'web.email':flags.email,'web.google':flags.google,'web.github':flags.github,'web.linuxdo':flags.linuxdo===true,'web.rewards':flags.rewards,'web.invites':flags.invites,'web.lottery':flags.lottery}
+ const gates:Record<string,boolean>={'web.email':flags.email,'web.google':flags.google,'web.github':flags.github,'web.linuxdo':flags.linuxdo===true,'web.rewards':flags.rewards,'web.invites':flags.invites,'web.lottery':flags.lottery,'web.community':flags.community!==false,'web.orderJudge':flags.orderJudge!==false}
  return SITE_FEATURES.filter(f=>(!guest||f.audience==='public')&&gates[f.id]!==false).map(f=>f.id)
 }

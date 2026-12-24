@@ -32,6 +32,7 @@ import { isRecentAir } from '../shared/anime-age'
 import type { GoodEpisodeEdit } from '../shared/good-episodes'
 import { isSharedAnimeId } from '../shared/shared-anime'
 import { auth, useAuth } from './auth'
+import { COMMUNITY_ENABLED } from './router'
 import { Ic, Spinner } from './SketchIcon'
 import { toast } from './Toast'
 import { GoodEpisodesModal } from './GoodEpisodesModal'
@@ -484,7 +485,9 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
         ).slice(0, 6),
         publishedAt: content.publishedAt ?? undefined,
         serial: t.bgmId,
-        qrUrl: `${window.location.origin}/u/${encodeURIComponent(user.username)}`,
+        qrUrl: COMMUNITY_ENABLED && user.tracksPublic
+          ? `${window.location.origin}/u/${encodeURIComponent(user.username)}`
+          : `${window.location.origin}/`,
         username: user.username,
       })
     } catch (err) {

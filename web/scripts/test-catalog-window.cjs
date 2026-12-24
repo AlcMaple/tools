@@ -607,10 +607,10 @@ async function browser(fixture, data) {
     const desktopIcon = `(() => {
       const button = document.querySelector('.back-to-top')
       const avatar = document.querySelector('.agent-launcher')?.getBoundingClientRect()
-      if (!button || !avatar?.width) return false
+      if (!button) return false
       const rect = button.getBoundingClientRect()
       return !button.textContent.trim() && button.getAttribute('aria-label') === '回到顶部' &&
-        rect.left > innerWidth / 2 && rect.bottom < avatar.top &&
+        rect.left > innerWidth / 2 && (!avatar?.width || rect.bottom < avatar.top) &&
         button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
     })()`
     await waitFor(() => read(desktopIcon), 'desktop return icon above the assistant')

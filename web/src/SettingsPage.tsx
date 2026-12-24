@@ -30,6 +30,7 @@ import { keyEndpoint, readByokKey, writeByokKey } from './ai-key'
 import { BackupModule } from './BackupModule'
 import { AdminSettings } from './AdminSettings'
 import { SketchSheet } from './SketchSheet'
+import { COMMUNITY_ENABLED } from './router'
 import { LegacyRig, setSpriteStyle, useSpriteStyle } from './sprites'
 
 type Module = 'profile' | 'security' | 'admins' | 'xifan' | 'privacy' | 'ai' | 'backup' | 'cache' | 'look'
@@ -38,7 +39,7 @@ function moduleFromHash(): Module {
   if (window.location.hash === '#/settings/xifan') return 'xifan'
   if (window.location.hash === '#/settings/security') return 'security'
   if (window.location.hash === '#/settings/admins') return 'admins'
-  if (window.location.hash === '#/settings/privacy') return 'privacy'
+  if (COMMUNITY_ENABLED && window.location.hash === '#/settings/privacy') return 'privacy'
   if (window.location.hash === '#/settings/ai') return 'ai'
   if (window.location.hash === '#/settings/backup') return 'backup'
   if (window.location.hash === '#/settings/cache') return 'cache'
@@ -196,15 +197,17 @@ export function SettingsPage(): JSX.Element | null {
             <div className="pocket-body">{xifanOpened && <XifanAccountModule />}</div>
           </section>
 
-          <section className={`pocket${module === 'privacy' ? ' open' : ''}`} data-mod="privacy">
-            <button className="pocket-tab" type="button" onClick={() => selectModule('privacy')}>
-              <Ic name="eye" />
-              公开追番
-              <span className="pocket-hint">给同好留一页</span>
-              <Ic name="chev" cls="ic chev" />
-            </button>
-            <div className="pocket-body">{module === 'privacy' && <PrivacyModule />}</div>
-          </section>
+          {COMMUNITY_ENABLED && (
+            <section className={`pocket${module === 'privacy' ? ' open' : ''}`} data-mod="privacy">
+              <button className="pocket-tab" type="button" onClick={() => selectModule('privacy')}>
+                <Ic name="eye" />
+                公开追番
+                <span className="pocket-hint">给同好留一页</span>
+                <Ic name="chev" cls="ic chev" />
+              </button>
+              <div className="pocket-body">{module === 'privacy' && <PrivacyModule />}</div>
+            </section>
+          )}
 
           <section className={`pocket${module === 'ai' ? ' open' : ''}`} data-mod="ai">
             <button className="pocket-tab" type="button" onClick={() => selectModule('ai')}>
