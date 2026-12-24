@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useAuth } from './auth'
 import { isCatalogAnimeId } from '../shared/shared-anime'
 import { useDownloadExit } from './DownloadExit'
-import { CatalogDownloads } from './CatalogDownloads'
+const CatalogDownloads = lazy(async () => ({ default: (await import('./CatalogDownloads')).CatalogDownloads }))
 import { Ic } from './SketchIcon'
 
 export function CatalogDialog({ section, title, meta, busy, children, actions, trigger, closeLabel, initialFocus, className, onClose }: {
@@ -74,7 +74,9 @@ export function CatalogDownloadDialog({ id, title, season, trigger, onClose }: D
   const exit = useDownloadExit()
   return <CatalogDialog section="下载资源" title={title} trigger={trigger} onClose={() => exit.request(onClose)}>
     {exit.confirmation}
-    <CatalogDownloads title={title} exit={exit} key={`${id}:${season ?? ''}`} id={id} season={season} />
+    <Suspense fallback={<div className="muted small" role="status">正在加载下载资源…</div>}>
+      <CatalogDownloads title={title} exit={exit} key={`${id}:${season ?? ''}`} id={id} season={season} />
+    </Suspense>
   </CatalogDialog>
 }
 

@@ -1,14 +1,12 @@
 import { useIsWide } from './useMediaQuery'
-import { ResetPasswordDialog } from './ResetPasswordDialog'
 import { openFeedback, feedbackApi } from './feedback'
 import type { FeedbackContext } from '../shared/feedback'
 // 应用外壳 —— 皮肤 = 原型稿的「书脊 + 内页」骨架：桌面左侧书脊侧栏（索引贴导航 + 用户卡），
 // 移动端顶栏 + 底部标签栏（CSS 切换，不写 JS 分支）。这里只管壳、固定页面路由、
 // 全局登录弹窗、密保提示和便签 Toast。
 import { lazy, Suspense, type ComponentType, useCallback, useEffect, useRef, useState } from 'react'
-import { AnnouncementModal } from './AnnouncementModal'
 import { auth, captureInviteFromLocation, useAuth } from './auth'
-import { AuthModal, type AuthMode } from './AuthModal'
+import type { AuthMode } from './AuthModal'
 import { CalendarPage } from './CalendarPage'
 import { NagBar } from './NagBar'
 import { REWARDS_ENABLED, navigate, useRoute, type Route } from './router'
@@ -17,9 +15,11 @@ import { Ic, SketchSprite, type SketchIconName } from './SketchIcon'
 import { Splash } from './Splash'
 import { Popover } from './Popover'
 import { toast, ToastRoot } from './Toast'
-import { AgentHost } from './agent/AgentHost'
+import { AgentEntry } from './agent/AgentEntry'
 import { openAgent } from './agent/navigation'
-import { FindAnime, openFindAnime, cancelWatchLogin } from './FindAnime'
+import { CANCEL_WATCH_EVENT, OPEN_EVENT, WATCH_EVENT, cancelWatchLogin, openFindAnime, type WatchRequest } from './findAnimeEvents'
+import { readWatchIntent } from './watchIntent'
+import logoUrl from './assets/logo-64.webp'
 
 // Vite 可能把 import 后的 then 移进预加载回调，必须在外层捕获 CSS 分片失败
 function lazyPage<P extends object>(load: () => Promise<ComponentType<P>>, Failure: ComponentType<P> = PageLoadError) {
@@ -69,6 +69,10 @@ const SettingsPage = lazyPage(async () => (await import('./SettingsPage')).Setti
 const TracksPage = lazyPage(async () => (await import('./TracksPage')).TracksPage)
 const OrderJudgePage = lazyPage(async () => (await import('./orderJudge/OrderJudgePage')).OrderJudgePage)
 const RoomPage = lazyPage(async () => (await import('./RoomPage')).RoomPage)
+const AuthModal = lazyPage(async () => (await import('./AuthModal')).AuthModal, () => null)
+const ResetPasswordDialog = lazyPage(async () => (await import('./ResetPasswordDialog')).ResetPasswordDialog, () => null)
+const AnnouncementModal = lazyPage(async () => (await import('./AnnouncementModal')).AnnouncementModal, () => null)
+const FindAnime = lazyPage(async () => (await import('./FindAnime')).FindAnime, () => null)
 
 // 各页书脊的小 accents：胶带色 / 印章 / 拟声词（原型稿逐页配置）
 const SPINE: Record<Route, { tape: string; stamp: string; stampCls: string; kira: string }> = {
@@ -139,6 +143,43 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
   const [oauthError, setOauthError] = useState<string | null>(null)
   const [announcementArmed, setAnnouncementArmed] = useState(false)
   const [introComplete, setIntroComplete] = useState(false)
+  const [findAnimeSeed, setFindAnimeSeed] = useState<{ open?: boolean; watch?: WatchRequest | null } | null>(() => {
+    const intent = readWatchIntent()
+    return intent ? { watch: intent } : null
+  })
+  const findAnimeReadyRef = useRef(false)
+  useEffect(() => {
+    const onOpen = (): void => {
+      if (findAnimeReadyRef.current) return
+      if (!auth.user) {
+        setAuthMode('login')
+        setAuthOpen(true)
+        return
+      }
+      setFindAnimeSeed(prev => ({ ...prev, open: true }))
+    }
+    const onWatch = (event: Event): void => {
+      if (findAnimeReadyRef.current) return
+      const detail = (event as CustomEvent<WatchRequest>).detail
+      setFindAnimeSeed(prev => ({ ...prev, watch: detail }))
+    }
+    const onCancel = (): void => {
+      if (!findAnimeReadyRef.current) setFindAnimeSeed(prev => prev ? { ...prev, watch: null } : null)
+    }
+    const onLeave = (): void => {
+      if (!findAnimeReadyRef.current) setFindAnimeSeed(prev => prev ? { open: false, watch: null } : null)
+    }
+    window.addEventListener(OPEN_EVENT, onOpen)
+    window.addEventListener(WATCH_EVENT, onWatch)
+    window.addEventListener(CANCEL_WATCH_EVENT, onCancel)
+    window.addEventListener('hashchange', onLeave)
+    return () => {
+      window.removeEventListener(OPEN_EVENT, onOpen)
+      window.removeEventListener(WATCH_EVENT, onWatch)
+      window.removeEventListener(CANCEL_WATCH_EVENT, onCancel)
+      window.removeEventListener('hashchange', onLeave)
+    }
+  }, [])
   const wide = useIsWide()
   const dockBack = route === 'calendar' && !wide
   const sheetRef = useRef<HTMLElement>(null)
@@ -245,12 +286,16 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
     <>
       <SketchSprite />
       <Splash art={splashArt} onComplete={announceAfterSplash} onReady={markIntroReady} />
-      <AnnouncementModal active={announcementArmed && route === 'calendar'} onClose={closeAnnouncement} />
+      {announcementArmed && route === 'calendar' && (
+        <Suspense fallback={null}>
+          <AnnouncementModal active onClose={closeAnnouncement} />
+        </Suspense>
+      )}
 
       {/* 移动端顶栏（桌面隐藏） */}
       <header className="m-top">
         <a className="brand" href={ROUTE_HREF.calendar} style={{ fontSize: 18 }}>
-          <img className="brand-logo" src="/logo.png" alt="" width={32} height={32} />
+          <img className="brand-logo" src={logoUrl} alt="" width={32} height={32} />
           番外小站
         </a>
         <span style={{ marginLeft: 'auto' }} />
@@ -314,7 +359,7 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
           <span className={sp.tape} style={{ width: 88 }} />
           <div>
             <a className="brand" href={ROUTE_HREF.calendar}>
-              <img className="brand-logo" src="/logo.png" alt="" width={32} height={32} />
+              <img className="brand-logo" src={logoUrl} alt="" width={32} height={32} />
               番外小站 <span className="sparkle">✦</span>
             </a>
             <div className="brand-sub"><a href="/about.html">功能介绍与桌面下载</a></div>
@@ -435,28 +480,43 @@ export default function App({ splashArt }: { splashArt: string | null }): JSX.El
       </div>
       {/* 移动端底部书签条 + 目录（桌面隐藏）：设计稿 docs/design-mockups/移动端导航-目录书签.html */}
       <MobileDirectory route={route} feedbackUnread={feedbackUnread} onBack={dockBack ? backToTop : undefined} />
-      <FindAnime onLogin={openLogin} />
-
-      <AuthModal
-        open={authOpen}
-        mode={authMode}
-        onMode={setAuthMode}
-        presetError={oauthError}
-        onClose={() => {
-          setAuthOpen(false)
-          setOauthError(null)
-          if (!auth.user) cancelWatchLogin()
-          if ((route === 'settings' || route === 'rewards') && !auth.user) navigate('calendar')
-        }}
-      />
-      {resetToken && (
-        <ResetPasswordDialog
-          token={resetToken}
-          onClose={() => setResetToken('')}
-          onDone={() => { setResetToken(''); openLogin() }}
-        />
+      {findAnimeSeed && (
+        <Suspense fallback={null}>
+          <FindAnime
+            onLogin={openLogin}
+            initialOpen={findAnimeSeed.open}
+            initialWatch={findAnimeSeed.watch}
+            onReady={() => { findAnimeReadyRef.current = true }}
+          />
+        </Suspense>
       )}
-      <AgentHost enabled={introComplete} userId={ready ? user?.id ?? null : undefined} onLogin={openLogin} />
+
+      {authOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            open={authOpen}
+            mode={authMode}
+            onMode={setAuthMode}
+            presetError={oauthError}
+            onClose={() => {
+              setAuthOpen(false)
+              setOauthError(null)
+              if (!auth.user) cancelWatchLogin()
+              if ((route === 'settings' || route === 'rewards') && !auth.user) navigate('calendar')
+            }}
+          />
+        </Suspense>
+      )}
+      {resetToken && (
+        <Suspense fallback={null}>
+          <ResetPasswordDialog
+            token={resetToken}
+            onClose={() => setResetToken('')}
+            onDone={() => { setResetToken(''); openLogin() }}
+          />
+        </Suspense>
+      )}
+      <AgentEntry enabled={introComplete} userId={ready ? user?.id ?? null : undefined} onLogin={openLogin} />
       {feedbackOpen && (
         <Suspense fallback={
           <div className="dlg-backdrop open">

@@ -26,10 +26,32 @@ app.use('/*', async (c, next) => {
   const contentType = c.res.headers.get('Content-Type')?.split(';', 1)[0].toLowerCase()
   if (contentType === 'text/html') c.res.headers.set('Cache-Control', 'no-cache, must-revalidate')
 })
+app.use('/white-screen-probe.js', compress({ encoding: 'gzip' }))
 app.use('/white-screen-probe.js', async (c, next) => {
   await next()
   if (c.res.status === 200) c.res.headers.set('Cache-Control', 'no-cache, must-revalidate')
 })
+app.use('/fonts/*', async (c, next) => {
+  await next()
+  if (c.res.status === 200 && !c.res.headers.has('Cache-Control')) {
+    c.res.headers.set('Cache-Control', 'public, max-age=31536000, immutable')
+  }
+})
+app.use('/styles/*', compress({ encoding: 'gzip' }))
+app.use('/styles/*', async (c, next) => {
+  await next()
+  if (c.res.status === 200 && !c.res.headers.has('Cache-Control')) {
+    c.res.headers.set('Cache-Control', 'public, max-age=86400, must-revalidate')
+  }
+})
+for (const iconPath of ['/logo.png', '/favicon-32.png', '/favicon.ico']) {
+  app.use(iconPath, async (c, next) => {
+    await next()
+    if (c.res.status === 200 && !c.res.headers.has('Cache-Control')) {
+      c.res.headers.set('Cache-Control', 'public, max-age=86400, must-revalidate')
+    }
+  })
+}
 // 线上 nginx 默认只压 HTML；静态 JS/CSS 在应用层协商压缩，避免每台反代漏配。
 // 只挂 assets，不能让视频、Range 续传或 SSE 进入额外的压缩链路。
 app.use('/assets/*', compress({ encoding: 'gzip' }))

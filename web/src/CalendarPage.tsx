@@ -1,11 +1,11 @@
 import { CatalogCover } from './CatalogCover'
-import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarItem, CalendarResult, SourceBinding, SourceId, Track, WatchMode } from './api'
 import { SOURCES, coverUrl, fetchCalendar, sourceById } from './api'
 import { useAuth } from './auth'
-import { ExternalWatchEditButton } from './CatalogExternalWatch'
-import { openFindAnime, requestAnimeWatch } from './FindAnime'
-import { ContinueWatchAction } from './tracks/TrackCard'
+const ExternalWatchEditButton = lazy(async () => ({ default: (await import('./CatalogExternalWatch')).ExternalWatchEditButton }))
+import { openFindAnime, requestAnimeWatch } from './findAnimeEvents'
+import { ContinueWatchAction } from './tracks/WatchActions'
 import { watchEp } from './tracks/common'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { useTrackToggle } from './useTrackToggle'
@@ -754,7 +754,7 @@ export function DayFilm({
           onToggle={onToggle}
           watch={watch}
           season={season}
-          coverExtra={user?.admin ? <ExternalWatchEditButton bgmId={item.id} title={item.name_cn || item.name} season={season} onCover /> : undefined}
+          coverExtra={user?.admin ? <Suspense fallback={null}><ExternalWatchEditButton bgmId={item.id} title={item.name_cn || item.name} season={season} onCover /></Suspense> : undefined}
         />
       ))}
     </>

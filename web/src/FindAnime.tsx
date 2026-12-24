@@ -1,36 +1,21 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AnimeHit, CalendarItem, SourceBinding, SourceId, Track } from './api'
 import { SOURCES, sourceById } from './api'
 import { useAuth } from './auth'
 import { toast } from './Toast'
 import { loadTracks, reloadTracks } from './tracksSync'
-import { ContinueWatchAction, WatchSourceDialog } from './tracks/TrackCard'
+import { ContinueWatchAction, WatchSourceDialog } from './tracks/WatchActions'
 import { AddSearchModal } from './tracks/addSearchModal'
 import { watchEp } from './tracks/common'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { clearWatchIntent, readWatchIntent, rememberWatchIntent } from './watchIntent'
+import { CANCEL_WATCH_EVENT, OPEN_EVENT, WATCH_EVENT, type WatchRequest } from './findAnimeEvents'
 import { Ic, Spinner } from './SketchIcon'
 import { externalWatchHref, useExternalWatch } from './externalWatch'
 
 // 新用户还没有追番列表，不会想到去「我的追番」里找加番；很多人也只是想搜到就看。
 // 所以找番挂在全站壳上，任何页面都能打开，结果行同时给「试看」和「追番」。
-const OPEN_EVENT = 'maple-find-anime'
-const WATCH_EVENT = 'maple-watch-anime'
-const CANCEL_WATCH_EVENT = 'maple-cancel-watch-login'
-
-export function openFindAnime(): void {
-  window.dispatchEvent(new Event(OPEN_EVENT))
-}
-
-export function requestAnimeWatch(item: CalendarItem, episode?: number): void {
-  window.dispatchEvent(new CustomEvent(WATCH_EVENT, { detail: { ...item, watchEpisode: episode } }))
-}
-
-export function cancelWatchLogin(): void {
-  clearWatchIntent()
-  window.dispatchEvent(new Event(CANCEL_WATCH_EVENT))
-}
 
 // 与周历「试看」同一口径：没有进度按第 1 话开，绑定仍按 bgmId 落库，之后追上直接沿用
 function trialTrack(hit: AnimeHit): Track {
@@ -43,7 +28,7 @@ function trialTrack(hit: AnimeHit): Track {
   }
 }
 
-export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | null {
+export function FindAnime({ onLogin, initialOpen, initialWatch, onReady }: { onLogin: () => void; initialOpen?: boolean; initialWatch?: WatchRequest | null; onReady?: () => void }): JSX.Element | null {
   const { user, ready } = useAuth()
   const [open, setOpen] = useState(false)
   const [pendingWatch, setPendingWatch] = useState<CalendarItem | null>(readWatchIntent)
@@ -58,20 +43,26 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
     if (pendingWatch && ready && !user) onLogin()
   }, [pendingWatch, ready, user, onLogin])
 
-  useEffect(() => {
-    const onWatch = (event: Event): void => {
-      const detail = (event as CustomEvent<CalendarItem & { watchEpisode?: number }>).detail
-      const anime = rememberWatchIntent(detail)
-      if (!anime) return
-      if (user && external.phase === 'ready' && external.ids.has(anime.id)) {
-        clearWatchIntent()
-        setOpen(false); setPendingWatch(null)
-        const episode = detail.watchEpisode
-        window.open(externalWatchHref(anime.id, Number.isSafeInteger(episode) && episode! > 0 ? episode! : 'current'), '_blank', 'noopener')
-        return
-      }
-      setOpen(false); setTracksReady(false); setTracksError(null); setPendingWatch(anime)
+  const handleWatch = (detail: WatchRequest): void => {
+    const anime = rememberWatchIntent(detail)
+    if (!anime) return
+    if (user && external.phase === 'ready' && external.ids.has(anime.id)) {
+      clearWatchIntent()
+      setOpen(false); setPendingWatch(null)
+      const episode = detail.watchEpisode
+      window.open(externalWatchHref(anime.id, Number.isSafeInteger(episode) && episode! > 0 ? episode! : 'current'), '_blank', 'noopener')
+      return
     }
+    setOpen(false); setTracksReady(false); setTracksError(null); setPendingWatch(anime)
+  }
+  const handleOpen = (): void => (user ? setOpen(true) : onLogin())
+  const initWatchRef = useRef(handleWatch)
+  initWatchRef.current = handleWatch
+  const initOpenRef = useRef(handleOpen)
+  initOpenRef.current = handleOpen
+
+  useEffect(() => {
+    const onWatch = (event: Event): void => handleWatch((event as CustomEvent<WatchRequest>).detail)
     const onCancel = (): void => { setPendingWatch(null); clearWatchIntent() }
     window.addEventListener(WATCH_EVENT, onWatch)
     window.addEventListener(CANCEL_WATCH_EVENT, onCancel)
@@ -82,9 +73,9 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
   }, [user, external.phase, external.ids])
 
   useEffect(() => {
-    const onOpen = (): void => (user ? setOpen(true) : onLogin())
     // 试看开播会换页，弹窗不能留在播放页上
     const onLeave = (): void => { setOpen(false); setPendingWatch(null); clearWatchIntent() }
+    const onOpen = (): void => handleOpen()
     window.addEventListener(OPEN_EVENT, onOpen)
     window.addEventListener('hashchange', onLeave)
     return () => {
@@ -108,6 +99,12 @@ export function FindAnime({ onLogin }: { onLogin: () => void }): JSX.Element | n
       setTracksById(prev => new Map(prev).set(saved.bgmId, saved))
     })
   }, [user, open, pendingWatch])
+
+  useEffect(() => {
+    onReady?.()
+    if (initialWatch) initWatchRef.current(initialWatch)
+    else if (initialOpen) initOpenRef.current()
+  }, [])
 
   const renderTry = (hit: AnimeHit): JSX.Element => {
     const t = tracksById.get(hit.bgmId) ?? trialTrack(hit)

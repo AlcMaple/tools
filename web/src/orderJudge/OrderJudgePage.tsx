@@ -5,6 +5,7 @@ import { ask } from '../ConfirmAction'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import '../styles/order-judge.css'
 import { useAuth } from '../auth'
 import { Ic } from '../SketchIcon'
 import { Select } from '../Select'

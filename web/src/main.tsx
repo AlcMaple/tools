@@ -8,6 +8,7 @@ import { cleanupExpiredEpisodes } from './mediaCache'
 import './index.css'
 import { cachedSplashArt } from './splash-art'
 import { installIosKeyboardFocus } from './iosKeyboardFocus'
+import { prefetchCalendar } from './api'
 
 installIosKeyboardFocus()
 
@@ -43,7 +44,11 @@ if (scopeToken) {
     },
   )
 }
-else void cachedSplashArt().then((splashArt) => {
+else {
+  const landingCalendar = (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/')
+    && window.location.pathname !== '/u' && !window.location.pathname.startsWith('/u/')
+  if (landingCalendar) prefetchCalendar()
+  void cachedSplashArt().then((splashArt) => {
   registerCoverCacheWorker()
   // 过期清理不挡首屏；神回要查追番数据，登录态这时候一般已经在了。
   setTimeout(() => {
@@ -62,4 +67,5 @@ else void cachedSplashArt().then((splashArt) => {
   )
 
 })
+}
 

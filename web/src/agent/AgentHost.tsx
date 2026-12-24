@@ -10,7 +10,8 @@ import { AI_SETTINGS_MESSAGES } from '../../shared/agent-ai'
 import { Ic,Spinner } from '../SketchIcon'
 import { AgentController,type AgentUiState } from './controller'
 import { AGENT_CONTEXT_EVENT,AGENT_OPEN_EVENT,goFromAgent } from './navigation'
-import { activeCompact,JOB_LABELS,phoneDevice,shouldSend,validAnime,viewportPlacement,fallbackChoices,type AnimeContext } from './model'
+import { activeCompact,JOB_LABELS,shouldSend,validAnime,fallbackChoices,type AnimeContext } from './model'
+import { useViewport } from './viewport'
 import { AgentAttachStrip,AgentImageButton,AgentLightbox,AgentShots,MessageCard,lightboxKey,type LightboxState } from './AgentCards'
 import { imageFiles } from './images'
 import { AgentActivity,agentActivity } from './AgentActivity'
@@ -20,21 +21,10 @@ import './agent.css'
 // 550×500 图集只展示顶部正面头像（x=180, y=0, 190×190），不新增位图。
 export function AgentAvatar():JSX.Element{return <span className="agent-avatar" aria-hidden="true"/>}
 type Section='chat'|'history'|'preferences'|'context'|'manage'
-function readViewport(){
-  const viewport=window.visualViewport,width=viewport?.width??window.innerWidth,height=viewport?.height??window.innerHeight,top=viewport?.offsetTop??0
-  const tabs=document.querySelector<HTMLElement>('.m-tabs'),rect=tabs?.getBoundingClientRect()
-  // 平板沿用站内底部导航；浮层避开可见导航，不给主页面额外腾位置。
-  const bottomInset=tabs&&rect&&getComputedStyle(tabs).display!=='none'&&rect.bottom>=top+height-2&&rect.top<top+height?Math.max(0,top+height-Math.max(top,rect.top)):0
-  return{...viewportPlacement({width,height:height-bottomInset,left:viewport?.offsetLeft??0,top}),phone:phoneDevice(window.matchMedia('(pointer: coarse)').matches,window.screen.width,window.screen.height)}
-}
-function useViewport(){
-  const [value,setValue]=useState(readViewport)
-  useLayoutEffect(()=>{let frame=0;const update=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>setValue(readViewport()))};const viewport=window.visualViewport,mq=window.matchMedia('(pointer: coarse)');window.addEventListener('resize',update);viewport?.addEventListener('resize',update);viewport?.addEventListener('scroll',update);mq.addEventListener('change',update);update();return()=>{cancelAnimationFrame(frame);window.removeEventListener('resize',update);viewport?.removeEventListener('resize',update);viewport?.removeEventListener('scroll',update);mq.removeEventListener('change',update)}},[])
-  return value
-}
-export function AgentHost({userId,enabled,onLogin}:{userId:number|null|undefined;enabled:boolean;onLogin:()=>void}):JSX.Element|null{
-  const viewport=useViewport(),[open,setOpen]=useState(false),[context,setContext]=useState<{owner:number|null;anime:AnimeContext;seq:number}|null>(null)
+export function AgentHost({userId,enabled,onLogin,initialOpen,initialAnime,onMounted}:{userId:number|null|undefined;enabled:boolean;onLogin:()=>void;initialOpen?:boolean;initialAnime?:AnimeContext|null;onMounted?:()=>void}):JSX.Element|null{
+  const viewport=useViewport(),[open,setOpen]=useState(Boolean(initialOpen)),[context,setContext]=useState<{owner:number|null;anime:AnimeContext;seq:number}|null>(()=>initialAnime?{owner:userId??null,anime:initialAnime,seq:Date.now()}:null)
   const trigger=useRef<HTMLElement|null>(null),launcher=useRef<HTMLButtonElement>(null),pendingLogin=useRef(false)
+  useEffect(()=>{onMounted?.()},[])
   useEffect(()=>{document.documentElement.dataset.agentDevice=viewport.phone?'phone':'wide';return()=>{delete document.documentElement.dataset.agentDevice}},[viewport.phone])
   useEffect(()=>{const receive=(event:Event)=>{const value=(event as CustomEvent<unknown>).detail;if(!validAnime(value)||viewport.phone||!enabled)return;trigger.current=document.activeElement as HTMLElement;setContext({owner:userId??null,anime:value,seq:Date.now()});setOpen(true)};window.addEventListener(AGENT_CONTEXT_EVENT,receive);return()=>window.removeEventListener(AGENT_CONTEXT_EVENT,receive)},[userId,enabled,viewport.phone])
   useEffect(()=>{const receive=()=>{if(!enabled)return;trigger.current=document.activeElement as HTMLElement;setOpen(true)};window.addEventListener(AGENT_OPEN_EVENT,receive);return()=>window.removeEventListener(AGENT_OPEN_EVENT,receive)},[enabled])

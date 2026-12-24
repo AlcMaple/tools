@@ -2,6 +2,7 @@ import { ask } from '../ConfirmAction'
 // 客户确认需求页：免登录，不套 App 外壳。token 放在 hash 里，不进页面请求的日志和 Referer。
 // 客户侧只拿 scopeView，没有价格和小时
 import { useEffect, useMemo, useState } from 'react'
+import '../styles/order-judge.css'
 import { Ic, SketchSprite } from '../SketchIcon'
 import { Select } from '../Select'
 import { MAX_CUSTOM, blockedBy, customNodes, type ScopeEdge, flowLayers, recommendedPlan, scopeConflicts, type ScopeCustom, type ScopeNode, type ScopeView } from '../../shared/order-judge-scope'

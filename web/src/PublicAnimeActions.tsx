@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchCommunityAnime, fetchTracks, saveCommunityPlan, type CommunityActionSource } from './api'
 import { auth, useAuth } from './auth'
-import { requestAnimeWatch } from './FindAnime'
+import { requestAnimeWatch } from './findAnimeEvents'
 import { runTrackMutation } from './tracksSync'
 import { Ic } from './SketchIcon'
 import { externalWatchHref, useExternalWatch } from './externalWatch'

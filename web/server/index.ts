@@ -591,7 +591,7 @@ app.get('/api/calendar', async (c) => {
     const result = await getCalendar(force)
     // 边缘缓存 1 天、过期后 7 天内后台再验 —— 周期表一季度才变，对缓存极友好，
     // 也进一步减轻对 BGM 的请求压力。
-    c.header('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800')
+    c.header('Cache-Control', force ? 'no-store' : 'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800')
     return c.json({ ...result, data: calendarDownloads(result.data) })
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知错误'

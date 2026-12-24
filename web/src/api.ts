@@ -1,4 +1,5 @@
 import { fetchApi, readApi, RequestTransportError } from './request'
+import { cacheGet, cacheSet } from './dataCache'
 import type { DownloadPanelData, DownloadResults, DownloadSource, ManualDownloads } from '../shared/catalog-downloads'
 import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
 import type { AnimeOrder } from '../shared/anime-order'
@@ -204,13 +205,31 @@ export async function fetchCatalog(params: { q: string; locate?: string; year: n
   }, 12_000)
 }
 
+let calendarInflight: Promise<CalendarResult> | null = null
+
 export async function fetchCalendar(force = false): Promise<CalendarResult> {
-  const res = await fetch(`/api/calendar${force ? '?force=1' : ''}`)
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || `HTTP ${res.status}`)
-  }
-  return res.json() as Promise<CalendarResult>
+  if (!force && calendarInflight) return calendarInflight
+  const run = fetch(`/api/calendar${force ? '?force=1' : ''}`, force ? { cache: 'no-store' } : undefined)
+    .then(async (res) => {
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new Error(body.error || `HTTP ${res.status}`)
+      }
+      return res.json() as Promise<CalendarResult>
+    })
+  if (force) return run
+  calendarInflight = run.finally(() => {
+    if (calendarInflight === run) calendarInflight = null
+  })
+  return calendarInflight
+}
+
+const CALENDAR_PREFETCH_TTL = 7 * 24 * 60 * 60_000
+
+export function prefetchCalendar(): void {
+  const cached = cacheGet<CalendarResult>('calendar', CALENDAR_PREFETCH_TTL)
+  if (cached && Date.now() - cached.updatedAt < CALENDAR_PREFETCH_TTL) return
+  void fetchCalendar(false).then((result) => cacheSet('calendar', result), () => undefined)
 }
 
 export interface SeasonSummary {

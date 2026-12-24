@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type {
   OnlineSource,
   SourceBinding,
@@ -13,7 +13,10 @@ import { isRecentAir } from '../../shared/anime-age'
 import { useAuth } from '../auth'
 import { loadBindings, saveBindingsCache } from '../tracksSync'
 import { sourceEp, suggestEpOffset, watchEp } from './common'
-import { SourceBindPickerModal, SourceSearchModal, type PickerFlow, type SearchFlow } from './sourceModals'
+import type { PickerFlow, SearchFlow } from './sourceModals'
+
+const SourceBindPickerModal = lazy(async () => ({ default: (await import('./sourceModals')).SourceBindPickerModal }))
+const SourceSearchModal = lazy(async () => ({ default: (await import('./sourceModals')).SourceSearchModal }))
 
 // 「继续看 / 试看」的共用流程：源绑定表、片源定位、候选 / 搜索弹窗。
 // 我的追番和番剧周历都走这一份，请求预算、绑定缓存和弹窗行为才不会出现两套。
@@ -178,7 +181,7 @@ export function useSourceWatch(onError: (message: string) => void): {
   }
 
   const modals = (
-    <>
+    <Suspense fallback={null}>
       {pickerFlow && (
         <SourceBindPickerModal
           source={sourceById(pickerFlow.source)}
@@ -202,7 +205,7 @@ export function useSourceWatch(onError: (message: string) => void): {
           onClose={() => setSearchFlow(null)}
         />
       )}
-    </>
+    </Suspense>
   )
 
   return { bindings, locating, continueWatch, startSearch: setSearchFlow, modals }
