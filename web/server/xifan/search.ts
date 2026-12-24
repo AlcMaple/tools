@@ -18,7 +18,7 @@ export async function getXifanCaptcha(_uid: number): Promise<XifanCaptcha> {
 export async function verifyXifanCaptcha(_uid: number, _code: string): Promise<{ success: boolean }> {
   throw new Error('稀饭新版搜索不再使用图片验证码，请刷新页面')
 }
-export async function searchXifan(uid: number, keyword: string): Promise<XifanSearchResponse> {
-  const hits = await nextXifan(uid).search(keyword)
+export async function searchXifan(uid: number, keyword: string, signal?: AbortSignal): Promise<XifanSearchResponse> {
+  const hits = await nextXifan(uid).search(keyword, signal)
   return { needsCaptcha: false, data: hits.map(h => ({ xifanId: h.id, xifanName: h.title, cover: h.cover, episode: h.episode, year: h.year, area: h.area })) }
 }

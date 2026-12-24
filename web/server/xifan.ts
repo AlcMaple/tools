@@ -20,6 +20,7 @@ import type { Binding } from './xifan/bindings'
 import { playbackBindingsForUser, writePlaybackBindings } from './playback-bindings'
 import { getXifanCaptcha, searchXifan, verifyXifanCaptcha, XIFAN_SEARCH_MAX_LENGTH } from './xifan/search'
 import { getXifanAuthStatus, loginXifan, logoutXifan } from './xifan/account'
+import { XifanTimeout } from './xifan/next'
 import { XifanLocalRateLimitError, XifanUpstreamError } from './xifan/session'
 import { clearRateLimit, clientIp, getSession, rateLimited } from './auth'
 import { db } from './db'
@@ -51,9 +52,14 @@ function upstreamFailure(c: Context, error: unknown, fallback: string): Response
     c.header('Retry-After', String(error.retryAfterSec))
     return c.json({ error: message }, 429)
   }
+  if (error instanceof XifanTimeout) {
+    return c.json({ error: message, code: 'XIFAN_' + error.stage + '_TIMEOUT' }, 504)
+  }
   if (error instanceof NextError) {
     if (error.retryAfter !== null) c.header('Retry-After', String(error.retryAfter))
-    return c.json({ error: message, code: error.code, upstreamStatus: error.status }, error.status === 429 || error.code === 'rate_limited' ? 429 : 502)
+    const status = error.status === 429 || error.code === 'rate_limited' ? 429
+      : error.status === 504 ? 504 : 502
+    return c.json({ error: message, code: error.code, upstreamStatus: error.status }, status)
   }
   if (error instanceof XifanUpstreamError) {
     c.header('X-Upstream-Status', String(error.status))
@@ -184,8 +190,9 @@ xifan.post('/search', async (c) => {
   }
   try {
     c.header('Cache-Control', 'no-store')
-    return c.json(await searchXifan(session.uid, keyword))
+    return c.json(await searchXifan(session.uid, keyword, c.req.raw.signal))
   } catch (e) {
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
     return upstreamFailure(c, e, '稀饭搜索失败')
   }
 })

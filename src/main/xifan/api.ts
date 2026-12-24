@@ -4,13 +4,35 @@ import { netRequest } from '../shared/net-request'
 import { DESKTOP_USER_AGENT } from '../shared/download-types'
 import { RateLimiter } from '../shared/rate-limit'
 import { parseRetryAfter } from '../shared/http-client'
-import { NextClient, NextError, NEXT_ORIGIN, nextAnimeId, parseNextAuth } from '../../../web/shared/xifan-next'
+import { NextClient, NextEndpointPool, NextError, NEXT_ORIGIN, nextAnimeId, parseEndpointTxt, parseNextAuth } from '../../../web/shared/xifan-next'
 import { xifanPlaybackRequests as playbackRequests } from './playback-state'
 import { PlaybackCooldownError } from './playback-requests'
 
 const authStore = new JsonStore<string>('xifan-next-auth.json', value => typeof value === 'string' ? value : '')
 const limiter = new RateLimiter({ minGapMs: 400, jitterMs: 200, name: 'xifan-next' })
 let accountChanges = 0
+
+async function discoverEndpoints(txtNames: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  for (const name of txtNames) {
+    if (signal?.aborted) break
+    try {
+      const res = await netRequest(`https://dns.alidns.com/resolve?name=${encodeURIComponent(name)}&type=TXT`, {
+        method: 'GET',
+        headers: { Accept: 'application/dns-json' },
+        signal,
+        timeoutMs: 3_000,
+        maxBytes: 64 * 1024,
+        redirect: 'manual',
+      })
+      if (res.status !== 200) continue
+      const origins = parseEndpointTxt(JSON.parse(res.body.toString('utf8')))
+      if (origins.length > 0) return origins
+    } catch {
+      if (signal?.aborted) break
+    }
+  }
+  return []
+}
 
 const client = new NextClient(async (url, method, headers, body, signal) => {
   const path = new URL(url).pathname
@@ -31,7 +53,7 @@ const client = new NextClient(async (url, method, headers, body, signal) => {
   if (!auth) { authStore.set(''); return }
   if (!safeStorage.isEncryptionAvailable()) throw new Error('系统凭据存储暂不可用，登录信息未保存')
   authStore.set(safeStorage.encryptString(JSON.stringify(auth)).toString('base64'))
-})
+}, { pool: new NextEndpointPool({ discover: discoverEndpoints }) })
 
 export interface XifanSearchResult {
   title: string

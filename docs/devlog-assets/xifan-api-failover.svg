@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1040" viewBox="0 0 1080 1040" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+  <defs>
+    <marker id="arr-gray" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0 0 L7 3 L0 6 Z" fill="#6d686b"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="1078" height="1038" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+
+  <text x="32" y="38" font-size="19" font-weight="700" fill="#282529">稀饭多节点容灾：主接口卡住时，搜索与播放怎么切走</text>
+  <text x="32" y="61" font-size="12.5" fill="#756f73">结论先行：正常仍走主节点、约百毫秒出结果；只有主节点卡住或连不上时，6 秒后自动切备用节点，不再硬等 20 秒报错</text>
+
+  <!-- ============ 区块 1：为什么源站能搜到，小站却超时 ============ -->
+  <rect x="32" y="82" width="1016" height="190" rx="12" fill="#ffffff" stroke="#cfc7cb"/>
+  <text x="52" y="108" font-size="14" font-weight="700" fill="#353136">一、为什么稀饭源站能搜到，小站却报「稀饭请求超时」？</text>
+
+  <rect x="52" y="122" width="306" height="92" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+  <text x="205" y="144" text-anchor="middle" font-size="12.5" font-weight="700" fill="#96434f">① 主节点间歇挂起，旧代码只认它</text>
+  <text x="66" y="165" font-size="11" fill="#8a5a62">12 月 22 日 21:43 / 21:47 两次搜索卡满 20 秒</text>
+  <text x="66" y="184" font-size="11" fill="#8a5a62">12 月 21 日 23:00 播放签发同样卡满 20 秒</text>
+  <text x="66" y="203" font-size="11" fill="#8a5a62">此前写死单连主入口，挂起只能傻等到超时</text>
+
+  <path d="M361 168 H383" stroke="#6d686b" stroke-width="1.6" marker-end="url(#arr-gray)"/>
+
+  <rect x="387" y="122" width="306" height="92" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+  <text x="540" y="144" text-anchor="middle" font-size="12.5" font-weight="700" fill="#36566d">② 稀饭官站早已切多节点容灾</text>
+  <text x="401" y="165" font-size="11" fill="#4d6575">2026-12-18 官站新版内置多套备用数据入口</text>
+  <text x="401" y="184" font-size="11" fill="#4d6575">超时 1 分钟后手机直开官站秒出 5 条结果</text>
+  <text x="401" y="203" font-size="11" fill="#4d6575">靠的是官站自动切备用入口，搜索接口未下线</text>
+
+  <path d="M696 168 H718" stroke="#6d686b" stroke-width="1.6" marker-end="url(#arr-gray)"/>
+
+  <rect x="722" y="122" width="306" height="92" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+  <text x="875" y="144" text-anchor="middle" font-size="12.5" font-weight="700" fill="#316247">③ 服务器实测各节点现状</text>
+  <text x="736" y="165" font-size="11" fill="#456b54">主节点恢复后：搜索 49~189 毫秒</text>
+  <text x="736" y="184" font-size="11" fill="#456b54">阿里云备用节点：搜索 1.48 秒、签发 518 毫秒</text>
+  <text x="736" y="203" font-size="11" fill="#456b54">另两个备用节点证书已于 12 月 22 日晚过期</text>
+
+  <rect x="52" y="226" width="976" height="34" rx="8" fill="#fff8e8" stroke="#d9bd85"/>
+  <text x="68" y="247" font-size="11.5" fill="#7a6234">排序策略：把证书有效、实测可用的备用节点紧排在主节点之后，主节点卡住时一步切通，不再先撞两个过期证书（保留它们以防官站续签后复用）</text>
+
+  <!-- ============ 区块 2：用户看到的 vs 背后在做的 ============ -->
+  <rect x="32" y="288" width="1016" height="314" rx="12" fill="#ffffff" stroke="#cfc7cb"/>
+  <text x="52" y="314" font-size="14" font-weight="700" fill="#353136">二、现在搜索与播放会经历什么：用户看到的 vs 背后在做的</text>
+
+  <text x="52" y="378" font-size="11.5" font-weight="700" fill="#8a7f88">用户看到的</text>
+  <text x="52" y="518" font-size="11.5" font-weight="700" fill="#8a7f88">背后在做的</text>
+  <line x1="138" y1="328" x2="138" y2="586" stroke="#e2dcdf" stroke-width="1"/>
+
+  <!-- 时间轴 -->
+  <line x1="158" y1="432" x2="1028" y2="432" stroke="#cfc7cb" stroke-width="1.5"/>
+  <text x="164" y="449" font-size="10.5" fill="#8a7f88">常态（多数时候）</text>
+  <text x="460" y="449" font-size="10.5" fill="#8a7f88">主节点卡住满 6 秒</text>
+  <text x="756" y="449" font-size="10.5" fill="#8a7f88">接下来 5 分钟内</text>
+
+  <!-- 用户层 -->
+  <rect x="158" y="332" width="278" height="86" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+  <text x="297" y="354" text-anchor="middle" font-size="12.5" font-weight="700" fill="#316247">秒出结果，无任何变化</text>
+  <text x="172" y="374" font-size="11" fill="#456b54">立刻列出结果，附「全 12 集 · 2022 · 完结旧番」</text>
+  <text x="172" y="392" font-size="11" fill="#456b54">点选条目直接进入播放，全程无感</text>
+  <text x="172" y="410" font-size="11" fill="#456b54">不会弹出任何切换或等待提示</text>
+
+  <rect x="454" y="332" width="278" height="86" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+  <text x="593" y="354" text-anchor="middle" font-size="12.5" font-weight="700" fill="#7a6234">搜索多转几秒，照常出结果</text>
+  <text x="468" y="374" font-size="11" fill="#7a6234">弹窗保持显示「正在搜索稀饭」</text>
+  <text x="468" y="392" font-size="11" fill="#7a6234">约 6~7 秒后正常列出全部匹配作品</text>
+  <text x="468" y="410" font-size="11" fill="#7a6234">不再硬等 20 秒后报错「稀饭请求超时」</text>
+
+  <rect x="750" y="332" width="278" height="86" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+  <text x="889" y="354" text-anchor="middle" font-size="12.5" font-weight="700" fill="#316247">后续搜索和开播直接顺畅</text>
+  <text x="764" y="374" font-size="11" fill="#456b54">点搜索结果开播，直接取到播放地址</text>
+  <text x="764" y="392" font-size="11" fill="#456b54">其他用户同时搜索也不必再等 6 秒</text>
+  <text x="764" y="410" font-size="11" fill="#456b54">主节点恢复后会自动切回更快的线路</text>
+
+  <!-- 底层 -->
+  <rect x="158" y="460" width="278" height="124" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+  <text x="297" y="482" text-anchor="middle" font-size="12.5" font-weight="700" fill="#36566d">直连主节点，零额外开销</text>
+  <text x="172" y="503" font-size="11" fill="#4d6575">· 只发 1 次请求，实测约 49~189 毫秒</text>
+  <text x="172" y="522" font-size="11" fill="#4d6575">· 不发额外健康探针，不消耗源站配额</text>
+  <text x="172" y="541" font-size="11" fill="#4d6575">· 每主机各自间隔 1 秒，不同节点互不拖慢</text>
+  <text x="172" y="560" font-size="11" fill="#4d6575">· 网页服务端与桌面端共用同一套节点策略</text>
+
+  <rect x="454" y="460" width="278" height="124" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+  <text x="593" y="482" text-anchor="middle" font-size="12.5" font-weight="700" fill="#36566d">6 秒放弃卡死连接，切走并记冷却</text>
+  <text x="468" y="503" font-size="11" fill="#4d6575">· 仅无响应（超时 / 断连 / 证书错）触发切换</text>
+  <text x="468" y="522" font-size="11" fill="#4d6575">· 换到新主机零排队延迟，立刻发出搜索</text>
+  <text x="468" y="541" font-size="11" fill="#4d6575">· 主节点记入 5 分钟冷却，避免连续撞墙</text>
+  <text x="468" y="560" font-size="11" fill="#4d6575">· 整轮切换受 20 秒总预算约束，不无限拖长</text>
+
+  <rect x="750" y="460" width="278" height="124" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+  <text x="889" y="482" text-anchor="middle" font-size="12.5" font-weight="700" fill="#36566d">全站共享状态，到期自然回切</text>
+  <text x="764" y="503" font-size="11" fill="#4d6575">· 网页版所有账号共享同一份节点健康状态</text>
+  <text x="764" y="522" font-size="11" fill="#4d6575">· 冷却期内搜索与播放签发直接命中备用节点</text>
+  <text x="764" y="541" font-size="11" fill="#4d6575">· 5 分钟后由下一次真实请求顺带试探主节点</text>
+  <text x="764" y="560" font-size="11" fill="#4d6575">· 不做定时后台探测，不制造多余请求</text>
+
+  <!-- ============ 区块 3：异常与边界怎么收口 ============ -->
+  <rect x="32" y="618" width="1016" height="172" rx="12" fill="#ffffff" stroke="#cfc7cb"/>
+  <text x="52" y="644" font-size="14" font-weight="700" fill="#353136">三、异常与边界怎么收口</text>
+
+  <rect x="52" y="658" width="306" height="114" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+  <text x="205" y="680" text-anchor="middle" font-size="12.5" font-weight="700" fill="#36566d">① 全部内置节点都连不上</text>
+  <text x="66" y="701" font-size="11" fill="#4d6575">· 按需查一次官站公开节点清单（10 分钟冷却）</text>
+  <text x="66" y="720" font-size="11" fill="#4d6575">· 发现新地址立刻补试，跟上官站换域名</text>
+  <text x="66" y="739" font-size="11" fill="#4d6575">· 白名单锁死只认稀饭三个根域名的 HTTPS</text>
+  <text x="66" y="758" font-size="11" fill="#4d6575">· 拒绝陌生域名，避免把账号凭据发往外部</text>
+
+  <rect x="387" y="658" width="306" height="114" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+  <text x="540" y="680" text-anchor="middle" font-size="12.5" font-weight="700" fill="#96434f">② 全部超时或中途取消</text>
+  <text x="401" y="701" font-size="11" fill="#8a5a62">· 全节点耗尽 20 秒 → 明确报「稀饭搜索超时」</text>
+  <text x="401" y="720" font-size="11" fill="#8a5a62">· 界面保留「再试一次」，由用户决定何时重搜</text>
+  <text x="401" y="739" font-size="11" fill="#8a5a62">· 关弹窗或改词重搜 → 立刻打断排队和连接</text>
+  <text x="401" y="758" font-size="11" fill="#8a5a62">· 作废请求不再白占名额，也不记录误报错</text>
+
+  <rect x="722" y="658" width="306" height="114" rx="9" fill="#f4f2f5" stroke="#c3bcc6"/>
+  <text x="875" y="680" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4a4450">③ 搜索词太泛（超过 1000 条）</text>
+  <text x="736" y="701" font-size="11" fill="#6a6470">· 实测搜单字「的」会命中 2884 条作品</text>
+  <text x="736" y="720" font-size="11" fill="#6a6470">· 旧逻辑会翻满 20 页等约 24 秒才全部丢弃</text>
+  <text x="736" y="739" font-size="11" fill="#6a6470">· 现在第 1 页见总数超限立即收口，只发 1 次</text>
+  <text x="736" y="758" font-size="11" fill="#6a6470">· 提示「稀饭搜索结果过多，请缩小搜索范围」</text>
+
+  <!-- ============ 区块 4：两个反直觉的设计 ============ -->
+  <rect x="32" y="806" width="1016" height="178" rx="12" fill="#ffffff" stroke="#cfc7cb"/>
+  <text x="52" y="832" font-size="14" font-weight="700" fill="#353136">四、两个容易被改错的反直觉设计</text>
+
+  <rect x="52" y="846" width="478" height="120" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+  <text x="291" y="869" text-anchor="middle" font-size="12.5" font-weight="700" fill="#96434f">为什么 429 限流或 5xx 报错不切备用节点重搜？</text>
+  <text x="68" y="892" font-size="11" fill="#8a5a62">① 收到 HTTP 4xx / 5xx 说明入口本身可达，是源站限流或业务异常</text>
+  <text x="68" y="911" font-size="11" fill="#8a5a62">② 所有备用节点背后连着同一套稀饭后端，换入口重打会放大限流</text>
+  <text x="68" y="930" font-size="11" fill="#8a5a62">③ 因此只有「彻底没响应」（超时 / 断连 / 证书错）才允许切节点</text>
+  <text x="68" y="951" font-size="11" font-weight="700" fill="#96434f">任何 HTTP 错误状态码一律 0 次自动重试，原样把原因透出给用户</text>
+
+  <rect x="550" y="846" width="478" height="120" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+  <text x="789" y="869" text-anchor="middle" font-size="12.5" font-weight="700" fill="#96434f">为什么播放签发、登录、刷新令牌不在单次内自动切换？</text>
+  <text x="566" y="892" font-size="11" fill="#8a5a62">① 播放签发受源站频控限制，刷新令牌用一次即轮换，暗中重发有风险</text>
+  <text x="566" y="911" font-size="11" fill="#8a5a62">② 这类接口单次严格只发 1 笔，失败后绝不背着用户自动补发第二笔</text>
+  <text x="566" y="930" font-size="11" fill="#8a5a62">③ 但传输失败或超时后，会立刻把该节点记入 5 分钟冷却</text>
+  <text x="566" y="951" font-size="11" font-weight="700" fill="#96434f">用户点一次「重试」，下一次请求就会直接走健康的备用节点</text>
+
+  <text x="32" y="1014" font-size="11.5" fill="#4a4450">常见情况：主节点正常时只发 1 次请求、实测 49~189 毫秒返回，用户不会看到任何变化 · 仅在主节点失联或卡顿的少数时段自动启用备用通道</text>
+</svg>
