@@ -16,12 +16,123 @@ type Variant = {
   reload?: boolean
   previewTried?: boolean
 }
-type Entry = { variants: Variant[]; listeners: Set<() => void>; controller: AbortController; failed: boolean }
+type ViewMeta = { role: Role; el: HTMLElement | null }
+type Entry = { variants: Variant[]; listeners: Set<() => void>; views: Map<() => void, ViewMeta>; controller: AbortController; failed: boolean }
 const entries = new Map<string, Entry>()
 const reports = new Set<string>()
 let windowStart = Date.now()
 let repairs = 0
 const waiting: (() => void)[] = []
+
+const MAX_NORMAL_CONCURRENT = 6
+let normalRunning = 0
+let flushScheduled = false
+interface NormalWaiter {
+  score: () => number
+  wake: (acquired: boolean) => void
+  signal: AbortSignal
+  onAbort: () => void
+}
+const normalWaiting: NormalWaiter[] = []
+
+function rolePriority(meta: ViewMeta): number {
+  if (meta.role === 'preview' || meta.role === 'edit') return -1_000_000
+  if (meta.role === 'fan') return 1_000_000
+  const el = meta.el
+  if (!el || !el.isConnected) return 50_000
+  const rect = el.getBoundingClientRect()
+  if (rect.width === 0 && rect.height === 0) return 50_000
+  const vh = window.innerHeight || 900
+  if (rect.bottom > 0 && rect.top < vh) return Math.max(0, Math.round(rect.top))
+  if (rect.top >= vh) return 10_000 + Math.round(rect.top - vh)
+  return 20_000 + Math.round(-rect.bottom)
+}
+
+const observedCards = new Map<Element, () => void>()
+let cardObserver: IntersectionObserver | undefined
+
+function getCardObserver(): IntersectionObserver {
+  cardObserver ??= new IntersectionObserver((rows) => {
+    for (const row of rows) {
+      if (!row.isIntersecting) continue
+      const trigger = observedCards.get(row.target)
+      if (!trigger) continue
+      observedCards.delete(row.target)
+      cardObserver?.unobserve(row.target)
+      trigger()
+    }
+  }, { rootMargin: '400px' })
+  return cardObserver
+}
+
+function nearViewport(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  const vh = window.innerHeight || 900
+  const vw = window.innerWidth || 1440
+  return rect.bottom > -400 && rect.top < vh + 400 && rect.right > 0 && rect.left < vw
+}
+
+function entryPriority(entry: Entry, fallbackRole: Role): number {
+  if (!entry.views.size) return fallbackRole === 'preview' || fallbackRole === 'edit' ? -1_000_000 : 900_000
+  let best = Infinity
+  for (const meta of entry.views.values()) {
+    const score = rolePriority(meta)
+    if (score < best) best = score
+  }
+  return best
+}
+
+function flushNormal(): void {
+  flushScheduled = false
+  while (normalRunning < MAX_NORMAL_CONCURRENT && normalWaiting.length > 0) {
+    let bestIdx = -1
+    let bestScore = Infinity
+    for (let i = 0; i < normalWaiting.length; i++) {
+      const item = normalWaiting[i]
+      if (item.signal.aborted) {
+        normalWaiting.splice(i, 1)
+        i--
+        item.signal.removeEventListener('abort', item.onAbort)
+        item.wake(false)
+        continue
+      }
+      const s = item.score()
+      if (s < bestScore) { bestScore = s; bestIdx = i }
+    }
+    if (bestIdx === -1) break
+    const next = normalWaiting.splice(bestIdx, 1)[0]
+    next.signal.removeEventListener('abort', next.onAbort)
+    normalRunning++
+    next.wake(true)
+  }
+}
+
+function scheduleNormalFlush(): void {
+  if (flushScheduled) return
+  flushScheduled = true
+  queueMicrotask(flushNormal)
+}
+
+function acquireNormal(signal: AbortSignal, score: () => number): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      const idx = normalWaiting.indexOf(waiter)
+      if (idx !== -1) normalWaiting.splice(idx, 1)
+      resolve(false)
+    }
+    const waiter: NormalWaiter = { score, wake: resolve, signal, onAbort }
+    signal.addEventListener('abort', onAbort, { once: true })
+    normalWaiting.push(waiter)
+    scheduleNormalFlush()
+  })
+}
+
+function releaseNormal(): void {
+  normalRunning--
+  flushNormal()
+}
 
 function report(props: Props, stage: string, status: number, cache: string, recovered: boolean) {
   const source = props.raw.includes('/cover-file') ? 'file' : 'bgm'
@@ -43,9 +154,15 @@ function notify(entry: Entry) {
 
 async function request(entry: Entry, variant: Variant, props: Props, repair: boolean, reload = false) {
   const signal = entry.controller.signal
+  let normalAcquired = false
+  let repairAcquired = false
   if (repair) {
     if (repairs >= 2) await new Promise<void>(resolve => waiting.push(resolve))
     repairs++
+    repairAcquired = true
+  } else {
+    normalAcquired = await acquireNormal(signal, () => entryPriority(entry, props.role))
+    if (!normalAcquired || signal.aborted) return
   }
   const deadline = new AbortController()
   const cancel = () => deadline.abort()
@@ -54,10 +171,14 @@ async function request(entry: Entry, variant: Variant, props: Props, repair: boo
   let status = 0, cache = 'unknown', stage = 'transport'
   try {
     if (signal.aborted) return
+    const headers: Record<string, string> = {
+      Accept: 'image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8',
+    }
+    if (reload) headers['X-Cover-Repair'] = '1'
     const res = await fetch(variant.url, {
       signal: deadline.signal,
       redirect: 'error', cache: reload ? 'reload' : 'default',
-      headers: reload ? { 'X-Cover-Repair': '1' } : {},
+      headers,
     })
     status = res.status
     cache = res.headers.get('X-Cover-Cache') === 'hit' ? 'sw' : reload ? 'reload' : 'unknown'
@@ -99,7 +220,8 @@ async function request(entry: Entry, variant: Variant, props: Props, repair: boo
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', cancel)
-    if (repair) { repairs--; waiting.shift()?.() }
+    if (repairAcquired) { repairs--; waiting.shift()?.() }
+    if (normalAcquired) releaseNormal()
   }
 }
 
@@ -169,7 +291,7 @@ function CoverView(props: Props & { resource: string }) {
       const original = url.replace(/^\/api\/cover\/r\/\d{2,4}\/(?=pic\/cover\/l\/)/, '/api/cover/')
       const entry: Entry = entries.get(resource) ?? {
         variants: [...new Set([url, original])].map(url => ({ url })),
-        listeners: new Set(), controller: new AbortController(), failed: false,
+        listeners: new Set(), views: new Map(), controller: new AbortController(), failed: false,
       }
       entries.delete(resource)
       entries.set(resource, entry)
@@ -201,6 +323,7 @@ function CoverView(props: Props & { resource: string }) {
         }
       }
       entry.listeners.add(update)
+      entry.views.set(update, { role, el: root.current })
       window.addEventListener('online', online)
       if (navigator.onLine) online()
       update()
@@ -210,6 +333,7 @@ function CoverView(props: Props & { resource: string }) {
         retry.current = undefined
         window.removeEventListener('online', online)
         entry.listeners.delete(update)
+        entry.views.delete(update)
         queueMicrotask(() => {
           if (entry.listeners.size || entries.get(resource) !== entry) return
           if (entry.variants.some(v => v.job) || url.startsWith('/api/catalog/') && entry.variants.some(v => v.blob)) {
@@ -220,12 +344,24 @@ function CoverView(props: Props & { resource: string }) {
         })
       }
     }
-    if (role !== 'card' || !window.IntersectionObserver) { begin(); return () => release?.() }
-    const observer = new IntersectionObserver(rows => {
-      if (rows.some(row => row.isIntersecting)) { observer.disconnect(); begin() }
-    }, { rootMargin: '400px' })
-    observer.observe(root.current!)
-    return () => { disposed = true; observer.disconnect(); release?.() }
+    const target = root.current
+    if (role === 'fan') {
+      const raf = requestAnimationFrame(() => begin())
+      return () => { disposed = true; cancelAnimationFrame(raf); release?.() }
+    }
+    if (role !== 'card' || !window.IntersectionObserver || !target || nearViewport(target)) {
+      begin()
+      return () => release?.()
+    }
+    const observer = getCardObserver()
+    observedCards.set(target, begin)
+    observer.observe(target)
+    return () => {
+      disposed = true
+      observedCards.delete(target)
+      observer.unobserve(target)
+      release?.()
+    }
   }, [resource, role])
   if (role === 'fan') return <img src={view.src} alt="" style={{ visibility: view.src ? 'visible' : 'hidden' }} draggable={false} />
   if (role === 'preview') return view.src ? <img src={view.src} alt={title} /> : view.error

@@ -23,7 +23,7 @@ import {
 
 // ── 卡片（手帐内页行卡） ───────────────────────────────────────────────────────
 export function TrackCard({
-  t, ranking,
+  t, priority, ranking,
   ownerId,
   tagChoices = [],
   isToday,
@@ -43,6 +43,7 @@ export function TrackCard({
   posterBusy,
 }: {
   t: Track
+  priority?: boolean
   ranking?: string
   ownerId: number | undefined
   tagChoices?: readonly string[]
@@ -113,7 +114,7 @@ export function TrackCard({
       {considering && <WearLayer />}
       <div className="trk-cover" onClick={onEdit} title="想改封面的话，戳我一下…" style={{ cursor: 'pointer', position: 'relative' }}>
         {cover.src ? (
-          <img className="cover-img" alt={title} loading="lazy" decoding="async" {...cover} />
+          <img className="cover-img" alt={title} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : undefined} decoding="async" {...cover} />
         ) : (
           <div className="cover-ph">☆</div>
         )}

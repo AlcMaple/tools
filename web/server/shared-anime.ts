@@ -96,8 +96,9 @@ export function sharedAnimeCoverUrl(id: number): string {
   return row ? `/api/catalog/${id}/cover-file?v=${row.revision}` : ''
 }
 
-export function readSharedAnimeCover(id: number, adult: boolean, ifNoneMatch = ''): StoredSharedAnimeCover | undefined {
-  return getCover.get(ifNoneMatch, id, Number(adult)) as StoredSharedAnimeCover | undefined
+export function readSharedAnimeCover(id: number, adult: boolean, ifNoneMatch = '', preferWebp = false): StoredSharedAnimeCover | undefined {
+  const tag = ifNoneMatch && preferWebp ? ifNoneMatch.replace(/^"([^"]+)-w"$/, '"$1"') : ifNoneMatch
+  return getCover.get(tag, id, Number(adult)) as StoredSharedAnimeCover | undefined
 }
 
 export function sharedAnimeData(row: SharedAnimeRow): SharedAnime {

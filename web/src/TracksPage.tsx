@@ -638,7 +638,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
         <TrackTimeline tracks={filtered} onOpen={setEditing} />
       ) : (
         <div className={view === 'list' ? 'trk-list' : 'trk-grid'}>
-          {filtered.slice(0, visibleCount).map((t) => {
+          {filtered.slice(0, visibleCount).map((t, index) => {
             const card = mainStoryTrack(t)
             const ranking = isAnimeOrder(sort) ? orderLabel(sort, t.airDate, t.score, t.votes) : undefined
             const bound: Partial<Record<SourceId, SourceBinding>> = {}
@@ -674,6 +674,7 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 ownerId={user?.id}
                 tagChoices={reusableTags}
                 t={card}
+                priority={index < 6}
                 ranking={ranking}
                 isToday={todayIds.has(t.bgmId)}
                 bound={bound}

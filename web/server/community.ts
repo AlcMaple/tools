@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { db } from './db'
 import { getCatalogItem } from './bgm/catalog'
+import { getDerivedCoverThumb, wantsOriginalCover } from './bgm/cover-webp'
 import { coversDir } from './data-dir'
 import { bindingsFor as girigiriBindingsFor } from './girigiri/bindings'
 import { bindingsFor as xifanBindingsFor } from './xifan/bindings'
@@ -497,8 +498,10 @@ community.get('/:username/:bgmId/cover-file', async (c) => {
   }
   try {
     const bytes = await readFile(join(coversDir, `${user.id}_${bgmId}`))
-    c.header('Content-Type', row.cover_mime)
-    return c.body(bytes)
+    const served = wantsOriginalCover(c) ? { mime: row.cover_mime, bytes } : await getDerivedCoverThumb(bytes, row.cover_mime)
+    c.header('Vary', 'Accept')
+    c.header('Content-Type', served.mime)
+    return c.body(new Uint8Array(served.bytes))
   } catch {
     return c.json({ error: '公开封面不存在' }, 404)
   }

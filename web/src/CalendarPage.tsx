@@ -478,6 +478,7 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
       ) : <FilmRow label={`${day.label}在播番剧`} itemCount={day.items.length} vertical={vertical}>
         <DayFilm
           day={day}
+          today={day.id === todayId}
           canTrack={track.canTrack}
           tracked={track.tracked}
           onToggle={track.toggle}
@@ -720,6 +721,7 @@ function DayHead({ day, today }: { day: { id: number; label: string; items: Cale
 
 export function DayFilm({
   day,
+  today,
   canTrack,
   tracked,
   onToggle,
@@ -729,6 +731,7 @@ export function DayFilm({
   season,
 }: {
   day: { id: number; items: Airing[] }
+  today?: boolean
   canTrack: boolean
   tracked: Set<number>
   onToggle: (item: CalendarItem, weekday: number) => void
@@ -743,7 +746,7 @@ export function DayFilm({
   }
   return (
     <>
-      {day.items.map((item) => (
+      {day.items.map((item, index) => (
         <Poster
           key={item.id}
           item={item}
@@ -754,6 +757,7 @@ export function DayFilm({
           onToggle={onToggle}
           watch={watch}
           season={season}
+          eager={!!today && index < 6}
           coverExtra={user?.admin ? <Suspense fallback={null}><ExternalWatchEditButton bgmId={item.id} title={item.name_cn || item.name} season={season} onCover /></Suspense> : undefined}
         />
       ))}
@@ -799,6 +803,7 @@ export function Poster({
   located,
   broadcast,
   deferCover,
+  eager,
 }: {
   item: CalendarItem
   weekday: number
@@ -817,6 +822,7 @@ export function Poster({
   located?: boolean
   broadcast?: Airing
   deferCover?: boolean
+  eager?: boolean
 }): JSX.Element {
   const displayTitle = item.name_cn || item.name
   const previewTrigger = (content: JSX.Element) => (
@@ -827,7 +833,7 @@ export function Poster({
   const coverImage = !item.cover ? <div className="cover-ph">☆</div> : coverScope && onCoverPreview
     ? deferCover ? previewTrigger(<span className="catalog-art" data-state="loading" />)
       : <CatalogCover scope={coverScope} raw={item.cover} id={item.id} role="card" trigger={previewTrigger} />
-    : <img className="cover-img" src={coverUrl(item.cover)} alt={`${displayTitle} 封面`} loading="lazy" decoding="async" draggable={false} />
+    : <img className="cover-img" src={coverUrl(item.cover)} alt={`${displayTitle} 封面`} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : undefined} decoding="async" draggable={false} />
   const download = !item.downloadBlocked && <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
   const on = tracked
   const watchTrack = watch?.tracksById.get(item.id) ?? trialTrack(item)

@@ -29,7 +29,8 @@ import {
   type BgmCollectionAnime,
 } from './bgm/collections'
 import { fetchSubjectDetail, type SubjectDetail } from './bgm/detail'
-import { noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
+import { noteMetadataRateLimit, scheduleBgmMetadataRequest } from './bgm/cover-proxy'
+import { getDerivedCoverThumb, wantsOriginalCover } from './bgm/cover-webp'
 import {
   enrichSearchAddition,
   saveSearchAddition,
@@ -544,7 +545,7 @@ function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisi
       const recheck = oneStmt.get(uid, bgmId) as TrackRow | undefined
       if (!recheck || (!needsDetail(recheck) && !provisionalTitle)) return
       try {
-        const d = await scheduleBgmCoverRequest(() => fetchSubjectDetail(bgmId))
+        const d = await scheduleBgmMetadataRequest(() => fetchSubjectDetail(bgmId))
         if (isProtectedAnime(bgmId)) return
         const apply = db.transaction(() => {
           // 网络返回后必须重新读。等待期间 app 同步可能已经写入了更完整的数据，后台补全只填
@@ -611,7 +612,7 @@ function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisi
         })
         apply.immediate()
       } catch (error) {
-        if (error instanceof Error && /^HTTP 429\b/.test(error.message)) noteCoverRateLimit()
+        if (error instanceof Error && /^HTTP 429\b/.test(error.message)) noteMetadataRateLimit()
         console.warn(`[tracks] 补全条目 ${bgmId} 失败:`, error)
       }
     })()
@@ -1641,10 +1642,12 @@ tracks.get('/:bgmId/cover-file', async (c) => {
   if (!row || !row.cover_mime) return c.json({ error: '没有本地封面' }, 404)
   try {
     const bytes = await readFile(coverFilePath(uid, bgmId))
-    c.header('Content-Type', row.cover_mime)
+    const served = wantsOriginalCover(c) ? { mime: row.cover_mime, bytes } : await getDerivedCoverThumb(bytes, row.cover_mime)
+    c.header('Vary', 'Accept')
+    c.header('Content-Type', served.mime)
     const versioned = /^[a-f0-9]{32}$/.test(row.cover_revision) && c.req.query('v') === `${uid}-${row.cover_revision}`
     c.header('Cache-Control', versioned ? 'private, max-age=604800, immutable' : 'private, no-store')
-    return c.body(bytes)
+    return c.body(new Uint8Array(served.bytes))
   } catch {
     return c.json({ error: '封面文件丢失' }, 404)
   }

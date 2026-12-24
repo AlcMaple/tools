@@ -25,7 +25,7 @@ import { recordAdminAction } from '../admin-audit'
 import { commitCatalogFile } from '../catalog-file'
 import { dataDir } from '../data-dir'
 import { compareMetric, metric, type AnimeOrder } from '../../shared/anime-order'
-import { getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './cover-proxy'
+import { type CoverRequestPriority, getBgmCover, noteMetadataRateLimit, scheduleBgmMetadataRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
 import { publicAddress } from '../agent/external-runtime'
 import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeCoverUrl, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
@@ -764,8 +764,8 @@ export function warmCatalogSnapshot(): void {
 
 class RateLimited extends Error {}
 
-async function fetchSubjectCover(id: number): Promise<string> {
-  return scheduleBgmCoverRequest(async () => {
+async function fetchSubjectCover(id: number, priority: CoverRequestPriority = 'high'): Promise<string> {
+  return scheduleBgmMetadataRequest(async () => {
     const url = `https://api.bgm.tv/v0/subjects/${id}`
     let response: Response
     try {
@@ -779,7 +779,7 @@ async function fetchSubjectCover(id: number): Promise<string> {
     }
     noteBgmRequest(url, response.status)
     if (response.status === 429) {
-      noteCoverRateLimit()
+      noteMetadataRateLimit()
       await response.body?.cancel()
       throw new RateLimited('BGM HTTP 429')
     }
@@ -795,7 +795,7 @@ async function fetchSubjectCover(id: number): Promise<string> {
     if (pic.hostname !== 'lain.bgm.tv') return ''
     const m = pic.pathname.match(/\/pic\/.*/)
     return m && COVER_PATH_RE.test(m[0]) ? `/r/${COVER_WIDTH}${m[0]}` : ''
-  })
+  }, priority)
 }
 
 interface CoverState { status: 'ok' | 'none' | 'error'; path: string; checked_at: number }
@@ -846,10 +846,10 @@ async function backfillLoop(): Promise<void> {
       }
       const { id, prev } = due
       try {
-        const path = await fetchSubjectCover(id)
+        const path = await fetchSubjectCover(id, 'low')
         if (isProtectedAnime(id)) continue
         if (path) {
-          await getBgmCover(path)
+          await getBgmCover(path, 'low')
           if (isProtectedAnime(id)) continue
           saveCover.run(id, `https://lain.bgm.tv${path}`, 'ok', Date.now())
         } else if (prev?.status === 'ok') {

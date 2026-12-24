@@ -4,6 +4,7 @@ import { dataDir } from '../data-dir'
 import { fetchJson } from '../http'
 import { applySchedule } from './schedule'
 import { recordSeason, seasonKeyOf } from './calendar-history'
+import { getBgmCover } from './cover-proxy'
 
 const CALENDAR_URL = 'https://api.bgm.tv/calendar'
 
@@ -160,6 +161,36 @@ export async function getCalendar(force = false): Promise<CalendarResult> {
 
 let refresh: Promise<CalendarResult> | undefined
 
+let calendarWarming = false
+
+async function warmCalendarCovers(days: CalendarWeekday[]): Promise<void> {
+  if (calendarWarming || process.env.NODE_ENV === 'test' || process.env.CATALOG_COVER_BACKFILL === '0') return
+  calendarWarming = true
+  try {
+    const paths = new Set<string>()
+    for (const day of days) {
+      for (const item of day.items) {
+        try {
+          const url = new URL(item.cover)
+          if (url.hostname === 'lain.bgm.tv' && /^\/(?:r\/\d{2,4}\/)?pic\//.test(url.pathname)) {
+            paths.add(url.pathname.startsWith('/r/') ? url.pathname : `/r/400${url.pathname}`)
+          }
+        } catch { /* ignore invalid url */ }
+      }
+    }
+    for (const path of paths) {
+      try {
+        await getBgmCover(path, 'low')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/rate limited|queue full/.test(message)) break
+      }
+    }
+  } finally {
+    calendarWarming = false
+  }
+}
+
 async function refreshCalendar(): Promise<CalendarResult> {
   const raw = await fetchJson(CALENDAR_URL, { headers: BGM_HEADERS, timeoutMs: 10000 })
   const data = parseCalendar(raw)
@@ -185,6 +216,7 @@ async function refreshCalendar(): Promise<CalendarResult> {
     cache = { data, at, scheduleWarning }
     writeDisk(cache)
     recordSeason(data, cache.at)
+    void warmCalendarCovers(data)
     return { data, updatedAt: cache.at, scheduleWarning: cache.scheduleWarning, fromCache: false }
   }
   // BGM 返回空数组 —— 有旧缓存就退回旧的（不抛，是 BGM 那边的问题），否则抛

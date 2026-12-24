@@ -20,6 +20,10 @@ function isCacheableCover(request) {
     (/^\/api\/catalog\/\d+\/cover-file$/.test(url.pathname) && /^\d+$/.test(url.searchParams.get('v') || ''))
 }
 
+function acceptsWebp(acceptHeader) {
+  return /(?:^|[,\s])image\/webp(?=$|[;,\s])/i.test(acceptHeader || '')
+}
+
 function openCoverCache() {
   coverCachePromise ??= caches.open(CACHE_NAME).catch((error) => {
     coverCachePromise = null
@@ -35,7 +39,8 @@ function saveCover(cache, request, response) {
   pendingCovers++
   // 多张封面可同时返回。串行记入磁盘才能按实际写入顺序逐张淘汰，重复请求不占第二个名额
   coverWrites = coverWrites.then(async () => {
-    if (await cache.match(request)) return
+    const webp = acceptsWebp(request.headers.get('accept'))
+    if (await cache.match(request, webp ? { ignoreVary: true } : undefined)) return
     // MIME 和 200 不能证明图像可解码，验证在返回响应之后串行执行
     if (!self.createImageBitmap) return
     const bitmap = await createImageBitmap(await copy.clone().blob())
@@ -72,7 +77,10 @@ async function respondWithCachedCover(event) {
       await coverWrites
       await cache.delete(event.request)
     } else {
-      const cached = await cache.match(event.request)
+      let cached = await cache.match(event.request)
+      if (!cached && acceptsWebp(event.request.headers.get('accept'))) {
+        cached = await cache.match(event.request, { ignoreVary: true })
+      }
       if (cached) {
         const headers = new Headers(cached.headers)
         headers.set('X-Cover-Cache', 'hit')

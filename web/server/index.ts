@@ -18,7 +18,8 @@ import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText, cachedSubjectCoverPath } from './bgm/catalog'
 import { officialDownloadPages, configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
-import { CoverError, getBgmCover, noteCoverRateLimit, scheduleBgmCoverRequest } from './bgm/cover-proxy'
+import { CoverError, getBgmCover, noteMetadataRateLimit, scheduleBgmMetadataRequest } from './bgm/cover-proxy'
+import { getBgmCoverThumb, getDerivedCoverThumb, wantsOriginalCover } from './bgm/cover-webp'
 import { searchAnime, indexStatus, isRestrictedIndexedAnime } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
 import { searchOnline } from './bgm/search-online'
@@ -453,14 +454,21 @@ app.delete('/api/catalog/:id/cover', async (c) => {
 app.get('/api/catalog/:id/cover-file', async (c) => {
   const id = Number(c.req.param('id'))
   if (!isCatalogAnimeId(id)) return c.json({ error: 'bgmId 不合法' }, 400)
+  const rawOnly = wantsOriginalCover(c)
+  c.header('Vary', 'Accept')
   if (isSharedAnimeId(id)) {
     c.header('Cache-Control', 'private, no-cache')
-    const cover = readSharedAnimeCover(id, !!(await getSession(c)), c.req.header('If-None-Match'))
+    const cover = readSharedAnimeCover(id, !!(await getSession(c)), c.req.header('If-None-Match'), !rawOnly)
     if (!cover) return c.json({ error: '没有封面' }, 404)
-    c.header('ETag', `"${cover.revision}"`)
-    if (cover.bytes === null) return c.body(null, 304)
-    c.header('Content-Type', cover.mime)
-    return c.body(cover.bytes)
+    if (cover.bytes === null) {
+      c.header('ETag', c.req.header('If-None-Match') || `"${cover.revision}"`)
+      return c.body(null, 304)
+    }
+    const served = rawOnly ? { mime: cover.mime, bytes: cover.bytes } : await getDerivedCoverThumb(cover.bytes, cover.mime)
+    const converted = served.bytes !== cover.bytes
+    c.header('ETag', converted ? `"${cover.revision}-w"` : `"${cover.revision}"`)
+    c.header('Content-Type', served.mime)
+    return c.body(new Uint8Array(served.bytes))
   }
   const publicCover = isPublicIndexedAnime(id)
   if (!publicCover) {
@@ -480,9 +488,10 @@ app.get('/api/catalog/:id/cover-file', async (c) => {
     return c.json({ error: '封面来源暂时不可用' }, 502)
   }
   if (!cover) return c.json({ error: '没有封面' }, 404)
-  c.header('Content-Type', cover.mime)
+  const served = rawOnly ? { mime: cover.mime, bytes: cover.bytes } : await getDerivedCoverThumb(cover.bytes, cover.mime)
+  c.header('Content-Type', served.mime)
   if (publicCover) c.header('Cache-Control', c.req.query('v') === String(cover.updatedAt) ? 'public, max-age=2592000, immutable' : 'private, max-age=604800')
-  return c.body(new Uint8Array(cover.bytes))
+  return c.body(new Uint8Array(served.bytes))
 })
 
 app.get('/api/search', async (c) => {
@@ -651,7 +660,7 @@ app.get('/api/subject-cover/:id', async (c) => {
   if (cached && cached.at >= version && Date.now() - cached.at < 3600_000) return c.redirect(cached.path)
   let request = subjectCoverRequests.get(id)
   if (!request) {
-    request = scheduleBgmCoverRequest(async () => {
+    request = scheduleBgmMetadataRequest(async () => {
       const subjectUrl = `https://api.bgm.tv/v0/subjects/${id}`
       let response: Response
       try {
@@ -664,7 +673,7 @@ app.get('/api/subject-cover/:id', async (c) => {
         throw error
       }
       noteBgmRequest(subjectUrl, response.status)
-      if (response.status === 429) noteCoverRateLimit()
+      if (response.status === 429) noteMetadataRateLimit()
       if (!response.ok) {
         await response.body?.cancel()
         throw new Error(`BGM HTTP ${response.status}`)
@@ -695,7 +704,10 @@ app.get('/api/cover/*', async (c) => {
   const path = c.req.path.replace(/^\/api\/cover/, '')
   if (!COVER_PATH_RE.test(path)) return c.text('forbidden', 403)
   try {
-    const image = await getBgmCover(path)
+    const orig = await getBgmCover(path, 'high')
+    const thumb = path.startsWith('/r/')
+    if (thumb) c.header('Vary', 'Accept')
+    const image = thumb && !wantsOriginalCover(c) ? await getBgmCoverThumb(path, orig) : orig
     c.header('Content-Type', image.contentType)
     c.header('Cache-Control', 'public, max-age=2592000, immutable')
     return c.body(image.body)
