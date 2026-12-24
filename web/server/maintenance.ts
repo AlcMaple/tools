@@ -17,12 +17,18 @@ import { join } from 'node:path'
 import { isAdminUid } from './admin'
 import { SECURE, clientIp, getSession, rateLimited } from './auth'
 import { dataDir } from './data-dir'
+import { ONLINE_MAINTENANCE_ASSETS, renderMaintenancePage } from './maintenance-page'
 import { AUTH_SECRET } from './secrets'
 
 const flagFile = join(dataDir, 'MAINTENANCE')
 
-// 维护页上纱雾头像要用的那张图，必须放行；与 Toast、助手共用已裁好的单人头像。
-const FACE_PATH = '/assets/sagiri-avatar.webp'
+// 维护页自身引用的立绘与站点图标必须放行，避免维护期间图片裂图。
+const PUBLIC_ASSET_PATHS = new Set([
+  ONLINE_MAINTENANCE_ASSETS.artSrc,
+  ONLINE_MAINTENANCE_ASSETS.logoSrc,
+  ONLINE_MAINTENANCE_ASSETS.faviconHref,
+  '/favicon.ico',
+])
 
 // 与会话 cookie 同一套前缀规则：生产用 __Host- 强制 Secure + Path=/。
 const BYPASS_COOKIE = SECURE ? '__Host-mt_maint' : 'mt_maint'
@@ -66,46 +72,13 @@ async function allowed(c: Context, key: string): Promise<Response | boolean> {
 }
 
 const API_MESSAGE = '纱雾正在整理小站，请稍后再来'
+const PAGE = renderMaintenancePage()
 
-const PAGE = `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex">
-<title>维护中</title>
-<style>
-html,body{height:100%;margin:0}
-body{display:flex;align-items:center;justify-content:center;background-color:#fbf6ec;
-background-image:radial-gradient(#e6dcc4 1.2px,transparent 1.2px);background-size:22px 22px;color:#3e4350;
-font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif}
-.note{position:relative;box-sizing:border-box;width:min(340px,calc(100vw - 48px));padding:62px 28px 34px;
-background:#fffdf7;border:2px solid #3e4350;border-radius:18px 22px 16px 24px / 22px 16px 24px 18px;
-box-shadow:5px 6px 0 #ecd8d6;text-align:center;transform:rotate(-1.2deg)}
-.tape{position:absolute;top:-10px;right:-18px;width:76px;height:24px;background:rgba(214,79,122,.28);
-transform:rotate(38deg);border-left:2px dashed rgba(214,79,122,.45);border-right:2px dashed rgba(214,79,122,.45)}
-.face{position:absolute;top:-46px;left:50%;width:92px;height:92px;margin-left:-46px;border-radius:50%;
-border:2px solid #3e4350;background:#f4eddc url(/assets/sagiri-avatar.webp) no-repeat;
-background-size:cover;background-position:center;animation:bob 3.2s ease-in-out infinite}
-h1{margin:0 0 10px;font-size:21px;letter-spacing:1px;color:#1f7680}
-p{margin:0;font-size:14.5px;line-height:1.8;color:#6f7279}
-.dots{display:inline-block;margin-left:2px;letter-spacing:2px;color:#d64f7a}
-.dots i{font-style:normal;animation:blink 1.4s infinite}
-.dots i:nth-child(2){animation-delay:.2s}
-.dots i:nth-child(3){animation-delay:.4s}
-@keyframes bob{50%{transform:translateY(-4px)}}
-@keyframes blink{0%,60%,100%{opacity:.2}30%{opacity:1}}
-@media (prefers-reduced-motion:reduce){.face,.dots i{animation:none}}
-</style></head>
-<body><main class="note">
-<div class="tape"></div><div class="face"></div>
-<h1>纱雾正在整理小站</h1>
-<p>稍等一会儿再来看看吧<span class="dots"><i>.</i><i>.</i><i>.</i></span></p>
-</main></body></html>`
-
-/** `/api/health*` 放行，外部监控仍能看到进程是否存活。 */
+// /api/health* 放行，外部监控仍能看到进程是否存活。
 export function maintenanceMode(): MiddlewareHandler {
   return async (c, next) => {
     const key = readFlag()
-    if (key === null || c.req.path.startsWith('/api/health') || c.req.path === FACE_PATH) return next()
+    if (key === null || c.req.path.startsWith('/api/health') || PUBLIC_ASSET_PATHS.has(c.req.path)) return next()
     const pass = await allowed(c, key)
     if (pass instanceof Response) return pass
     if (pass) return next()
@@ -114,8 +87,8 @@ export function maintenanceMode(): MiddlewareHandler {
     if (c.req.path.startsWith('/api/')) {
       return c.json({ error: API_MESSAGE, code: 'MAINTENANCE' }, 503)
     }
-    // 维护页是自带内联样式的单文件，默认 CSP 的 style-src 'self' 会把它挡成白底裸文本。
-    c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'")
+    // 维护页自带内联样式与 SVG 纸噪点 data URI；默认 CSP 的 style-src 'self' 会挡成白底裸文本。
+    c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
     if (c.req.method === 'GET' && (c.req.header('accept') ?? '').includes('text/html')) {
       return c.html(PAGE, 503)
     }
