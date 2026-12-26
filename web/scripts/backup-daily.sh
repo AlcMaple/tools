@@ -15,6 +15,34 @@ SRC=/opt/mapletools-data/web.db
 STAMP="$(date +%Y%m%d-%H%M%S)"
 OUT="$DIR/mapletools-$STAMP.tar.gz"
 
+# 只交接固定枚举和数字，Web 进程没有备份目录权限，摘要失败不改变备份结果
+REPORT_DIR=/var/lib/mapletools-operations
+START=$(date +%s)
+STAGE=collect
+BYTES=0
+report() (
+  umask 077
+  install -d -o root -g mapletools -m 0750 "$REPORT_DIR" || exit 1
+  dest="$REPORT_DIR/backup.jsonl"
+  temp="$REPORT_DIR/.summary.tmp"
+  trap 'rm -f "$temp"' EXIT
+  repeats=1
+  keep=10
+  if [ -f "$dest" ]; then
+    last=$(tail -n 1 "$dest") || exit 1
+    if [[ "$1" == failed && "$last" == *\"stage\":\"$STAGE\",\"result\":\"failed\"* && "$last" =~ \"repeats\":([0-9]+) ]]; then
+      repeats=$(( BASH_REMATCH[1]+1 ))
+      keep=9
+    fi
+    tail -n 10 "$dest" | awk -v keep="$keep" 'length($0)<512 {a[NR]=$0} END {n=NR-(keep==9); for(i=n-8;i<=n;i++) if(i in a) print a[i]}' > "$temp" || exit 1
+  else
+    : > "$temp" || exit 1
+  fi
+  printf '{"at":%s000,"duration":%s,"stage":"%s","result":"%s","bytes":%s,"repeats":%s}\n' \
+    "$START" "$(( ($(date +%s)-START)*1000 ))" "$STAGE" "$1" "$BYTES" "$repeats" >> "$temp" || exit 1
+  chgrp mapletools "$temp" && chmod 0640 "$temp" && mv "$temp" "$dest"
+)
+
 exec >> "$LOG" 2>&1
 echo "== $(date -Is) 开始"
 
@@ -22,22 +50,29 @@ echo "== $(date -Is) 开始"
 # 会在某个凌晨 4 点之后毫无征兆地 500。
 finish() {
   code=$?
+  if [ "$code" -eq 0 ]; then STAGE=done; result=success; else result=failed; fi
+  report "$result" || echo "后台任务摘要写入失败"
   rm -f "$OUT.part"
   chown mapletools:mapletools "$SRC" "${SRC}-wal" "${SRC}-shm" 2>/dev/null || true
-  if [ "$code" -ne 0 ]; then echo "✗ 失败（退出码 $code）：今天没有产出新备份"; fi
+  if [ "$code" -ne 0 ]; then echo "✗ 失败（退出码 $code）：阶段 $STAGE"; fi
   exit "$code"
 }
 trap finish EXIT
 
 "$COLLECT" > "$OUT.part"
+STAGE=verify
 gzip -t "$OUT.part"
+BYTES=$(wc -c < "$OUT.part" | tr -d ' ') || BYTES=0
+STAGE=publish
 mv "$OUT.part" "$OUT"
 
+STAGE=cleanup
 # 保留 14 天。每份都是完整快照，删老的只是丢掉回滚到当时的能力，不丢当前数据。
 # 后面几个旧文件名是改成默认全备之前的格式，让它们自然过期，过期后可以删掉这几行。
 find "$DIR" -maxdepth 1 \( -name 'mapletools-*.tar.gz' -o -name 'web-*.db.gz' -o -name 'covers-*.tar.gz' \
   -o -name 'calendar-seasons-*.tar.gz' -o -name 'order-judge-*.tar.gz' -o -name 'catalog-covers-*.tar.gz' \) -mtime +14 -delete
 
 # 本机整机备份脚本读这个文件判断每日备份是否还活着
+STAGE=mark
 date +%s > "$DIR/LAST_OK.tmp" && mv "$DIR/LAST_OK.tmp" "$DIR/LAST_OK"
 echo "✓ $OUT（$(du -h "$OUT" | cut -f1)）"
