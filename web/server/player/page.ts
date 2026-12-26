@@ -343,6 +343,10 @@ ${PLAYBACK_BEACON}
     cacheWorker = new Worker('/media-cache-worker.js')
     cacheWorker.onmessage = function(e){
       var m = e.data
+      if (m.type === 'start' || m.type === 'complete' || m.type === 'failed'){
+        var role = nextStat && nextStat.hash === m.hash ? 'next' : thisStat && thisStat.hash === m.hash ? 'current' : null
+        if (role) lastCacheStep = role+'-'+m.type
+      }
       trackCache(m)
       if (m.type === 'log') slog(m.msg)
       else if (m.type === 'speed'){ noteSpeed(m.host, m.bps); if (cur && cur.localHash === m.hash) dlBps = m.bps }
@@ -1182,7 +1186,7 @@ ${PLAYBACK_BEACON}
     try { art.video.pause(); art.video.removeAttribute('src'); art.video.load() } catch (e){ slog('episode detach ' + e.name) }
     if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
     ep = n
-    thisStat = nextStat = null; cacheSkip = null
+    thisStat = nextStat = null; cacheSkip = null; lastCacheStep = "idle"
     RESUME_KEY = 'player:resume:' + src + ':' + id + ':' + ep
     var q = new URLSearchParams(location.search); q.set('ep', String(n))
     history.replaceState(null, '', location.pathname + '?' + q.toString())
@@ -1379,6 +1383,16 @@ ${PLAYBACK_BEACON}
   }
   ${statsScript}
   installStats()
+  var lastCacheStep = 'idle'
+  function reportLifecycle(event){
+    var v = art && art.video
+    slog('lifecycle '+event+' cache='+lastCacheStep+' route='+(cur ? cur.localHash ? 'local' : cur.viaServer ? 'relay' : 'other' : 'none')+
+      ' t='+(v ? Math.floor(v.currentTime) : '-')+' age='+Math.round(performance.now()/1000))
+  }
+  window.addEventListener('pagehide',function(e){ reportLifecycle(e.persisted ? 'bfcache' : 'leave') })
+  window.addEventListener('pageshow',function(e){ if (e.persisted) reportLifecycle('restored') })
+  document.addEventListener('freeze',function(){ reportLifecycle('freeze') })
+  if (document.wasDiscarded) reportLifecycle('discarded-reload')
   boot()
 })()
 </script>

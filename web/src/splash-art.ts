@@ -16,6 +16,15 @@ function report(detail: string): void {
 // 不可靠，已缓存也拿不到图，开屏几乎从不播放。现在直接用 <img> 加载：命中图片缓存时解码很快，
 // 未命中时同一个请求就是后台低优先级下载，预算外迟到的结果一律不补播。
 export async function cachedSplashArt(): Promise<string | null> {
+  if (typeof document !== 'undefined') {
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+    const discarded = (document as Document & { wasDiscarded?: boolean }).wasDiscarded
+    if (discarded || nav?.type === 'reload' || nav?.type === 'back_forward') {
+      let seen = 'unavailable'
+      try { seen = sessionStorage.getItem(SEEN_KEY) ? 'yes' : 'no' } catch { /* 浏览器禁用存储 */ }
+      report('navigation=' + nav?.type + ' discarded=' + (discarded ?? 'unknown') + ' seen=' + seen)
+    }
+  }
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null
   try {
     if (sessionStorage.getItem(SEEN_KEY)) return null
