@@ -107,6 +107,7 @@ function startMeter(state) {
   return setInterval(() => {
     const now = performance.now(), delta = received - last
     if (warm && delta > 0) post({ type: 'speed', hash: state.job.hash, host, bps: delta * 8 / ((now - lastAt) / 1000) })
+    if (!state.stopped) post({ type: 'throughput', hash: state.job.hash, bytesPerSecond: delta * 1000 / (now - lastAt) })
     warm = delta > 0
     last = received; lastAt = now
   }, 5000)
@@ -544,7 +545,7 @@ async function runHls(state) {
     count: n, total: 0, createdAt: meta ? meta.createdAt : now, savedAt: now, complete: false }
   await writeMeta(dir, meta)
   channel.postMessage({ type: 'meta', hash: job.hash })
-  state.started = { type: 'start', hash: job.hash, kind: 'hls', segs }
+  state.started = { type: 'start', hash: job.hash, kind: 'hls', segs, haveBytes }
   post({ ...state.started, have: Array.from(state.have) })
   log('ep' + job.ep + ' 开始 HLS ' + n + ' 片，同时 ' + (job.par || 1) + ' 片 × 每片 ' + (job.conns || 1) + ' 段，已有 ' + state.have.size + ' 片')
 
@@ -587,9 +588,10 @@ async function runHls(state) {
         await writeFileAtomic(dir, 'r' + next, bytes)
         state.have.add(next)
         fetchedBytes += bytes.length; haveBytes += bytes.length
+        state.started.haveBytes = haveBytes
         failures = 0
         channel.postMessage({ type: 'chunk', hash: job.hash, chunk: next })
-        post({ type: 'progress', hash: job.hash, chunk: next, have: state.have.size, n })
+        post({ type: 'progress', hash: job.hash, chunk: next, have: state.have.size, n, haveBytes })
       } catch (err) {
         if (state.stopped || fatal) return
         if (err instanceof HttpError) { fatal = err; for (const c of ctrls) c.abort('fatal'); return }

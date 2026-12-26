@@ -8,6 +8,7 @@
 //   - iOS Chrome：innerHeight 比实际绘制区矮，手机布局按 100lvh；固定元素别用 env()
 //   - 首播交给用户手势，不自动 play；断网只记位置，online 后同线路恢复一次，不换线
 //   - 换集整页跳转（最省事、不残留上一集状态）
+import { statsStyle, statsMarkup, statsScript } from './stats'
 import { PLAYBACK_BEACON } from '../agent/playback-beacon'
 
 export const PLAY_PAGE = `<!doctype html>
@@ -62,14 +63,18 @@ export const PLAY_PAGE = `<!doctype html>
 .art-video-player:not(.art-control-show):not(.art-hover) .art-bottom .art-controls { pointer-events: none; }
 .art-video-player .art-controls .art-control.next-off { display: none; }
 .ep-cell.named { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0 6px; font-size: 13px; line-height: 44px; }
+${statsStyle}
 </style>
 </head>
 <body data-page="player">
 <div class="player-scroll">
 <div class="sheet-wrap">
+  <div class="spread">
   <a class="btn btn-sm btn-ghost" href="/#/tracks">
     <svg class="ic ic-sm"><use href="#i-back"></use></svg>回到我的追番
   </a>
+  <button class="btn btn-sm btn-ghost" id="ps-toggle" aria-expanded="false" aria-controls="ps-mini ps-detail"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9m6 10V4m6 15v-7m5 7H2"/></svg>播放统计</button>
+  </div>
   <div class="spread hd-row mt16">
     <div>
       <h1 class="title-sketch player-title" id="ttl">继续看</h1>
@@ -85,6 +90,7 @@ export const PLAY_PAGE = `<!doctype html>
     <span id="journal-message" role="status" aria-live="polite"></span>
   </div>
   <div class="player-frame mt16"><div id="art"></div></div>
+  ${statsMarkup}
   <div id="buf" aria-live="polite"></div>
   <div id="err" role="alert" aria-live="polite">
     <span id="err-text"></span>
@@ -282,12 +288,19 @@ ${PLAYBACK_BEACON}
   }
   async function prepareLocal(pl, seed){
     if (!cacheEnabled() && !pl.viaServer) void probeSpeed(pl)
-    if (!localEligible(pl)) return pl
+    if (!localEligible(pl)){
+      cacheSkip = !cacheEnabled() ? '开关未开启' : blockedHost(hostOf(pl.url)) ? '此源直连受限' :
+        !navigator.serviceWorker || !navigator.serviceWorker.controller ? '本页未接管缓存' :
+        localOff ? '已退出本地播放' : pl.viaServer ? '仅支持中转' : '设备或格式不支持'
+      slog('cache skipped: '+cacheSkip)
+      return pl
+    }
+    cacheSkip = null
     try {
       var job = await localJob(pl, ep)
       if (seed && seed !== job.hash) job.seed = seed
       return Object.assign({}, pl, { localHash: job.hash, localJob: job })
-    } catch (e) { slog('local cache skipped ' + (e && e.message)); return pl }
+    } catch (e) { cacheSkip = '准备失败'; slog('local cache skipped ' + (e && e.message)); return pl }
   }
 
   // ——— 同一个文件：mp4 长度相同，HLS 分片数和每片时长都相同，才算画面完全一致 ———
@@ -330,12 +343,13 @@ ${PLAYBACK_BEACON}
     cacheWorker = new Worker('/media-cache-worker.js')
     cacheWorker.onmessage = function(e){
       var m = e.data
+      trackCache(m)
       if (m.type === 'log') slog(m.msg)
       else if (m.type === 'speed'){ noteSpeed(m.host, m.bps); if (cur && cur.localHash === m.hash) dlBps = m.bps }
       else if (m.type === 'start' && cur && cur.localHash === m.hash) dl = { hash: m.hash, kind: m.kind, total: m.total, chunk: m.chunk, segs: m.segs, have: new Set(m.have) }
       else if (m.type === 'progress' && dl && dl.hash === m.hash) dl.have.add(m.chunk)
       else if (m.type === 'complete' && cur && cur.localHash === m.hash){ localComplete = true; queueNextEp() }
-      else if (m.type === 'complete' && bg && bg.job.hash === m.hash){ slog('bg cache ep' + bg.job.ep + ' done'); bg = { job: null, on: false, next: true }; queueNextEp() }
+      else if (m.type === 'complete' && bg && bg.job && bg.job.hash === m.hash){ slog('bg cache ep' + bg.job.ep + ' done'); bg = { job: null, on: false, next: true }; queueNextEp() }
       else if (m.type === 'failed'){
         deadJobs[m.hash] = true
         if (m.early && m.http && navigator.onLine && cur && cur.localHash === m.hash) noteBlocked(hostOf(cur.url), m.reason)
@@ -347,6 +361,7 @@ ${PLAYBACK_BEACON}
   }
   // 调用前播放器已经销毁（mount → destroyPlayer），这里才中止旧下载、开新的，顺序见 AGENTS.md。
   function switchDownload(pl){
+    beginTransfer(pl)
     dl = null; dlBps = 0
     // 离线开播的那份没有下载任务、本来就是整集；其余换了线路都要等新的下载器报「下完」
     if (pl.localJob || !pl.localHash) localComplete = false
@@ -358,21 +373,23 @@ ${PLAYBACK_BEACON}
   async function queueNextEp(){
     if (!cacheEnabled() || nextQueued || eps.indexOf(ep + 1) < 0) return
     nextQueued = true
+    nextStat = {state:"正在解析"}
     try {
       var gen = generation
       var r = await fetch('/api/player/playlist?src=' + src + '&id=' + encodeURIComponent(id) + '&ep=' + (ep + 1), { cache: 'no-store', signal: mediaOwner.signal })
       var d = await r.json()
       if (gen !== generation) return
-      if (!r.ok || !d.first){ slog('local cache next ep skipped ' + (d.code || d.error || r.status)); return }
+      if (!r.ok || !d.first){ nextStat.state = '解析失败'; slog('local cache next ep skipped ' + (d.code || d.error || r.status)); return }
       mergeSpeeds(d)
       d.first = await pickFastest(d.first, ep + 1, d.lines || [])
       if (gen !== generation) return
-      if (!localEligible(d.first, true)){ slog('local cache next ep not direct ' + d.first.kind); return }
+      if (!localEligible(d.first, true)){ nextStat.state = '当前线路不支持'; slog('local cache next ep not direct ' + d.first.kind); return }
       var job = await localJob(d.first, ep + 1)
       if (gen !== generation) return
+      nextStat = {hash:job.hash,state:"已排队"}
       if (bg && bg.next){ bg = { job: job, on: false }; return }
       ensureWorker().postMessage({ type: 'job', priority: 'next', job: job })
-    } catch (e) { slog('local cache next ep failed ' + (e && e.message)) }
+    } catch (e) { if (gen === generation) nextStat.state = '解析失败'; slog('local cache next ep failed ' + (e && e.message)) }
   }
 
   // 本机下完的这一集，不管是哪条线路、哪个站下的：同一站同一番，或同一个 Bangumi 条目（稀饭 / Girigiri 互认）。
@@ -759,6 +776,13 @@ ${PLAYBACK_BEACON}
       theme: '#2f7d5e',
       // 全屏时也能换下一集；播完仍不自动跳，只给按钮
       controls: [{
+        name: 'play-stats',
+        position: 'right',
+        index: 1,
+        tooltip: '播放统计',
+        html: '<i class="art-icon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9m6 10V4m6 15v-7m5 7H2"/></svg></i>',
+        click: function(){ $('ps-toggle').click() },
+      }, {
         name: 'next-ep',
         position: 'left',
         index: 11,
@@ -775,8 +799,16 @@ ${PLAYBACK_BEACON}
             var noRetry = { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }
             // 本地缓存的分片要等下载器整片落盘才回头，首字节天然比直连晚，放宽等待；不加重试。
             var policy = { default: { maxTimeToFirstByteMs: local ? 30000 : 10000, maxLoadTimeMs: local ? 45000 : 30000, timeoutRetry: noRetry, errorRetry: noRetry } }
-            hls = new Hls({ fLoader: tsCheckLoader(), maxBufferLength: 90, maxMaxBufferLength: 120, backBufferLength: 60,
+            hls = new Hls({ xhrSetup: local ? undefined : function(xhr, url){
+              if (gen !== generation) return
+              if (transferId && url.indexOf(location.origin+'/api/player/seg?') === 0){
+                if (!xhr.readyState) xhr.open('GET',url,true)
+                xhr.setRequestHeader('X-Playback-Id',transferId)
+              }
+              observeReceive(xhr,gen)
+            }, fLoader: tsCheckLoader(), maxBufferLength: 90, maxMaxBufferLength: 120, backBufferLength: 60,
               manifestLoadPolicy: policy, playlistLoadPolicy: policy, keyLoadPolicy: policy, fragLoadPolicy: policy })
+            hlsObserved = !local
             hls.on(Hls.Events.FRAG_BUFFERED, function(e, d){
               if (gen === generation && d.frag) tapeEvent('frag ' + d.frag.sn + ' ' + d.frag.type, video)
             })
@@ -1150,6 +1182,7 @@ ${PLAYBACK_BEACON}
     try { art.video.pause(); art.video.removeAttribute('src'); art.video.load() } catch (e){ slog('episode detach ' + e.name) }
     if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
     ep = n
+    thisStat = nextStat = null; cacheSkip = null
     RESUME_KEY = 'player:resume:' + src + ':' + id + ':' + ep
     var q = new URLSearchParams(location.search); q.set('ep', String(n))
     history.replaceState(null, '', location.pathname + '?' + q.toString())
@@ -1344,6 +1377,8 @@ ${PLAYBACK_BEACON}
       fail((catalogReady ? '播放地址请求失败：' : '选集请求失败：') + (e && e.message || e), 'FETCH_FAILED', boot)
     } finally { if (req === epRequest) bootController = null }
   }
+  ${statsScript}
+  installStats()
   boot()
 })()
 </script>

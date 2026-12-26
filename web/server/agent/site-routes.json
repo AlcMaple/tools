@@ -972,6 +972,11 @@
   {
     "file": "server/player/index.ts",
     "method": "get",
+    "path": "/transfer"
+  },
+  {
+    "file": "server/player/index.ts",
+    "method": "get",
     "path": "/vendor/:file"
   },
   {

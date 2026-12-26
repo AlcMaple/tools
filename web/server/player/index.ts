@@ -23,6 +23,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { measureSegment, transferRates } from './transfer'
 import { Readable } from 'node:stream'
 import { Agent, request } from 'undici'
 import { Hono } from 'hono'
@@ -188,7 +189,7 @@ player.get('/resolve', async (c) => {
 
 // ——— 媒体代理 ———
 
-async function signedMedia(c: Context): Promise<{ url: string } | Response> {
+async function signedMedia(c: Context): Promise<{ url: string; uid: number } | Response> {
   const u = c.req.query('u') ?? ''
   const s = c.req.query('s') ?? ''
   if (!u || !s) return c.json({ error: '缺少 u / s' }, 400)
@@ -196,8 +197,9 @@ async function signedMedia(c: Context): Promise<{ url: string } | Response> {
   try { parsed = new URL(u) } catch { return c.json({ error: '地址不合法' }, 400) }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return c.json({ error: '地址不合法' }, 400)
   if (!verifySigned(u, s)) return c.json({ error: '地址签名不对' }, 403)
-  if (!await getSession(c)) return c.json({ error: '未登录' }, 401)
-  return { url: parsed.toString() }
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  return { url: parsed.toString(), uid: session.uid }
 }
 
 // 每条媒体请求结束时打一行：手机按什么顺序要了哪段、拿到多少、多久。拖进度后的「断开 → 补小请求 → 回来重连」
@@ -320,6 +322,13 @@ player.get('/hls', async (c) => {
   }
 })
 
+player.get('/transfer', async (c) => {
+  const session = await getSession(c)
+  if (!session) return c.json({ error: '未登录' }, 401)
+  c.header('Cache-Control', 'private, no-store')
+  return c.json({ rates: transferRates(session.uid, c.req.header('X-Playback-Id')) })
+})
+
 player.get('/seg', async (c) => {
   const media = await signedMedia(c)
   if (media instanceof Response) return media
@@ -338,7 +347,7 @@ player.get('/seg', async (c) => {
       const v = res.headers[h]
       if (typeof v === 'string') out[h] = v
     }
-    return new Response(res.body as unknown as ReadableStream, { status: res.statusCode, headers: out })
+    return new Response(measureSegment(res.body, media.uid, c.req.header('X-Playback-Id')), { status: res.statusCode, headers: out })
   } catch (error) {
     if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
     console.error('[player] seg 失败: ' + (error instanceof Error ? error.message : error))
