@@ -1,13 +1,13 @@
 import { isArchiveId } from '../../shared/archive-id'
 import { ask } from '../ConfirmAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { type SourceBinding, type SourceId, type Track, type TrackPatch, type TrackStatus, type WatchMode } from '../api'
+import { type SourceBinding, type SourceId, type Track, type TrackPatch, type TrackStatus } from '../api'
 import { Popover } from '../Popover'
 import { Ic } from '../SketchIcon'
 import { CatalogDownloadDialog } from '../CatalogDialog'
 import { CatalogExternalWatch, EXTERNAL_WATCH_EDIT_LABEL } from '../CatalogExternalWatch'
 import { toast } from '../Toast'
-import { ContinueWatchAction } from './WatchActions'
+import { ContinueWatchAction, type WatchChoice } from './WatchActions'
 import { isCatalogAnimeId, isSharedAnimeId } from '../../shared/shared-anime'
 import { SeasonStamp } from './SeasonStamp'
 import { TagInput } from './TagInput'
@@ -30,6 +30,7 @@ export function TrackCard({
   bound,
   locating,
   onContinue,
+  nextWatch,
   onPatch,
   onStatus,
   onEdit,
@@ -50,7 +51,8 @@ export function TrackCard({
   isToday: boolean
   bound: Partial<Record<SourceId, SourceBinding>>
   locating: boolean
-  onContinue: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
+  onContinue: WatchChoice['onPick']
+  nextWatch?: WatchChoice
   onPatch: (bgmId: number, p: TrackPatch) => void
   onStatus: (s: TrackStatus) => void
   onEdit: () => void
@@ -241,6 +243,7 @@ export function TrackCard({
                 bound={bound}
                 locating={locating}
                 onPick={onContinue}
+                next={nextWatch}
               />
               {!isArchiveId(t.bgmId) && <a
                 className="btn btn-sm btn-ghost"

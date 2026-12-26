@@ -48,6 +48,11 @@ export function watchEp(t: Track): number {
   return Math.max(1, n)
 }
 
+export function nextWatchEpisode(t: Pick<Track, 'status' | 'episode' | 'totalEpisodes'>): number | null {
+  if (t.status !== 'watching' || t.episode <= 0 || t.totalEpisodes == null || t.episode >= t.totalEpisodes) return null
+  return t.episode + 1
+}
+
 // 源站条目可能是几部番的合集，卡片集数要加上这部番在合集里的起点；老缓存里没有偏移按 0 算
 export function sourceEp(ep: number, binding: { epOffset?: number } | undefined): number {
   return ep + (binding?.epOffset ?? 0)
