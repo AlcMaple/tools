@@ -1113,6 +1113,14 @@ function maskEmail(email: string): string {
   return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`
 }
 
+auth.get('/admins/operations', async c => {
+  c.header('Cache-Control', 'no-store')
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  const { operations } = await import('./operations')
+  return c.json(operations())
+})
+
 auth.get('/admins/logs', async (c) => {
   const session = await getSession(c)
   if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)

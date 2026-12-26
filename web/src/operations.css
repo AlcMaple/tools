@@ -1,0 +1,14 @@
+.ops-tasks { display:grid; gap:12px; margin-top:12px; min-width:0 }
+.ops-item { background:var(--card); border:1.5px solid var(--line); border-radius:var(--r-card); padding:12px 14px; min-width:0; overflow-wrap:anywhere }
+.ops-item summary { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px; align-items:center; cursor:pointer; font-size:14px }
+.ops-item summary::-webkit-details-marker { display:none }
+.ops-item summary::after { content:'›'; grid-area:1 / 3; color:var(--ink-sub); font-size:20px }
+.ops-item[open] summary::after { transform:rotate(90deg) }
+.ops-item summary span { color:var(--teal); font-size:12px; max-width:32cqw }
+.ops-item[data-alert=true] summary span { background:var(--gold-hl); color:#795518 }
+.ops-item small,.ops-item progress { grid-column:1 / -1; font-size:13px; line-height:1.55 }
+.ops-item small:last-child { color:var(--ink-sub); font-size:12px }
+.ops-item progress { width:100%; height:6px; accent-color:var(--teal-mid) }
+.ops-detail { position:relative; margin-top:10px; border-top:1px dashed var(--line); color:var(--ink-sub); font-size:12px }
+.ops-detail p { margin:8px 0 }
+.ops-detail [role=status] { position:absolute; bottom:8px; right:0; width:max-content }

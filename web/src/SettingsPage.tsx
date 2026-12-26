@@ -178,7 +178,7 @@ export function SettingsPage(): JSX.Element | null {
             <section className={`pocket${module === 'admins' ? ' open' : ''}`} data-mod="admins">
               <button className="pocket-tab" style={{position:'relative'}} type="button" aria-expanded={module === 'admins'} onClick={() => selectModule('admins')}>
                 <Ic name="user" />
-                管理员
+                站点管理
                 {!!reviewCount && <span className="small" style={{position:'absolute',right:40,width:'max-content'}}>{reviewCount<0?'冲突列表读取失败':`BGM 待确认 ${reviewCount}`}</span>}
                 <Ic name="chev" cls="ic chev" />
               </button>

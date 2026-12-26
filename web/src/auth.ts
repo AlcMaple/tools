@@ -1,3 +1,4 @@
+import type { Operations } from '../shared/operations'
 // 前端账号层 —— 调后端 /api/auth/*（见 server/auth.ts）。会话是 httpOnly cookie，前端拿不到也
 // 不需要拿；登录态靠 /me 探。极简 store：单个 user 值 + 订阅，够登录入口和后续追番用。
 import { useEffect, useState } from 'react'
@@ -248,6 +249,7 @@ export const auth = {
   async resetUsers(): Promise<{ total: number; users: { username: string; self: boolean }[] }> {
     return request('/reset/users')
   },
+  operations: (signal: AbortSignal) => request<Operations>('/admins/operations', undefined, signal),
   adminAudit(params: URLSearchParams, signal: AbortSignal): Promise<AdminAuditPage> {
     return request('/admins/logs?' + params, undefined, signal)
   },
