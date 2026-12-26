@@ -42,7 +42,7 @@ export function publish(db: DB, tmp: string, path: string, start: number | undef
     const ledger = new Database(join(dataDir, 'web.db'))
     try {
       initReviews(ledger)
-      ledger
+      return ledger
         .transaction(() => {
           recoverSplit(ledger)
           if (statSync(path, { throwIfNoEntry: false })?.ino !== start) throw Error('已有其他同步切换索引，请重新构建')
@@ -169,6 +169,7 @@ export function publish(db: DB, tmp: string, path: string, start: number | undef
           }
           renameSync(tmp, path)
           console.log('BGM 周档合并', stats)
+          return stats
         })
         .immediate()
     } finally {

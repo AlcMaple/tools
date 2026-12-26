@@ -15,6 +15,7 @@ import { isArchiveId } from '../shared/archive-id'
 import { explicitEndDate } from '../shared/catalog-planning'
 import type { SpecialEpisode } from '../shared/episode-layout'
 import '../server/http' // 副作用：EnvHttpProxyAgent，让 fetch 认 HTTPS_PROXY
+import { recordRun, seasonReason } from '../server/operation-history'
 import { publish } from './merge-bgm'
 import Database from 'better-sqlite3'
 import { createReadStream, createWriteStream, renameSync, rmSync, statSync } from 'node:fs'
@@ -215,7 +216,8 @@ async function buildIndex(
     }
 
     if (relationLines) await importAnimeRelations(db, relationLines(), animeIds)
-    publish(db,tmp,indexDbPath,start)
+    const {added,count} = publish(db,tmp,indexDbPath,start)
+    recordRun('index',{at:started,duration:Date.now()-started,added,count,result:'finished',reason:null})
   } finally {
     if (db.open) db.close()
     rmSync(tmp,{force:true})
@@ -300,7 +302,9 @@ async function main(): Promise<void> {
   if (!suppliedArchive) rmSync(zip, { force: true })
 }
 
+const started = Date.now()
 main().catch((e) => {
+  recordRun('index',{at:started,duration:Date.now()-started,added:0,count:0,result:'failed',reason:seasonReason(e)})
 
   console.error('构建索引失败：', e instanceof Error ? e.message : e)
   process.exit(1)

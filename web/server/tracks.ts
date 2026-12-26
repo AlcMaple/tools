@@ -1,3 +1,4 @@
+import { tally, seasonReason } from './operation-history'
 import { trackCatalog, type TrackCatalog } from './bgm/catalog'
 import { withCoverFileLock } from './cover-file-lock'
 import { isProtectedAnime, protectedWork } from './bgm/anime-index'
@@ -609,9 +610,12 @@ function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisi
           db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE user_id = ? AND bgm_id = ?`)
             .run(...args, uid, bgmId)
           bumpViewRevStmt.run(uid)
+          return {added:true,aliases:sets.includes('aliases = ?'),tags:sets.includes('bgm_tags = ?')}
         })
-        apply.immediate()
+        const filled = apply.immediate()
+        if (filled) tally('metadata',filled)
       } catch (error) {
+        tally('metadata',{failure:seasonReason(error)})
         if (error instanceof Error && /^HTTP 429\b/.test(error.message)) noteMetadataRateLimit()
         console.warn(`[tracks] 补全条目 ${bgmId} 失败:`, error)
       }
@@ -766,8 +770,9 @@ async function backfillImportTags(uid: number, bgmIds: number[]): Promise<void> 
       if (!recheck || parseList(recheck.bgm_tags).length > 0) continue
       db.prepare('UPDATE tracks SET bgm_tags = ? WHERE user_id = ? AND bgm_id = ?')
         .run(JSON.stringify(detail.tags), uid, bgmId)
-    } catch {
-      /* 静默过——缺标签不影响导入本身 */
+      tally('metadata',{added:true,tags:true})
+    } catch (error) {
+      tally('metadata',{failure:seasonReason(error)})
     }
   }
 }

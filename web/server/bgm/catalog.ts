@@ -1,3 +1,5 @@
+import { tally, seasonReason } from '../operation-history'
+import type { Operations } from '../../shared/operations'
 import { isProtectedAnime } from './anime-index'
 import { matchesPlanning } from '../../shared/catalog-planning'
 import type { CatalogPosition } from '../../shared/catalog-position'
@@ -809,6 +811,11 @@ function recheckAfter(state: CoverState, date: string, now: number): number {
   return airing ? 30 * DAY : Infinity
 }
 
+function coverScope(h: NonNullable<ReturnType<typeof openOfflineIndex>>) {
+  const safe = h.prepare("SELECT 1 FROM sqlite_master WHERE name='protected_anime'").get() ? "AND bgm_id NOT IN (SELECT bgm_id FROM protected_anime)" : ""
+  return visibleSql()+' '+safe
+}
+
 // 先补从没问过的，全补过之后再轮到到期复查的；顺序都跟目录默认的评分排序一致，先补用户最先看到的那批
 function nextDue(): { id: number; prev: CoverState | undefined } | null {
   const h = openOfflineIndex()
@@ -816,8 +823,7 @@ function nextDue(): { id: number; prev: CoverState | undefined } | null {
   const states = new Map((db.prepare('SELECT bgm_id, status, path, checked_at FROM anime_cover').all() as (CoverState & { bgm_id: number })[]).map((r) => [r.bgm_id, r]))
   const now = Date.now()
   let stale: { id: number; prev: CoverState } | null = null
-  const safe = h.prepare("SELECT 1 FROM sqlite_master WHERE name='protected_anime'").get() ? "AND bgm_id NOT IN (SELECT bgm_id FROM protected_anime)" : ""
-  for (const row of h.prepare(`SELECT bgm_id, date FROM anime WHERE ${visibleSql()} ${safe} ORDER BY ${scoreOrderSql()}`).iterate() as Iterable<{ bgm_id: number; date: string }>) {
+  for (const row of h.prepare(`SELECT bgm_id, date FROM anime WHERE ${coverScope(h)} ORDER BY ${scoreOrderSql()}`).iterate() as Iterable<{ bgm_id: number; date: string }>) {
     const state = states.get(row.bgm_id)
     if (!state) return { id: row.bgm_id, prev: undefined }
     if (!stale && now - state.checked_at > recheckAfter(state, row.date, now)) stale = { id: row.bgm_id, prev: state }
@@ -826,6 +832,36 @@ function nextDue(): { id: number; prev: CoverState | undefined } | null {
 }
 
 let running = false
+let nextCheck: number | null = null
+let paused = false
+
+let pendingCount: { index: ReturnType<typeof openOfflineIndex>; until:number; value:number } | undefined
+
+export function coverOperations(): Operations['covers'] {
+  const h = openOfflineIndex()
+  let unchecked: number | null = null
+  if (pendingCount && pendingCount.index === h && pendingCount.until > Date.now()) {
+    unchecked = pendingCount.value
+  } else if (h && hasAnimeTable()) {
+    // 两份库的条目范围不同，不能用索引总数减去成功数代替未查数
+    const ids = new Set(h.prepare<[],{bgm_id:number}>(`SELECT bgm_id FROM anime WHERE ${coverScope(h)}`).all().map(r=>r.bgm_id))
+    for (const row of db.prepare<[],{bgm_id:number}>('SELECT bgm_id FROM anime_cover').iterate()) ids.delete(row.bgm_id)
+    unchecked = ids.size
+    pendingCount = { index:h, until:Date.now()+60000, value:unchecked }
+  }
+  const { checked } = db.prepare<[], { checked: number | null }>('SELECT max(checked_at) AS checked FROM anime_cover').get()!
+  return {
+    state: process.env.CATALOG_COVER_BACKFILL === '0' ? 'disabled' : running ? 'running' :
+      paused ? 'paused' : nextCheck ? 'scheduled' : 'idle',
+    next: nextCheck, checked, unchecked, count: (countDone.get() as { n: number }).n,
+  }
+}
+
+function planCheck(delay: number, limited = false) {
+  paused = limited
+  nextCheck = Date.now() + delay
+  setTimeout(() => void backfillLoop(), delay)
+}
 
 function msUntilTomorrow(): number {
   const next = new Date()
@@ -836,12 +872,14 @@ function msUntilTomorrow(): number {
 async function backfillLoop(): Promise<void> {
   if (running) return
   running = true
+  nextCheck = null
+  paused = false
   try {
     for (;;) {
       const due = nextDue()
       if (due == null) {
         // 补完了；每周索引重建后的新番、到期该复查的番等明天这一轮再接上
-        setTimeout(() => void backfillLoop(), msUntilTomorrow())
+        planCheck(msUntilTomorrow())
         return
       }
       const { id, prev } = due
@@ -852,6 +890,7 @@ async function backfillLoop(): Promise<void> {
           await getBgmCover(path, 'low')
           if (isProtectedAnime(id)) continue
           saveCover.run(id, `https://lain.bgm.tv${path}`, 'ok', Date.now())
+          tally('covers',{added:prev?.status !== 'ok'})
         } else if (prev?.status === 'ok') {
           // 复查时条目被删 / 改成 R18：保留已有封面，免得卡片从有图退回占位
           saveCover.run(id, prev.path, 'ok', Date.now())
@@ -861,10 +900,12 @@ async function backfillLoop(): Promise<void> {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (error instanceof RateLimited || /rate limited|queue full/.test(message)) {
+          tally('covers',{failure:error instanceof RateLimited ? 'limited' : seasonReason(error)})
           console.warn(`[catalog] 补封面暂停到明天：${message}（bgm_id=${id}）`)
-          setTimeout(() => void backfillLoop(), msUntilTomorrow())
+          planCheck(msUntilTomorrow(), true)
           return
         }
+        tally('covers',{failure:seasonReason(error)})
         console.warn(`[catalog] 补封面失败 bgm_id=${id}:`, error)
         if (isProtectedAnime(id)) continue
         if (prev?.status === 'ok') saveCover.run(id, prev.path, 'ok', Date.now())
@@ -880,5 +921,5 @@ async function backfillLoop(): Promise<void> {
 export function startCatalogCoverBackfill(): void {
   if (process.env.CATALOG_COVER_BACKFILL === '0') return
   // 启动后先让周历、追番这些前台请求走完再开始
-  setTimeout(() => void backfillLoop(), 60_000)
+  planCheck(60_000)
 }
