@@ -1,3 +1,5 @@
+import { recordRun, seasonReason } from '../server/operation-history'
+import type { SeasonRun } from '../shared/operations'
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../server/data-dir'
@@ -162,7 +164,14 @@ export async function runSeasonBackfill(opts: BackfillOptions): Promise<void> {
   let activeKey = missing[0]
   let activeOffset = state.key === activeKey ? (state.rows?.length ?? 0) : 0
 
+  const at = Date.now()
+  let completed = 0
+  function report(result: SeasonRun['result'], reason: SeasonRun['reason'] = null) {
+    recordRun('seasons', { at, duration: Date.now()-at, key: activeKey, offset: activeOffset, completed,
+      source: opts.failWhenPaused ? 'warm' : 'batch', result, reason })
+  }
   try {
+    report('running')
     await proxyReady
     const batch = missing.slice(0, limit)
     for (let i = 0; i < batch.length; i++) {
@@ -174,6 +183,7 @@ export async function runSeasonBackfill(opts: BackfillOptions): Promise<void> {
         activeKey = key
         activeOffset = offset
         console.log(new Date().toISOString(), key, 'offset', offset)
+        report('running')
         state.at = Date.now()
         // 复用全局代理，但不走传输层自动重试；限流 / 5xx / 超时立刻停下，由人工确认后再恢复
         const response = await fetch(seasonPageUrl(key, offset), {
@@ -201,6 +211,9 @@ export async function runSeasonBackfill(opts: BackfillOptions): Promise<void> {
           }
           state = { at: state.at, empty: state.empty }
           saveProgress(state)
+          completed++
+          activeOffset = rows.length
+          report('running')
           console.log(key, '收录', count, '剩余早期季度', earlyPending(state.empty).length)
           break
         }
@@ -211,11 +224,13 @@ export async function runSeasonBackfill(opts: BackfillOptions): Promise<void> {
       writeFileSync(doneFile, String(Date.now()))
     }
     completedCleanly = true
+    report('finished')
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     try {
       writeFileSync(pausedFile, `${new Date().toISOString()} ${activeKey} offset=${activeOffset} ${message}\n`)
     } catch { /* 保留原有暂停标记即可 */ }
+    report('paused', seasonReason(error))
     console.error('周历补录已停止，检查后再恢复', error)
     process.exitCode = 1
   } finally {

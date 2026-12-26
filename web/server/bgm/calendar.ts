@@ -1,3 +1,5 @@
+import { history, recordRun, seasonReason } from '../operation-history'
+import type { CalendarRun } from '../../shared/operations'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../data-dir'
@@ -143,7 +145,18 @@ export interface CalendarMetadata {
   cover: string
 }
 
-export async function getCalendar(force = false): Promise<CalendarResult> {
+const countTitles = (days: CalendarWeekday[]) => new Set(days.flatMap(day => day.items.map(item => item.id))).size
+
+export function calendarOperations() {
+  const entry = cache ?? readDisk()
+  return {
+    calendar: entry ? { updated: entry.at, expires: entry.at + TTL_MS, count: countTitles(entry.data), warning: !!entry.scheduleWarning } : null,
+    refreshing: !!refresh,
+    runs: history('calendar'),
+  }
+}
+
+export async function getCalendar(force = false, source: CalendarRun['source'] = 'calendar'): Promise<CalendarResult> {
   // 进程刚起来时内存是空的 —— 先看盘上有没有，有就不用打扰 BGM
   if (!cache) {
     cache = readDisk()
@@ -155,7 +168,23 @@ export async function getCalendar(force = false): Promise<CalendarResult> {
   if (!force && cache && Date.now() - cache.at < TTL_MS) {
     return { data: cache.data, updatedAt: cache.at, scheduleWarning: cache.scheduleWarning, fromCache: true }
   }
-  if (!refresh) refresh = refreshCalendar().finally(() => { refresh = undefined })
+  if (!refresh) {
+    const at = Date.now()
+    const previous = cache && new Set(cache.data.flatMap(day=>day.items.map(item=>item.id)))
+    const trigger = force ? 'force' : cache ? 'expired' : 'empty'
+    function record(result: CalendarRun['result'], count: number | null, reason: CalendarRun['reason'] = null) {
+      const added = previous && cache && (result === 'updated' || result === 'partial')
+        ? new Set(cache.data.flatMap(day=>day.items.map(item=>item.id)).filter(id=>!previous.has(id))).size : undefined
+      recordRun('calendar', { at, trigger, source, result, count, added, reason, duration: Date.now() - at })
+    }
+    refresh = refreshCalendar().then(result => {
+      record(result.fromCache ? 'fallback' : result.scheduleWarning ? 'partial' : 'updated', countTitles(result.data))
+      return result
+    }, error => {
+      record('failed', null, seasonReason(error))
+      throw error
+    }).finally(() => { refresh = undefined })
+  }
   return refresh
 }
 
@@ -229,7 +258,7 @@ async function refreshCalendar(): Promise<CalendarResult> {
  * 若缓存过期，getCalendar 自己按既有规则刷新 / 回退。
  */
 export async function getCalendarMetadata(): Promise<Map<number, CalendarMetadata>> {
-  const result = await getCalendar(false)
+  const result = await getCalendar(false, 'tracks')
   const map = new Map<number, CalendarMetadata>()
   for (const day of result.data) {
     for (const item of day.items) {

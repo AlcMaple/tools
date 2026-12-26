@@ -8,6 +8,7 @@ const root = mkdtempSync(join(tmpdir(), 'calendar-history-'))
 process.env.DATA_DIR = root
 process.env.NODE_ENV = 'production'
 const { listSeasons, isBackfillable } = await import('../server/bgm/calendar-history')
+const { history } = await import('../server/operation-history')
 const dir = join(root, 'calendar-seasons')
 const file = (name: string) => join(dir, name)
 const progress = file('.history-progress')
@@ -49,6 +50,8 @@ try {
 
   // 1) 多页季度在单次运行内连续翻完（--limit 1 控制批数）
   const out1 = run('page', ['--limit', '1'])
+  assert.equal(history('seasons')[0]?.result,'finished')
+  assert.equal(history('seasons')[0]?.completed,1)
   assert.match(out1, /request 1963 1 0/)
   assert.match(out1, /request 1963 1 50/)
   assert.equal(listSeasons().find((s) => s.key === '1963-01')?.count, 51)
@@ -65,6 +68,8 @@ try {
   // 3) 429 / 503 / 超时保留暂停标记且不自动重试；--dry-run 在暂停态仍可读
   for (const mode of ['429', '503', 'timeout']) {
     const failOut = run(mode, ['--limit', '1'], 'scripts/backfill-calendar-history.ts', 1)
+    assert.equal(history('seasons')[0]?.result,'paused')
+    assert.equal(history('seasons')[0]?.reason,mode==='429'?'limited':mode==='503'?'upstream':'timeout')
     assert.match(failOut, /request 1963 10 0/)
     assert.ok(existsSync(paused))
     assert.equal(run('page', ['--limit', '1']), '')
@@ -83,6 +88,8 @@ try {
   // warm:seasons 未传 --resume 时应明确报错提示而不是静默成功
   assert.match(run('page', ['--early-only', '--limit', '1'], 'scripts/warm-calendar-seasons.ts', 1), /存在暂停标记/)
   const resumedOut = run('page', ['--early-only', '--limit', '1', '--resume'], 'scripts/warm-calendar-seasons.ts', 0)
+  assert.equal(history('seasons')[0]?.result,'finished')
+  assert.equal(history('seasons')[1]?.offset,50)
   assert.doesNotMatch(resumedOut, /request 1963 10 0/)
   assert.match(resumedOut, /request 1963 10 50/)
   assert.equal(listSeasons().find((s) => s.key === '1963-10')?.count, 51)
