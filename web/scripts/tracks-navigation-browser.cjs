@@ -15,6 +15,7 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1360, height: 980, webPreferences: { contextIsolation: true, nodeIntegration: false } })
   const cdnRequests = []
   const coverUploads = []
+  const trackWrites = []
   const session = window.webContents.session
   session.webRequest.onCompleted({ urls: ['http://*/*'] }, details => {
     if (details.method === 'POST' && details.url.startsWith(origin + '/api/tracks/') && details.url.endsWith('/cover')) {
@@ -32,6 +33,7 @@ async function main() {
     })
   })
   session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (request, done) => {
+    if (request.url === origin + '/api/tracks/101' && request.method !== 'GET') trackWrites.push(request.method)
     done({ cancel: new URL(request.url).origin !== origin && request.url !== cdnCover })
   })
   const read = expression => window.webContents.executeJavaScript(expression)
@@ -108,6 +110,68 @@ async function main() {
   console.log('PASS tracks cover: CDN WebP decodes in card and editor; uploaded WebP unchanged')
 
   const choose = label => click(`Array.from(document.querySelectorAll('.anime-order button,.order-direction button,.view-mode button')).find(b => b.textContent.trim() === ${JSON.stringify(label)})`)
+  const opened = []
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    opened.push(new URL(url))
+    return { action: 'deny' }
+  })
+  const openWatch = async title => {
+    await click(`Array.from(document.querySelectorAll('main article')).find(row => row.textContent.includes(${JSON.stringify(title)})).querySelector('button[title^="挑个源看"]')`)
+    await waitFor("!!document.querySelector('.dlg-wsrc')")
+  }
+  const closeWatch = () => click("document.querySelector('.dlg-wsrc .dlg-close')")
+  const choices = () => read("Array.from(document.querySelectorAll('.dlg-wsrc [aria-pressed]'), b => [b.textContent.trim(), b.ariaPressed])")
+  const pickNext = () => click("Array.from(document.querySelectorAll('.dlg-wsrc button')).find(b => b.textContent.trim() === '第 8 话')")
+  for (const [width, view] of [[1360, '卡片'], [390, '列表']]) {
+    window.setContentSize(width, 980)
+    await waitFor(`innerWidth === ${width}`)
+    await choose(view)
+    await openWatch('葬送的芙莉莲')
+    await waitFor("document.querySelector('.wsrc-bound')?.textContent.includes('本地合集')")
+    assert.deepEqual(await choices(), [['第 7 话', 'true'], ['第 8 话', 'false']], 'must default to the journal episode and offer the next episode')
+    await pickNext()
+    assert.deepEqual(await choices(), [['第 7 话', 'false'], ['第 8 话', 'true']])
+    assert.match(await read("document.querySelector('.wsrc-bound').textContent"), /第 20 集/)
+    assert(await read("document.querySelector('.dlg-wsrc').scrollWidth <= document.querySelector('.dlg-wsrc').clientWidth"))
+    await closeWatch()
+    assert.equal(opened.length, 0, 'choosing and cancelling must not start playback')
+    await openWatch('葬送的芙莉莲')
+    assert.equal(await read("document.querySelector('.dlg-wsrc [aria-pressed=true]').textContent"), '第 7 话')
+    await pickNext()
+    await click("document.querySelector('.wsrc-episodes button:first-child')")
+    await click("document.querySelector('.wsrc-grp .wsrc-btns button:first-child')")
+    assert.equal(opened.shift()?.searchParams.get('ep'), '19', 'switching back must open the saved episode')
+    for (const [button, path] of [['first', '/api/player/page'], ['last', '/api/xifan/source-page']]) {
+      await openWatch('葬送的芙莉莲')
+      await pickNext()
+      await click(`document.querySelector('.wsrc-grp .wsrc-btns button:${button}-child')`)
+      const url = opened.shift()
+      assert.equal(url?.pathname, path)
+      assert.equal(url.searchParams.get('ep'), '20', 'apply the 12-episode collection offset once')
+      if (button === 'first') assert.equal(url.searchParams.get('bgmId'), '101')
+    }
+    assert.deepEqual(trackWrites, [], 'opening a source must not edit the journal')
+    for (const title of ['夏目友人帐', '摇曳露营△']) {
+      await openWatch(title)
+      assert.deepEqual(await choices(), [], 'no next episode on an unstarted or completed track')
+      await closeWatch()
+    }
+    console.log(`PASS tracks watch: ${view} ${width}px, cancel/reopen 7, next 8 → collection 20 on both links`)
+  }
+  await choose('卡片')
+  window.setContentSize(1360, 980)
+  await waitFor("innerWidth === 1360 && !!document.querySelector('.trk-title')")
+
+  // 模拟选源期间手帐更新；旧的「下一话」不能跟着进度再往前跳一集
+  await openWatch('葬送的芙莉莲')
+  await pickNext()
+  await click(`${cdnCardImg}.closest('article').querySelector('.ep-plus')`)
+  await waitFor("document.querySelector('.wsrc-episodes button')?.textContent === '第 8 话'")
+  assert.deepEqual(await choices(), [['第 8 话', 'true'], ['第 9 话', 'false']], 'new journal progress must reset a pending next choice')
+  await closeWatch()
+  await click(`${cdnCardImg}.closest('article').querySelector('.ep-minus')`)
+  await waitFor("!!document.querySelector('button[title=\"挑个源看第 7 话\"]')")
+
   const labels = () => read("Array.from(document.querySelectorAll('.trk-marks .rank-stamp,.list-season.rank-stamp'), n => n.textContent)")
   assert.equal(await read("document.querySelector('.anime-order .on').textContent"), '今日优先')
   const titles = () => read("Array.from(document.querySelectorAll('.trk-title,.trk-list-title'), n => n.title)")
