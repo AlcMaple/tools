@@ -33,6 +33,7 @@
     "warm:seasons": "tsx scripts/warm-calendar-seasons.ts",
     "test:calendar-today": "npm run build && tsx scripts/test-calendar-today.ts",
     "test:backup": "tsx scripts/test-backup.ts",
+    "test:backup-created-at": "npm run build && tsx scripts/test-backup-created-at.ts",
     "test:account-reset": "tsx scripts/test-account-reset.ts",
     "test:admin-audit": "npm run build && tsx scripts/test-admin-audit.ts",
     "test:admin-accounts": "tsx scripts/test-admin-accounts.ts",
