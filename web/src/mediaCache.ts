@@ -39,7 +39,7 @@ async function topDir(): Promise<FileSystemDirectoryHandle | null> {
 
 // 已下完的集 meta.total 就是总字节（mp4 是源站长度，HLS 是下完时累计的字节），不用再逐片 getFile：
 // 一集有几百个分片文件，缓存几十集时逐个读文件是放映室打开慢的根因。没下完或旧数据（total 为 0）才扫目录，且并行读
-async function readEntry(hash: string, dir: FileSystemDirectoryHandle): Promise<(Meta & { hash: string; bytes: number }) | null> {
+async function readMeta(dir: FileSystemDirectoryHandle): Promise<Meta | null> {
   let meta: Meta
   try {
     meta = JSON.parse(await (await (await dir.getFileHandle('meta.json')).getFile()).text()) as Meta
@@ -47,6 +47,12 @@ async function readEntry(hash: string, dir: FileSystemDirectoryHandle): Promise<
     if ((err as DOMException).name === 'NotFoundError') return null
     throw err
   }
+  return meta
+}
+
+async function readEntry(hash: string, dir: FileSystemDirectoryHandle): Promise<(Meta & { hash: string; bytes: number }) | null> {
+  const meta = await readMeta(dir)
+  if (!meta) return null
   if (meta.complete && meta.total > 0) return { ...meta, hash, bytes: meta.total }
   const files: Promise<number>[] = []
   for await (const [name, handle] of dir.entries()) {
@@ -106,16 +112,32 @@ export async function removeCachedEpisode(hash: string): Promise<void> {
   if (top) await top.removeEntry(hash, { recursive: true })
 }
 
-// 超过 30 天没再播放的集删掉；鉴赏神回不删。神回查不到时这一番先不动，下次打开再判。
+// 清理只看保存时间，避免为未过期的半集逐片打开文件。收藏状态未知时保留缓存
 export async function cleanupExpiredEpisodes(): Promise<void> {
   if (!mediaCacheSupported()) return
-  const entries = await listCachedEpisodes()
-  for (const e of entries) {
-    if (e.daysLeft > 0 || e.good || !e.knownGood) continue
+  const top = await topDir()
+  if (!top) return
+  const cutoff = Date.now() - KEEP_DAYS * DAY_MS
+  const good = new Map<number, Set<number> | null>()
+  for await (const [hash, handle] of top.entries()) {
+    if (handle.kind !== 'directory') continue
+    const dir = handle as FileSystemDirectoryHandle
     try {
-      await removeCachedEpisode(e.hash)
+      const meta = await readMeta(dir)
+      if (!meta || !Number.isFinite(meta.savedAt) || meta.savedAt > cutoff) continue
+      const id = meta.bgmId
+      if (id !== null) {
+        if (!Number.isSafeInteger(id) || id <= 0) continue
+        if (!good.has(id)) good.set(id, (await goodEpisodesOf([id])).get(id) ?? null)
+        const protectedEpisodes = good.get(id)
+        if (!protectedEpisodes || protectedEpisodes.has(meta.ep)) continue
+      }
+      // 等待网络期间另一个标签页可能已经开始续下
+      const latest = await readMeta(dir)
+      if (!latest || latest.savedAt !== meta.savedAt || latest.bgmId !== id || latest.ep !== meta.ep) continue
+      await top.removeEntry(hash, { recursive: true })
     } catch (err) {
-      console.error('[media-cache] 清理过期缓存失败', e.title, e.ep, err)
+      console.error('[media-cache] 清理过期缓存失败', err)
     }
   }
 }
