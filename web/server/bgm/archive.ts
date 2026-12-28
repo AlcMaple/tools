@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { hasActiveCoverWrite } from '../cover-file-lock'
 import Database from 'better-sqlite3'
-import { constants, copyFileSync, existsSync, linkSync, renameSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, linkSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ARCHIVE_START } from '../../shared/archive-id'
 import { dataDir, coversDir } from '../data-dir'
@@ -36,7 +37,7 @@ export function recoverSplit(db: DB) {
   }
 }
 
-function migrate(db: DB, from: number, to: number, files: [string, string][]) {
+function migrate(db: DB, from: number, to: number, actor: number, files: [string, string][]) {
   db.pragma('defer_foreign_keys = ON')
   const copy = (dir: string, prefix: string) => {
     const source = join(dir, prefix + from),
@@ -44,6 +45,15 @@ function migrate(db: DB, from: number, to: number, files: [string, string][]) {
     if (existsSync(target)) throw Error('目标封面已存在，未覆盖 ' + target)
     copyFileSync(source, target, constants.COPYFILE_EXCL)
     files.push([source, target])
+    if (has(db, 'cover_events')) {
+      const owner = Number(prefix.split('_')[0])
+      const bytes = readFileSync(target)
+      const sha = createHash('sha256').update(bytes).digest('hex')
+      const event = db.prepare('INSERT INTO cover_events(at,uid,bid,actor,action,title,sha,size,old_sha,old_size) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      const title = String(db.prepare('SELECT title FROM cover_inventory WHERE uid=? AND bid=?').pluck().get(owner,from) || '')
+      event.run(Date.now(),owner,from,actor,'拆分至 #'+to,title,null,null,sha,bytes.length)
+      event.run(Date.now(),owner,to,actor,'拆分自 #'+from,title,sha,bytes.length,null,null)
+    }
   }
   if (has(db, 'tracks')) {
     for (const r of db
@@ -174,7 +184,7 @@ export function splitReview(db: DB, id: number, revision: number, uid: number) {
           index.close()
         }
         if (db.prepare('SELECT 1 FROM bgm_archives WHERE archive_id=?').get(archive)) throw Error('内部编号已存在')
-        migrate(db, review.subject, archive, files)
+        migrate(db, review.subject, archive, uid, files)
         db.prepare('INSERT INTO bgm_archives VALUES (?,?,?)').run(id, review.subject, archive)
         db.prepare("UPDATE bgm_reviews SET decision='different',reviewer=?,reviewed=?,revision=revision+1 WHERE id=?").run(
           uid,

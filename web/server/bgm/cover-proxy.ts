@@ -218,6 +218,12 @@ function cacheBase(path: string): string {
   return join(cacheDir, createHash('sha1').update(path).digest('hex'))
 }
 
+export async function localCoverPreview(path: string) {
+  const local = await readCached(cacheBase(path))
+  const original = path.replace(/^\/r\/\d{2,4}(?=\/pic\/)/, '')
+  return local ?? (original !== path ? readCached(cacheBase(original)) : null)
+}
+
 export function getBgmCover(path: string, priority: CoverRequestPriority = 'high', webp = true): Promise<CoverImage> {
   if (!webp || !path.startsWith('/r/')) return loadImage(path, priority)
   return getBgmCoverThumb(path, priority, effective => loadImage(path, effective), () => inflight.get(path)?.promote())

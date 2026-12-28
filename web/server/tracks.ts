@@ -1,3 +1,4 @@
+import { coverChange } from './cover-journal'
 import { validCover } from './bgm/cover-validation'
 import { tally, seasonReason } from './operation-history'
 import { trackCatalog, type TrackCatalog } from './bgm/catalog'
@@ -735,7 +736,10 @@ function applyBgmImport(uid: number, items: BgmCollectionAnime[]): { added: numb
         score: item.score > 0 ? item.score : previous.score,
         updated_at: now,
       })
-      if (hasBgmCover && previous.cover_mime) orphaned.push(item.bgmId)
+      if (hasBgmCover && previous.cover_mime) {
+        coverChange(uid,item.bgmId,uid,'BGM 导入移除个人封面',previous.title_cn || previous.title)
+        orphaned.push(item.bgmId)
+      }
       updated++
     }
 
@@ -1267,6 +1271,7 @@ tracks.put('/:bgmId', async (c) => {
     args.push(now)
     db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE user_id = ? AND bgm_id = ?`)
       .run(...args, uid, bgmId)
+    if (hasCover && prev.cover_mime) coverChange(uid,bgmId,uid,body.cover ? '改用链接或目录封面' : '恢复默认',prev.title_cn || prev.title)
     bumpRev(uid)
     return {
       row: oneStmt.get(uid, bgmId) as TrackRow,
@@ -1365,6 +1370,10 @@ function linkPrivateTrack(uid: number, customBgmId: number, bgmId: number, detai
         uid,
         customBgmId,
       )
+      if (current.cover_mime) {
+        coverChange(uid,customBgmId,uid,'关联至 #'+bgmId,current.title_cn || current.title)
+        if (keepLocalCover && localBytes) coverChange(uid,bgmId,uid,'关联自 #'+customBgmId,titleCn || title,localBytes)
+      }
       if (bgmId > 0 && (detail.name.trim() || titleCn)) saveSearchAddition({
         bgmId,
         name: detail.name.trim(),
@@ -1482,6 +1491,10 @@ tracks.delete('/:bgmId', async (c) => {
   const bgmId = Number(c.req.param('bgmId'))
   if (!Number.isInteger(bgmId) || bgmId === 0) return c.json({ error: 'bgmId 不合法' }, 400)
   const remove = db.transaction(() => {
+    const old = oneStmt.get(uid,bgmId) as TrackRow | undefined
+    if (old && (old.cover_mime || db.prepare('SELECT 1 FROM cover_events WHERE uid=? AND bid=?').get(uid,bgmId))) {
+      coverChange(uid,bgmId,uid,'删除追番',old.title_cn || old.title)
+    }
     const result = delStmt.run(uid, bgmId)
     if (result.changes > 0) bumpRev(uid)
   })
@@ -1518,6 +1531,7 @@ tracks.post('/:bgmId/cover', async (c) => {
       if (!oneStmt.get(uid, bgmId)) return undefined
       db.prepare('UPDATE tracks SET cover = ?, cover_mime = ?, updated_at = ? WHERE user_id = ? AND bgm_id = ?')
         .run(coverSentinel(bgmId), file.type, Date.now(), uid, bgmId)
+      coverChange(uid,bgmId,uid,current.cover_mime ? '更换个人封面' : '上传个人封面',current.title_cn || current.title,bytes)
       bumpRev(uid)
       return oneStmt.get(uid, bgmId) as TrackRow
     })
@@ -1867,7 +1881,11 @@ async function syncTracks(c: Context): Promise<Response> {
       if (desktop && t.replaceCover === true) {
         put('cover', nextCover)
         put('cover_mime', '')
-        if (existing.get(id)?.cover_mime) orphaned.push(id)
+        const old = existing.get(id)
+        if (old?.cover_mime) {
+          coverChange(uid,id,uid,'同步移除个人封面',old.title_cn || old.title)
+          orphaned.push(id)
+        }
       } else if (nextCover && !existing.get(id)?.cover_mime) put('cover', nextCover)
       // 0 / 缺失代表 app 不知道，不得把服务器从周历得到的正确信息抹掉。
       if (validIncomingWeekday) put('air_weekday', validIncomingWeekday)
@@ -1887,6 +1905,10 @@ async function syncTracks(c: Context): Promise<Response> {
     for (const id of incoming.keys()) if (!existing.has(id)) count++
     for (const id of deletes) {
       if (!existing.has(id)) continue
+      const old = existing.get(id)!
+      if (old.cover_mime || db.prepare('SELECT 1 FROM cover_events WHERE uid=? AND bid=?').get(uid,id)) {
+        coverChange(uid,id,uid,'同步删除追番',old.title_cn || old.title)
+      }
       delStmt.run(uid, id)
       count--
       if (existing.get(id)?.cover_mime) orphaned.push(id)

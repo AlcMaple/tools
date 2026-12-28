@@ -1,3 +1,4 @@
+import { coverChange } from '../cover-journal'
 import { validCover } from './cover-validation'
 import { tally, seasonReason } from '../operation-history'
 import type { Operations } from '../../shared/operations'
@@ -575,7 +576,7 @@ function checkCoverQuota(adminId: number, id: number): number {
   return day
 }
 
-async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null, expectedIndex = openOfflineIndex()): Promise<void> {
+async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null, expectedIndex = openOfflineIndex(), link = false): Promise<void> {
   const file = coverFile(id)
   const tmp = `${file}.${randomUUID()}.tmp`
   try {
@@ -590,6 +591,7 @@ async function storeCover(adminId: number, id: number, image: { bytes: Uint8Arra
       recordCoverUpdate.run(day, adminId, id)
       upsertCoverOverride.run(id, image?.mime ?? '', Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
       if (!image) dropEmpty.run(id)
+      coverChange(0,id,adminId,!image ? '恢复默认' : link ? '链接导入' : hadCover ? '更换全站封面' : '上传全站封面',catalogTitle(id),image?.bytes)
       recordAdminAction(adminId, !image ? 'cover.remove' : hadCover ? 'cover.update' : 'cover.upload', id, catalogTitle(id),
         image ? '目录封面' : '恢复默认封面')
       return true
@@ -693,7 +695,7 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: num
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     throw new CatalogEditError(timedOut ? '服务器 20 秒内没下载完这张图，可以先存到本地再上传' : '服务器连不上图片所在网站，可以先存到本地再上传')
   }
-  await storeCover(adminId, id, image, expectedIndex)
+  await storeCover(adminId, id, image, expectedIndex, true)
 }
 
 export async function clearCatalogCover(id: number, adminId: number): Promise<void> {

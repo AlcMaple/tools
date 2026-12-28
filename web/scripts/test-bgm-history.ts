@@ -51,6 +51,7 @@ try {
   process.env.AUTH_SECRET = 'local-review-fixture'
   process.env.FEEDBACK_ADMIN_USER_IDS = '1'
   const { db: ledger } = await import('../server/db')
+  await import('../server/cover-journal')
   const { default: auth, issueSession } = await import('../server/auth')
   const { Hono } = await import('hono')
   const app = new Hono()
@@ -116,6 +117,7 @@ try {
   const response = await split()
   assert.equal(response.status, 200)
   const archive = (await response.json()).archiveId
+  assert.equal(ledger.prepare('SELECT count(*) FROM cover_events WHERE bid=? AND sha IS NOT NULL').pluck().get(archive), 2)
   assert.ok(archive > 0 && archive !== 12909)
   assert.equal((await split()).status, 409)
   assert.equal(work(), 'B')

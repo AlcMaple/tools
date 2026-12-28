@@ -79,6 +79,9 @@ try {
   const { issueSession } = await import('../server/auth')
   const { sameOriginGuard, securityHeaders } = await import('../server/security')
   const tracks = (await import('../server/tracks')).default
+  assert.equal(db.prepare('SELECT count(*) FROM cover_events').pluck().get(), 0)
+  assert.equal(db.prepare('SELECT cover FROM tracks WHERE user_id=1 AND bgm_id=999').pluck().get(), '/api/tracks/999/cover-file')
+  assert.deepEqual(readFileSync(join(dir, 'data/covers/1_999')), PNG)
   const reviews = (await import('../server/reviews')).default
   const backup = (await import('../server/backup')).default
   const { coversDir } = await import('../server/data-dir')
@@ -217,6 +220,7 @@ try {
     assert.equal(status, 200, JSON.stringify(body))
     assert.equal(body.tracks.added, 2)
     assert.equal(body.covers.imported, 1)
+    assert.equal(db.prepare('SELECT action FROM cover_events WHERE uid=? AND bid=100 ORDER BY seq DESC LIMIT 1').pluck().get(alice), '备份恢复')
   })
 
   await check('coverFile 指的文件不在包里：回退网址、计入 missing', async () => {
@@ -261,6 +265,7 @@ try {
     const { status, body } = await importFile('replacement.zip', zipSync(files), aliceCk)
     assert.equal(status, 200, JSON.stringify(body))
     assert.equal(body.covers.imported, 1)
+    assert.equal(db.prepare('SELECT action FROM cover_events WHERE uid=? AND bid=100 ORDER BY seq DESC LIMIT 1').pluck().get(alice), '备份恢复')
     assert.notEqual(rows(alice).find((r) => r.bgm_id === 100)!.cover_revision, previousRevision)
     assert.ok(readFileSync(join(coversDir, String(alice) + '_100')).equals(PNG))
   })

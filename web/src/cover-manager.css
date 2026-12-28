@@ -1,0 +1,228 @@
+.cm {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cm-line,
+.cm-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.cm-line input {
+  width: 0;
+  min-height: 42px;
+  padding: 6px 10px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 16px;
+  min-width: min(145px, 100%);
+  flex: 1 1 145px;
+}
+.cm-total {
+  font-size: 21px;
+}
+.cm-total ~ button,
+.cm-line .btn-ghost {
+  margin-left: auto;
+}
+.cm-link,
+.cm-card,
+.cm-delta {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  min-height: 38px;
+  overflow-wrap: anywhere;
+}
+.cm-link,
+.cm-ok {
+  color: var(--teal);
+  font-weight: 600;
+  font-size: 14px;
+}
+.cm-alert,
+.cm [role='alert'] {
+  background: var(--gold-hl);
+  color: #795518;
+  border-radius: 8px;
+  padding: 4px 6px;
+}
+.cm [aria-pressed='true'] {
+  color: var(--card);
+  background: var(--teal);
+}
+.cm-card {
+  flex-wrap: nowrap;
+}
+.cm img {
+  width: 52px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+.cm .ops-detail summary {
+  display: block;
+  font-size: 13px;
+  min-height: 36px;
+  padding-top: 6px;
+}
+.cm .ops-detail summary::after {
+  content: none;
+}
+.cm-card .cm-alert,
+.cm-delta span {
+  display: block;
+  margin-top: 4px;
+  width: fit-content;
+}
+.cm .cm-sheet {
+  position: relative;
+  padding: 18px clamp(12px, 4cqw, 22px) 12px;
+  border-radius: var(--wob-3);
+  box-shadow: 2px 3px 0 var(--paper-2);
+  border-color: var(--silver-line);
+}
+.cm-sheet::before {
+  content: '';
+  position: absolute;
+  width: 66px;
+  height: 14px;
+  top: -7px;
+  left: 42%;
+  background: repeating-linear-gradient(45deg, var(--sakura-wash) 0 5px, transparent 5px 9px), #f9ccd6b8;
+  transform: rotate(-4deg);
+  pointer-events: none;
+}
+.cm-total {
+  font: 16px var(--font-hand);
+  color: var(--ink);
+}
+.cm-total b {
+  font-size: 30px;
+  line-height: 1.2;
+  background: linear-gradient(transparent 68%, var(--gold-hl) 68% 91%, transparent 91%);
+  padding: 0 3px;
+}
+.cm-ledger {
+  margin: 12px 0 8px;
+}
+.cm-ledger button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 14px var(--font-body);
+  min-height: 44px;
+  color: var(--ink);
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+}
+.cm-ledger button span {
+  flex: 1;
+  border-bottom: 2px dotted var(--silver-line);
+  align-self: center;
+}
+.cm-ledger b {
+  font: 17px var(--font-hand);
+}
+.cm-ledger .ic:first-child {
+  color: var(--teal);
+  background: var(--teal-wash);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--wob-1);
+  padding: 5px;
+}
+.cm-ledger button:nth-child(2) .ic:first-child {
+  color: var(--lav);
+  background: var(--lav-wash);
+}
+.cm-ledger button:nth-child(3) .ic:first-child {
+  color: var(--sakura);
+  background: var(--sakura-wash);
+}
+.cm-ledger .ic:last-child {
+  transform: rotate(-90deg);
+  color: var(--ink-sub);
+}
+.cm-health {
+  border-top: 1px dashed var(--silver-line);
+  padding: 12px 0 4px;
+  justify-content: space-between;
+}
+.cm-ok,
+.cm-health .cm-alert,
+.cm-notes summary {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.cm-notes {
+  color: var(--ink-sub);
+  font-size: 12px;
+}
+.cm-notes summary {
+  cursor: pointer;
+  min-height: 36px;
+}
+.cm-notes summary::-webkit-details-marker {
+  display: none;
+}
+.cm-notes[open] summary .ic {
+  transform: rotate(180deg);
+}
+.cm-filter {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(146px, 100%), 1fr));
+  gap: 8px;
+}
+.cm-filter .dd-host {
+  width: 100%;
+  min-width: 0;
+}
+.cm .cm-card img {
+  padding: 3px;
+  background: var(--card);
+  box-shadow: 0 1px 4px var(--ink-faint);
+  border-radius: 2px;
+  transform: rotate(-2deg);
+}
+.cm-card strong {
+  font-size: 15px;
+}
+.cm-card {
+  color: var(--ink-sub);
+  line-height: 1.7;
+}
+.cm-card strong {
+  color: var(--ink);
+}
+
+.cm .cm-notes > summary::after {
+  content: none;
+}
+.cm .cm-notes > summary {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.cm .cm-notes > summary .ic {
+  flex-shrink: 0;
+}
+.cm-notes .cm-link,
+.cm-notes .cm-delta {
+  display: block;
+}
+.cm .cm-notes p {
+  margin: 4px 0;
+}

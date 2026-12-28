@@ -1,3 +1,4 @@
+import { coverChange } from './cover-journal'
 import { randomUUID } from 'node:crypto'
 import type { HonoRequest, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -187,7 +188,10 @@ export function publishSharedAnime(id: number, author: number, privateId: number
   if (!isSharedAnimeId(id)) throw new SharedAnimeError('作品编号不正确')
   const values = valuesFor(id, fields)
   insert.run({ ...values, author, privateId })
-  if (cover) upsertCover.run(id, values.revision, cover.mime, cover.bytes)
+  if (cover) {
+    upsertCover.run(id, values.revision, cover.mime, cover.bytes)
+    coverChange(0,id,author,'发布公开条目',fields.title || fields.originalTitle,cover.bytes)
+  }
   version++
 }
 
@@ -212,10 +216,12 @@ export const updateSharedAnime = db.transaction((id: number, uid: number, admin:
   }
   if (cover === null) {
     const removed = removeCover.run(id)
+    if (removed.changes) coverChange(0,id,uid,'移除公开封面',title)
     if (moderating && removed.changes) recordAdminAction(uid, 'cover.remove', id, title, '公开条目封面')
   } else if (cover) {
     const hadCover = moderating && !!coverRevision.get(id)
     upsertCover.run(id, values.revision, cover.mime, cover.bytes)
+    coverChange(0,id,uid,'保存公开封面',title,cover.bytes)
     if (moderating) recordAdminAction(uid, hadCover ? 'cover.update' : 'cover.upload', id, title, '公开条目封面')
   }
   bumpReaders.run(id)

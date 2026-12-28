@@ -84,11 +84,14 @@
 .form-note.err { color: var(--sakura); }
 
 .admin-settings { display: grid; gap: 10px; max-width: 36rem; padding-top: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
-.admin-settings .admin-tabs { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); width: 100%; }
+.admin-settings .admin-tabs { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); width: 100%; }
 .admin-settings .admin-tabs > button { min-height: 40px; padding: 4px 0; white-space: nowrap; }
-@container (max-width: 465px) {
-  .admin-settings .admin-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; border-radius: 16px; padding: 4px; }
+@container (max-width: 485px) {
+  .admin-settings .admin-tabs { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; border-radius: 16px; padding: 4px; }
   .admin-settings .admin-tabs > button { border-radius: 11px; min-height: 44px; }
+}
+@container (max-width: 285px) {
+  .admin-settings .admin-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
 @container (max-width: 220px) {
   .admin-settings .admin-tabs { grid-template-columns: repeat(2,minmax(0,1fr)); }

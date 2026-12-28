@@ -1,3 +1,4 @@
+import { coverChange } from './cover-journal'
 // 备份导入导出 —— 用户把自己的追番、点评 / 推荐与接单评估带走一份，服务器炸了也能导回来。
 // 意图与取舍见 docs/intent/web-import-export.md，这里只写代码没法自解释的部分。
 //
@@ -603,6 +604,7 @@ backup.post('/import', async (c) => {
         if (t.coverBytes) {
           writeFileSync(T.coverFilePath(uid, t.bgmId), t.coverBytes)
           written.push(t.bgmId)
+          coverChange(uid,t.bgmId,uid,'备份恢复',t.titleCn || t.title,t.coverBytes)
           cover = T.coverSentinel(t.bgmId)
           coverMime = t.coverMime
           summary.covers.imported++

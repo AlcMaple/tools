@@ -1,3 +1,4 @@
+import { CoverManager } from './CoverManager'
 import { OperationsCenter } from './OperationsCenter'
 import { BgmReviews } from './BgmReviews'
 import { ask } from './ConfirmAction'
@@ -13,7 +14,7 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
   const [loadError, setLoadError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
-  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs' | 'operations' | 'limits' | 'bgm'>('admin')
+  const [role, setRole] = useState<'admin' | 'restrictedCatalog' | 'logs' | 'covers' | 'operations' | 'limits' | 'bgm'>('admin')
   const [changes, setChanges] = useState(new Map<number, AdminChange>())
   const [saving, setSaving] = useState(false)
 
@@ -32,7 +33,7 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
   }, [attempt])
 
   function changeRole(user: AdminAccount, checked: boolean): void {
-    if (role === 'operations' || role === 'limits' || role === 'logs' || role === 'bgm') return
+    if (role === 'covers' || role === 'operations' || role === 'limits' || role === 'logs' || role === 'bgm') return
     setChanges(current => {
       const next = new Map(current)
       const change = { ...next.get(user.id), id: user.id, [role]: user[role] === checked ? undefined : checked }
@@ -74,12 +75,13 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
         <button type="button" className={editingAdmins ? 'on' : ''} aria-pressed={editingAdmins} onClick={() => setRole('admin')}>管理权限</button>
         <button type="button" className={role === 'restrictedCatalog' ? 'on' : ''} aria-pressed={role === 'restrictedCatalog'} onClick={() => setRole('restrictedCatalog')}>受限番剧</button>
         <button type="button" className={role === 'operations' ? 'on' : ''} aria-pressed={role === 'operations'} onClick={() => setRole('operations')}>后台任务</button>
+        <button type="button" className={role === 'covers' ? 'on' : ''} aria-pressed={role === 'covers'} onClick={() => setRole('covers')}>封面管理</button>
         <button type="button" className={role === 'logs' ? 'on' : ''} aria-pressed={role === 'logs'} onClick={() => setRole('logs')}>操作日志</button>
         <button type="button" className={role === 'bgm' ? 'on' : ''} aria-pressed={role === 'bgm'} onClick={() => setRole('bgm')}>BGM</button>
         <button type="button" className={role === 'limits' ? 'on' : ''} aria-pressed={role === 'limits'} onClick={() => setRole('limits')}>登录限制</button>
       </div>
     </div>
-    {role === 'operations' ? <OperationsCenter key={owner} /> : role === 'limits' ? <LoginLimits owner={owner} /> : role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
+    {role === 'covers' ? <CoverManager key={owner} /> : role === 'operations' ? <OperationsCenter key={owner} /> : role === 'limits' ? <LoginLimits owner={owner} /> : role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
       : loadError ? <div className="row mt12">
         <span role="alert" className="small">{loadError}</span>
         <button className="btn btn-sm" type="button" onClick={() => setAttempt(attempt + 1)}>重新读取</button>

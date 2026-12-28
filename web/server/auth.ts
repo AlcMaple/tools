@@ -1113,6 +1113,43 @@ function maskEmail(email: string): string {
   return `${email.slice(0, Math.min(2, at))}***${email.slice(at)}`
 }
 
+auth.get('/admins/covers', async c => {
+  c.header('Cache-Control','private, no-store')
+  c.header('X-Content-Type-Options','nosniff')
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({error:'需要管理员权限'},403)
+  const check = await import('./cover-check')
+  const q = c.req.query()
+  if (q.view === 'list') return c.json(check.list(q))
+  if (q.view !== 'detail' && q.view !== 'image') return c.json(check.status())
+  const uid = Number(q.uid), bid = Number(q.bid)
+  if (!Number.isSafeInteger(uid) || uid<0 || !Number.isSafeInteger(bid)) return c.json({error:'封面编号不正确'},400)
+  try {
+    if (q.view === 'detail') {
+      const detail = await check.detail({uid,bid},session.uid)
+      if (!isAdminUid(session.uid)) return c.json({error:'需要管理员权限'},403)
+      return c.json(detail)
+    }
+    const image = await check.picture({uid,bid},session.uid,q.original==='1',q.preview==='1')
+    if (!isAdminUid(session.uid)) return c.json({error:'需要管理员权限'},403)
+    if (!image) return c.json({error:'图片格式不支持'},422)
+    c.header('Content-Type',image.mime)
+    return c.body(new Uint8Array(image.bytes))
+  } catch(error) {
+    console.warn('[cover-check] 读取失败',error)
+    return c.json({error:'图片缺失或读取失败'},404)
+  }
+})
+
+auth.post('/admins/covers', async c => {
+  c.header('Cache-Control','private, no-store')
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({error:'需要管理员权限'},403)
+  const check = await import('./cover-check')
+  check.startCheck(c.req.query('full')==='1')
+  return c.json(check.status())
+})
+
 auth.get('/admins/operations', async c => {
   c.header('Cache-Control', 'no-store')
   const session = await getSession(c)
