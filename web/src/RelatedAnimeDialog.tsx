@@ -1,5 +1,6 @@
+import { CoverImage } from './CoverImage'
 import { useEffect, useRef, useState } from 'react'
-import { coverUrl, fetchRelatedAnime, type CatalogItem, type RelatedAnimeResult, type Track } from './api'
+import { coverImageProps, fetchRelatedAnime, type CatalogItem, type RelatedAnimeResult, type Track } from './api'
 import { useAuth } from './auth'
 import { Ic, Spinner } from './SketchIcon'
 import './styles/related-anime.css'
@@ -64,7 +65,7 @@ export function RelatedAnimeDialog({ id, tracks, onAdd, onClose }: {
           {data?.items.filter(item => item.relation === group).map(item => {
             const track = tracks.get(item.bgmId)
             return <article key={item.bgmId} className="related-card">
-              {item.cover ? <img src={coverUrl(item.cover, item.bgmId)} alt="" loading="lazy" /> : <span className="related-cover" aria-hidden="true">☆</span>}
+              {item.cover ? <CoverImage {...coverImageProps(item.cover, item.bgmId)} alt="" loading="lazy" /> : <span className="related-cover" aria-hidden="true">☆</span>}
               <div><h4>{item.nameCn || item.name}</h4><p className="muted small">{item.date || '日期未收录'}{item.eps ? ` · ${item.eps} 集` : ''}</p>
                 <div className="related-actions"><button className="btn btn-sm" type="button" onClick={() => setPath(prev => [...prev, item.bgmId])}>查看关联</button>
                   {track ? <span className="small">{statusLabel[track.status]} · 第 {track.episode} 集</span> : user ? <button className="btn btn-sm btn-primary" type="button" onClick={() => onAdd(item)}>加入想看</button> : <span className="small muted">登录后可加入想看</span>}

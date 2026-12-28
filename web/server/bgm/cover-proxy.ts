@@ -1,14 +1,11 @@
-// BGM 封面代理的取图层：磁盘缓存 + 在途去重 + 与旧封面查条目共用的上游队列。
-//
-// 并发上限不能约束一批请求的速率，旧百科封面还会先查 BGM 条目。两种请求共用错峰队列；
-// 两个请求可同时进行，慢图不应阻塞整批封面的起步。
-// 一旦收到 429，停止尚未发出的请求，避免继续延长上游惩罚。这里不自动重试。
-// 图床封面 URL 带内容 hash，取到一次就落盘，后续可直接从磁盘返回。
+// 元数据和图片分开限速，磁盘读取不占图床名额
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { sniffCoverMime } from '../../shared/cover-image'
+import { bgmDisplayPath } from '../../shared/cover-image'
+import { validCover } from './cover-validation'
+import { getBgmCoverThumb } from './cover-webp'
 import { dataDir } from '../data-dir'
 import { noteBgmRequest } from './bgm-health'
 
@@ -23,7 +20,7 @@ const IMAGE_MAX_CONCURRENT = 4
 const IMAGE_REQUEST_GAP_MS = 150
 const MAX_BYTES = 8 * 1024 * 1024
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
-const TYPE_BY_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+const TYPE_BY_EXT: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' }
 
 export type CoverRequestPriority = 'high' | 'low'
 
@@ -33,7 +30,7 @@ export class CoverError extends Error {
   }
 }
 
-export interface CoverImage { contentType: string; body: Buffer<ArrayBuffer> }
+export interface CoverImage { source: string; contentType: string; body: Buffer<ArrayBuffer> }
 
 interface Waiter {
   priority: CoverRequestPriority
@@ -46,7 +43,7 @@ interface RequestQueue {
   noteRateLimit(): void
 }
 
-function createRequestQueue(opts: { maxQueue: number; maxConcurrent: number; minGapMs: number }): RequestQueue {
+function createRequestQueue(opts: { maxQueue: number; maxConcurrent: number; minGapMs: number; reserveForeground?: boolean }): RequestQueue {
   const highWaiting: Waiter[] = []
   const lowWaiting: Waiter[] = []
   let running = 0
@@ -60,7 +57,7 @@ function createRequestQueue(opts: { maxQueue: number; maxConcurrent: number; min
         promote: () => undefined,
       }
     }
-    if (running < opts.maxConcurrent) {
+    if (running < opts.maxConcurrent && (!opts.reserveForeground || priority === 'high' || running === 0)) {
       running++
       return { acquired: Promise.resolve(), promote: () => undefined }
     }
@@ -88,13 +85,16 @@ function createRequestQueue(opts: { maxQueue: number; maxConcurrent: number; min
       if (idx === -1) return
       lowWaiting.splice(idx, 1)
       waiter.priority = 'high'
-      highWaiting.push(waiter)
+      if (running < opts.maxConcurrent) {
+        running++
+        waiter.wake()
+      } else highWaiting.push(waiter)
     }
     return { acquired, promote }
   }
 
   function release(): void {
-    const next = highWaiting.shift() ?? lowWaiting.shift()
+    const next = highWaiting.shift() ?? (!opts.reserveForeground || running === 1 ? lowWaiting.shift() : undefined)
     if (next) next.wake()
     else running--
   }
@@ -126,7 +126,7 @@ function createRequestQueue(opts: { maxQueue: number; maxConcurrent: number; min
 }
 
 const metadataQueue = createRequestQueue({ maxQueue: META_MAX_QUEUE, maxConcurrent: META_MAX_CONCURRENT, minGapMs: META_REQUEST_GAP_MS })
-const imageQueue = createRequestQueue({ maxQueue: IMAGE_MAX_QUEUE, maxConcurrent: IMAGE_MAX_CONCURRENT, minGapMs: IMAGE_REQUEST_GAP_MS })
+const imageQueue = createRequestQueue({ maxQueue: IMAGE_MAX_QUEUE, maxConcurrent: IMAGE_MAX_CONCURRENT, minGapMs: IMAGE_REQUEST_GAP_MS, reserveForeground: true })
 
 const inflight = new Map<string, { job: Promise<CoverImage>; promote: () => void }>()
 
@@ -156,21 +156,11 @@ export function noteCoverRateLimit(): void {
   metadataQueue.noteRateLimit()
 }
 
-// 只拦明显截断和伪图片，不把文件头尾检查当成完整解码
-function intact(body: Buffer, mime: string): boolean {
-  const type = sniffCoverMime(body)
-  if (!type || type !== (mime === 'image/jpg' ? 'image/jpeg' : mime)) return false
-  if (type === 'image/webp') return body.readUInt32LE(4) + 8 <= body.length
-  if (type === 'image/jpeg') return body.includes(Buffer.from([0xff, 0xd9]), Math.max(3, body.length - 32))
-  if (type === 'image/png') return body.includes(Buffer.from('IEND'), 8)
-  return body.length > 13 && body.includes(0x3b, 13)
-}
-
 async function readCached(base: string): Promise<CoverImage | null> {
   for (const [ext, contentType] of Object.entries(TYPE_BY_EXT)) {
     try {
       const body = await readFile(base + '.' + ext)
-      if (intact(body, contentType)) return { contentType, body }
+      if (await validCover(body, contentType)) return { contentType, body, source: 'disk-image' }
       console.warn('[cover] invalid disk image', base.slice(-12), ext, body.length)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -193,7 +183,7 @@ async function fetchUpstream(path: string): Promise<CoverImage> {
   }
   noteBgmRequest(url, upstream.status)
   if (upstream.status === 429) noteImageRateLimit()
-  if (!upstream.ok || !upstream.body) {
+  if (upstream.status !== 200 || !upstream.body) {
     await upstream.body?.cancel()
     throw new CoverError(`upstream HTTP ${upstream.status}`, upstream.status === 404 ? 404 : 502)
   }
@@ -220,22 +210,48 @@ async function fetchUpstream(path: string): Promise<CoverImage> {
     reader.releaseLock()
   }
   const body = Buffer.concat(chunks, size)
-  if (!intact(body, contentType)) throw new CoverError('invalid cover bytes', 404)
-  return { contentType, body }
+  if (!await validCover(body, contentType)) throw new CoverError('invalid cover bytes', 502)
+  return { contentType, body, source: 'upstream' }
 }
 
-export function getBgmCover(path: string, priority: CoverRequestPriority = 'high'): Promise<CoverImage> {
+function cacheBase(path: string): string {
+  return join(cacheDir, createHash('sha1').update(path).digest('hex'))
+}
+
+export function getBgmCover(path: string, priority: CoverRequestPriority = 'high', webp = true): Promise<CoverImage> {
+  if (!webp || !path.startsWith('/r/')) return loadImage(path, priority)
+  return getBgmCoverThumb(path, priority, effective => loadImage(path, effective), () => inflight.get(path)?.promote())
+}
+
+// 预览和原图下载的语义不同，预览允许复用小图，但不能把它缓存在原图 URL 下
+export async function getBgmPreview(path: string): Promise<CoverImage> {
+  const original = await readCached(cacheBase(path))
+  return original ?? getBgmCover(bgmDisplayPath(path))
+}
+
+function loadImage(path: string, priority: CoverRequestPriority): Promise<CoverImage> {
   const existing = inflight.get(path)
   if (existing) {
     if (priority === 'high') existing.promote()
     return existing.job
   }
-  const base = join(cacheDir, createHash('sha1').update(path).digest('hex'))
+  const base = cacheBase(path)
   let promoteWaiter: () => void = () => undefined
   let promoted = priority === 'high'
   const job = (async () => {
     const cached = await readCached(base)
     if (cached) return cached
+    // 仅移除尺寸前缀，不按条目 ID 猜版本，也不把小图作为原图返回
+    const original = path.replace(/^\/r\/\d{2,4}(?=\/pic\/)/, '')
+    if (original !== path) {
+      const local = await readCached(cacheBase(original))
+      if (local) return { ...local, source: 'disk-original' }
+      const active = inflight.get(original)
+      if (active) {
+        if (promoted) active.promote()
+        return active.job
+      }
+    }
     return scheduleBgmImageRequest(async () => {
       const image = await fetchUpstream(path)
       const tmp = `${base}.tmp-${process.pid}`

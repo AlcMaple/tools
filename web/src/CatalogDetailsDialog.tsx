@@ -1,3 +1,4 @@
+import { CoverImage } from './CoverImage'
 import { useEffect, useState } from 'react'
 import { coverImageProps, fetchCatalogDetails, type CatalogDetails, type CatalogItem } from './api'
 import { Ic, Spinner } from './SketchIcon'
@@ -58,7 +59,7 @@ export function CatalogDetailsDialog({ id, onClose, canTrack, tracked, trackErro
       </>}>
         {exit.confirmation}
         {downloads && item && !item.downloadBlocked ? <CatalogDownloads title={item.nameCn || item.name} exit={exit} id={id} /> : error ? <p className="form-note err" role="alert">{error}</p> : !detail ? <p className="row"><Spinner size={20} />正在读取作品资料…</p> : <div className={cover ? 'shared-anime-cover' : undefined}>
-          {cover && <img className="dlg-cover shared-anime-cover-thumb" alt="公开封面" {...cover} />}
+          {cover && <CoverImage className="dlg-cover shared-anime-cover-thumb" alt="公开封面" {...cover} />}
           <div>
             {(originalTitle || detail.aliases.length > 0) && <dl className="catalog-details-names">
               {originalTitle && <><dt>作品原名</dt><dd>{originalTitle}</dd></>}

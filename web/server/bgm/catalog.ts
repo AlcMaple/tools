@@ -1,3 +1,4 @@
+import { validCover } from './cover-validation'
 import { tally, seasonReason } from '../operation-history'
 import type { Operations } from '../../shared/operations'
 import { isProtectedAnime } from './anime-index'
@@ -31,14 +32,13 @@ import { type CoverRequestPriority, getBgmCover, noteMetadataRateLimit, schedule
 import { noteBgmRequest } from './bgm-health'
 import { publicAddress } from '../agent/external-runtime'
 import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeCoverUrl, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
-import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES, sniffCoverMime } from '../../shared/cover-image'
+import { bgmDisplayPath, COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES, sniffCoverMime } from '../../shared/cover-image'
 import { openOfflineIndex, searchAnime } from './anime-index'
 import { offlineAnimeColumns, publicAnimeCondition } from './anime-search'
 import { externalEpisodeTotals } from './external-watch'
 
 // 实测口径：约 3 万部 × 2 次请求（条目 + 图片），8 秒一部约 2.8 天补完，远低于 BGM 对单 IP 的容忍度
 const BACKFILL_GAP_MS = 8_000
-const COVER_WIDTH = 400
 const COVER_PATH_RE = /^\/pic\//
 // 评分人数门槛：索引里一两个人打出 10 分的番有上百部（多是未播企划和 R18），不设门槛它们就占满第一屏。
 // 不够人数的照样列出，只是排在够人数的后面
@@ -609,7 +609,7 @@ export async function saveCatalogCover(id: number, file: File, adminId: number):
   const expectedIndex = openOfflineIndex()
   const bytes = new Uint8Array(await file.arrayBuffer())
   const mime = sniffCoverMime(bytes)
-  if (!mime) throw new CatalogEditError('图片格式不支持')
+  if (!mime || !await validCover(bytes, mime)) throw new CatalogEditError('图片格式不支持')
   await storeCover(adminId, id, { bytes, mime }, expectedIndex)
 }
 
@@ -662,7 +662,7 @@ async function downloadCover(start: string): Promise<{ bytes: Uint8Array; mime: 
       const bytes = Buffer.concat(chunks, size)
       // 图床会按 Accept 换格式，响应的 Content-Type 不一定和实际图片一致。
       const mime = sniffCoverMime(bytes)
-      if (!mime) throw new CatalogEditError('这个地址不是 PNG / JPEG / WebP / GIF 图片')
+      if (!mime || !await validCover(bytes, mime)) throw new CatalogEditError('这个地址不是 PNG / JPEG / WebP / GIF 图片')
       return { bytes, mime }
     } finally {
       await dispatcher.close()
@@ -750,7 +750,7 @@ export function cachedSubjectCoverPath(id: number): string | null {
   try {
     const url = new URL(row.path)
     if (url.hostname !== 'lain.bgm.tv' || !/^\/(r\/\d{2,4}\/)?pic\//.test(url.pathname)) return null
-    return `/api/cover${url.pathname.startsWith('/pic/') ? '/r/400' : ''}${url.pathname}`
+    return `/api/cover${bgmDisplayPath(url.pathname)}`
   } catch { return null }
 }
 
@@ -796,7 +796,7 @@ async function fetchSubjectCover(id: number, priority: CoverRequestPriority = 'h
     const pic = new URL(raw)
     if (pic.hostname !== 'lain.bgm.tv') return ''
     const m = pic.pathname.match(/\/pic\/.*/)
-    return m && COVER_PATH_RE.test(m[0]) ? `/r/${COVER_WIDTH}${m[0]}` : ''
+    return m && COVER_PATH_RE.test(m[0]) ? bgmDisplayPath(m[0]) : ''
   }, priority)
 }
 

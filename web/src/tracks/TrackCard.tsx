@@ -1,3 +1,4 @@
+import { CoverImage } from '../CoverImage'
 import { isArchiveId } from '../../shared/archive-id'
 import { ask } from '../ConfirmAction'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -114,7 +115,7 @@ export function TrackCard({
       {considering && <WearLayer />}
       <div className="trk-cover" onClick={onEdit} title="想改封面的话，戳我一下…" style={{ cursor: 'pointer', position: 'relative' }}>
         {cover.src ? (
-          <img className="cover-img" alt={title} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : undefined} decoding="async" {...cover} />
+          <CoverImage className="cover-img" alt={title} loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : undefined} decoding="async" {...cover} />
         ) : (
           <div className="cover-ph">☆</div>
         )}

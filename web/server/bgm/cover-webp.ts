@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Context } from 'hono'
+import { validCover } from './cover-validation'
+import type { CoverImage, CoverRequestPriority } from './cover-proxy'
 import { dataDir } from '../data-dir'
 
 const execFileAsync = promisify(execFile)
@@ -28,8 +30,9 @@ let warnedNoEncoder = false
 
 let encodeRunning = 0
 const encodeWaiting: Array<() => void> = []
+const warmWaiting: Array<() => void> = []
 
-const bgmThumbJobs = new Map<string, Promise<{ contentType: string; body: Buffer<ArrayBuffer> }>>()
+const bgmThumbJobs = new Map<string, { job: Promise<CoverImage>; priority: CoverRequestPriority }>()
 const derivedJobs = new Map<string, Promise<{ mime: string; bytes: Uint8Array }>>()
 const memoryThumbs = new Map<string, Uint8Array>()
 let memoryThumbBytes = 0
@@ -127,15 +130,17 @@ function resolveEncoder(): Promise<Encoder> {
   return encoderPromise
 }
 
-async function withEncodeSlot<T>(task: () => Promise<T>): Promise<T> {
-  if (encodeRunning >= MAX_ENCODE_CONCURRENT) {
-    await new Promise<void>(resolve => encodeWaiting.push(resolve))
-  }
-  encodeRunning++
+async function withEncodeSlot<T>(priority: CoverRequestPriority, task: () => Promise<T>): Promise<T> {
+  const warm = priority === 'low'
+  if (encodeRunning >= (warm ? 1 : MAX_ENCODE_CONCURRENT)) {
+    const waiting = warm ? warmWaiting : encodeWaiting
+    await new Promise<void>(resolve => waiting.push(resolve))
+  } else encodeRunning++
   try {
     return await task()
   } finally {
-    const next = encodeWaiting.shift()
+    // 唤醒时直接交接当前名额，等待者再自增会让计数永久超过上限
+    const next = encodeWaiting.shift() ?? (encodeRunning === 1 ? warmWaiting.shift() : undefined)
     if (next) next()
     else encodeRunning--
   }
@@ -144,7 +149,7 @@ async function withEncodeSlot<T>(task: () => Promise<T>): Promise<T> {
 export async function encodeCoverWebp(
   bytes: Uint8Array,
   mime: string,
-  opts: { maxWidth: number; quality: number },
+  opts: { maxWidth: number; quality: number; priority?: CoverRequestPriority },
 ): Promise<Buffer<ArrayBuffer> | null> {
   const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime
   if (normalizedMime !== 'image/jpeg' && normalizedMime !== 'image/png' && normalizedMime !== 'image/webp') {
@@ -164,7 +169,7 @@ export async function encodeCoverWebp(
   const inPath = join(tmpdir(), `mt-cover-${id}.${ext}`)
   const outPath = join(tmpdir(), `mt-cover-${id}.webp`)
 
-  return withEncodeSlot(async () => {
+  return withEncodeSlot(opts.priority ?? 'high', async () => {
     try {
       await writeFile(inPath, bytes)
       if (encoder === 'cwebp') {
@@ -185,7 +190,7 @@ export async function encodeCoverWebp(
         await execFileAsync('ffmpeg', args, { timeout: 10_000, windowsHide: true })
       }
       const out = await readFile(outPath)
-      if (!intactWebp(out) || out.length >= bytes.length) return null
+      if (!intactWebp(out) || out.length >= bytes.length || !await validCover(out, 'image/webp')) return null
       return out
     } catch (error) {
       console.warn('[cover-webp] 缩略图编码失败:', error instanceof Error ? error.message : error)
@@ -199,39 +204,50 @@ export async function encodeCoverWebp(
 
 export function getBgmCoverThumb(
   path: string,
-  orig: { contentType: string; body: Buffer<ArrayBuffer> },
-): Promise<{ contentType: string; body: Buffer<ArrayBuffer> }> {
-  if (!path.startsWith('/r/')) return Promise.resolve(orig)
-  if (orig.contentType === 'image/gif' || orig.body.length < MIN_CONVERT_BYTES) return Promise.resolve(orig)
+  priority: CoverRequestPriority,
+  loadSource: (priority: CoverRequestPriority) => Promise<CoverImage>,
+  promote: () => void,
+): Promise<CoverImage> {
   const existing = bgmThumbJobs.get(path)
-  if (existing) return existing
+  if (existing) {
+    if (priority === 'high') {
+      existing.priority = 'high'
+      promote()
+    }
+    return existing.job
+  }
 
   const base = join(cacheDir, createHash('sha1').update(path).digest('hex'))
   const thumbFile = `${base}.w${BGM_THUMB_WIDTH}.webp`
   const job = (async () => {
     try {
       const cached = await readFile(thumbFile)
-      if (intactWebp(cached)) return { contentType: 'image/webp', body: cached }
+      if (intactWebp(cached) && await validCover(cached, 'image/webp')) {
+        return { contentType: 'image/webp', body: cached, source: 'disk-webp' }
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
+    const orig = await loadSource(bgmThumbJobs.get(path)?.priority ?? priority)
     const converted = await encodeCoverWebp(orig.body, orig.contentType, {
       maxWidth: BGM_THUMB_WIDTH,
       quality: BGM_THUMB_QUALITY,
+      priority: bgmThumbJobs.get(path)?.priority ?? priority,
     })
     if (!converted) return orig
     const tmp = `${base}.w${BGM_THUMB_WIDTH}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`
     try {
       await writeFile(tmp, converted)
       await rename(tmp, thumbFile)
-    } catch {
+    } catch (error) {
+      console.warn('[cover] 缩略图落盘失败', error)
       await unlink(tmp).catch(() => undefined)
     }
-    return { contentType: 'image/webp', body: converted }
+    return { contentType: 'image/webp', body: converted, source: orig.source + '-encoded' }
   })()
 
-  bgmThumbJobs.set(path, job)
-  const clear = () => { if (bgmThumbJobs.get(path) === job) bgmThumbJobs.delete(path) }
+  bgmThumbJobs.set(path, { job, priority })
+  const clear = () => { if (bgmThumbJobs.get(path)?.job === job) bgmThumbJobs.delete(path) }
   job.then(clear, clear)
   return job
 }

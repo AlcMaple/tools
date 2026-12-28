@@ -1,3 +1,4 @@
+import { bgmDisplayPath } from '../shared/cover-image'
 import { isProtectedAnime } from './bgm/anime-index'
 import { EPISODE_LIMITS } from '../shared/catalog-planning'
 import { parseCatalogPerformance } from '../shared/catalog-performance'
@@ -18,8 +19,8 @@ import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText, cachedSubjectCoverPath } from './bgm/catalog'
 import { officialDownloadPages, configuredExternalWatchIds, ExternalWatchError, readExternalWatch, reconcileWatchEpisodes, resolveExternalWatch, saveExternalWatch } from './bgm/external-watch'
-import { CoverError, getBgmCover, noteMetadataRateLimit, scheduleBgmMetadataRequest } from './bgm/cover-proxy'
-import { getBgmCoverThumb, getDerivedCoverThumb, wantsOriginalCover } from './bgm/cover-webp'
+import { CoverError, getBgmCover, getBgmPreview, noteMetadataRateLimit, scheduleBgmMetadataRequest } from './bgm/cover-proxy'
+import { getDerivedCoverThumb, wantsOriginalCover } from './bgm/cover-webp'
 import { searchAnime, indexStatus, isRestrictedIndexedAnime } from './bgm/anime-index'
 import { searchAdditions } from './bgm/search-additions'
 import { searchOnline } from './bgm/search-online'
@@ -641,7 +642,7 @@ app.get('/api/calendar/seasons/:key', async (c) => {
 // 路径按白名单放行，杜绝 SSRF。封面 URL 自带内容 hash、不变 → 长缓存。
 //
 // 两种形态都要过：`/pic/...`（原图）和 `/r/<宽>/pic/...`（图床按宽度实时缩放，周历在用，
-// 见 bgm/calendar.ts 的 COVER_WIDTH）。仍然只认 `pic/` 那一段，不放行图床上的任意路径。
+// 见 shared/cover-image.ts）。仍然只认 `pic/` 那一段，不放行图床上的任意路径。
 const COVER_PATH_RE = /^\/(r\/\d{2,4}\/)?pic\//
 const subjectCovers = new Map<number, { path: string; at: number }>()
 const subjectCoverRequests = new Map<number, Promise<string>>()
@@ -681,7 +682,7 @@ app.get('/api/subject-cover/:id', async (c) => {
       const data = await response.json() as { images?: Record<string, string> }
       const url = new URL(bgmCoverUrl(data.images ?? {}))
       if (url.hostname !== 'lain.bgm.tv' || !COVER_PATH_RE.test(url.pathname)) throw new Error('BGM cover missing')
-      const path = `/api/cover${url.pathname}`
+      const path = `/api/cover${bgmDisplayPath(url.pathname)}`
       if (subjectCovers.size >= 128) subjectCovers.delete(subjectCovers.keys().next().value!)
       if (isProtectedAnime(id) || indexStatus().builtAt !== version) throw Error('已暂停自动更新封面')
       subjectCovers.set(id, { path, at: Date.now() })
@@ -704,10 +705,12 @@ app.get('/api/cover/*', async (c) => {
   const path = c.req.path.replace(/^\/api\/cover/, '')
   if (!COVER_PATH_RE.test(path)) return c.text('forbidden', 403)
   try {
-    const orig = await getBgmCover(path, 'high')
     const thumb = path.startsWith('/r/')
-    if (thumb) c.header('Vary', 'Accept')
-    const image = thumb && !wantsOriginalCover(c) ? await getBgmCoverThumb(path, orig) : orig
+    const preview = !thumb && c.req.query('preview') === '1'
+    if (thumb || preview) c.header('Vary', 'Accept')
+    const webp = (thumb || preview) && !wantsOriginalCover(c)
+    const image = preview && webp ? await getBgmPreview(path) : await getBgmCover(path, 'high', webp)
+    c.header('X-Cover-Source', image.source)
     c.header('Content-Type', image.contentType)
     c.header('Cache-Control', 'public, max-age=2592000, immutable')
     return c.body(image.body)

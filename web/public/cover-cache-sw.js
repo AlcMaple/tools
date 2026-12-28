@@ -45,7 +45,9 @@ function saveCover(cache, request, response) {
     if (!self.createImageBitmap) return
     const bitmap = await createImageBitmap(await copy.clone().blob())
     bitmap.close()
-    await cache.put(request, copy)
+    const headers = new Headers(copy.headers)
+    headers.set('X-Cover-Validated', '1')
+    await cache.put(request, new Response(copy.body, { headers }))
     if (freeCoverSlots > 0) {
       freeCoverSlots--
       return
@@ -81,8 +83,20 @@ async function respondWithCachedCover(event) {
       if (!cached && acceptsWebp(event.request.headers.get('accept'))) {
         cached = await cache.match(event.request, { ignoreVary: true })
       }
+      // 原生 img 没有番库组件的解码修复逻辑；旧缓存使用前检查，坏图只清自己的键
+      if (cached && event.request.destination === 'image' && !cached.headers.has('X-Cover-Validated') && self.createImageBitmap) {
+        try {
+          const bitmap = await createImageBitmap(await cached.clone().blob())
+          bitmap.close()
+        } catch (error) {
+          swLog('invalid cached cover ' + error?.name)
+          await cache.delete(event.request, { ignoreVary: true })
+          cached = undefined
+        }
+      }
       if (cached) {
         const headers = new Headers(cached.headers)
+        headers.delete('X-Cover-Source')
         headers.set('X-Cover-Cache', 'hit')
         return new Response(cached.body, { headers, status: cached.status })
       }

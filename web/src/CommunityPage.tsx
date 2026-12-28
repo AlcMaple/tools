@@ -1,3 +1,4 @@
+import { CoverImage } from './CoverImage'
 import { isArchiveId } from '../shared/archive-id'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -300,7 +301,7 @@ export function AnimeReviewsView({
         <a className="btn btn-sm btn-ghost" href="/#/community/reviews"><Ic name="back" cls="ic ic-sm" /> 返回列表</a>
         {data && (
           <div className="community-profile-identity">
-            <img className="dlg-cover" alt="" {...coverImageProps(data.anime.cover)} onError={(e) => ((e.target as HTMLImageElement).style.visibility = 'hidden')} />
+            <CoverImage className="dlg-cover" alt="" {...coverImageProps(data.anime.cover)} />
             <div>
               <h1 className="title-sketch" style={{ fontSize: 30 }}>{title}</h1>
               <p className="muted small mt8">大家聊过 {data.review.length + data.recommend.length} 篇</p>

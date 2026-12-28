@@ -162,7 +162,7 @@ async function request(entry: Entry, variant: Variant, props: Props, repair: boo
     repairAcquired = true
   } else {
     normalAcquired = await acquireNormal(signal, () => entryPriority(entry, props.role))
-    if (!normalAcquired || signal.aborted) return
+    if (!normalAcquired) return
   }
   const deadline = new AbortController()
   const cancel = () => deadline.abort()
@@ -175,7 +175,8 @@ async function request(entry: Entry, variant: Variant, props: Props, repair: boo
       Accept: 'image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8',
     }
     if (reload) headers['X-Cover-Repair'] = '1'
-    const res = await fetch(variant.url, {
+    const preview = props.role === 'preview' && variant.url.startsWith('/api/cover/pic/')
+    const res = await fetch(preview ? variant.url + '?preview=1' : variant.url, {
       signal: deadline.signal,
       redirect: 'error', cache: reload ? 'reload' : 'default',
       headers,
@@ -214,7 +215,7 @@ async function request(entry: Entry, variant: Variant, props: Props, repair: boo
     if (signal.aborted) return
     entry.failed = true
     variant.offline = !variant.stopped && !navigator.onLine && !variant.resumed
-    variant.reload = stage !== 'http' && (cache !== 'network' || stage === 'transport' || entry.variants.length === 1)
+    variant.reload = stage === 'decode' && (cache !== 'network' || entry.variants.length === 1)
     variant.failed = true
     report(props, variant.offline ? 'offline' : stage, status, cache, false)
   } finally {
@@ -297,7 +298,7 @@ function CoverView(props: Props & { resource: string }) {
       entries.set(resource, entry)
       const primary = entry.variants[role === 'preview' ? 1 : 0] ?? entry.variants[0]
       const update = () => {
-        const src = primary.blob ?? (primary.failed ? entry.variants.find(v => v.blob)?.blob : undefined)
+        const src = primary.blob ?? entry.variants.find(v => v.blob)?.blob
         const offline = entry.variants.some(v => v.offline)
         const error = !src && !offline && !primary.job && primary.failed &&
           (primary.stopped || entry.variants.every(v => v.failed && !v.job))

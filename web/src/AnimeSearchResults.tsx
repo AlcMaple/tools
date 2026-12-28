@@ -1,3 +1,4 @@
+import { CoverImage } from './CoverImage'
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { isSharedAnimeId } from '../shared/shared-anime'
 import { coverImageProps, type AnimeHit } from './api'
@@ -42,7 +43,7 @@ export function AnimeSearchResultRow({ hit, children, className = 'sugg-item add
 
   return <div className={className}>
     <div className="add-hit-main">
-      {hit.cover && <img className="add-hit-cover" alt="" loading="lazy" {...coverImageProps(hit.cover, hit.bgmId)} />}
+      {hit.cover && <CoverImage className="add-hit-cover" alt="" loading="lazy" fetchPriority="high" {...coverImageProps(hit.cover, hit.bgmId)} />}
       <div className="add-hit-text">
         <div className="add-hit-title">{hit.nameCn || hit.name}</div>
         {subtitle && <div className="add-hit-sub">{subtitle}</div>}

@@ -1,7 +1,8 @@
+import { CoverImage } from './CoverImage'
 import { CatalogCover } from './CatalogCover'
 import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarItem, CalendarResult, SourceBinding, SourceId, Track, WatchMode } from './api'
-import { SOURCES, coverUrl, fetchCalendar, sourceById } from './api'
+import { SOURCES, coverImageProps, fetchCalendar, sourceById } from './api'
 import { useAuth } from './auth'
 const ExternalWatchEditButton = lazy(async () => ({ default: (await import('./CatalogExternalWatch')).ExternalWatchEditButton }))
 import { openFindAnime, requestAnimeWatch } from './findAnimeEvents'
@@ -833,7 +834,7 @@ export function Poster({
   const coverImage = !item.cover ? <div className="cover-ph">☆</div> : coverScope && onCoverPreview
     ? deferCover ? previewTrigger(<span className="catalog-art" data-state="loading" />)
       : <CatalogCover scope={coverScope} raw={item.cover} id={item.id} role="card" trigger={previewTrigger} />
-    : <img className="cover-img" src={coverUrl(item.cover)} alt={`${displayTitle} 封面`} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : undefined} decoding="async" draggable={false} />
+    : <CoverImage className="cover-img" {...coverImageProps(item.cover, item.id)} alt={`${displayTitle} 封面`} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : undefined} decoding="async" draggable={false} />
   const download = !item.downloadBlocked && <CatalogDownloadButton id={item.id} title={displayTitle} season={season} />
   const on = tracked
   const watchTrack = watch?.tracksById.get(item.id) ?? trialTrack(item)

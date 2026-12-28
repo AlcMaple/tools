@@ -4,7 +4,7 @@ import { ask, discard } from './ConfirmAction'
 // 全部番剧：管理员手改一张卡的中文名、标签和封面。改动全站共用，不是某个用户自己的追番
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CatalogItem } from './api'
-import { clearCatalogCover, saveCatalogCoverUrl, saveCatalogText, uploadCatalogCover } from './api'
+import { coverUrl, clearCatalogCover, saveCatalogCoverUrl, saveCatalogText, uploadCatalogCover } from './api'
 import { CatalogCover } from './CatalogCover'
 import { Ic, Spinner } from './SketchIcon'
 import { CatalogExternalWatch, EXTERNAL_WATCH_EDIT_LABEL } from './CatalogExternalWatch'
@@ -97,8 +97,9 @@ export function CatalogEditDialog({ item, userId, scope, onSaved, onClose }: {
   const edited = item.edited ?? { nameCn: false, tags: false, cover: false }
 
   const title = item.nameCn || item.name
-  const initialUrl = item.cover.startsWith('/api/catalog/') ? '' : item.cover
-  const urlDirty = coverUrlDraft.trim() !== initialUrl && !!coverUrlDraft.trim()
+  const displaySrc = coverUrl(item.cover, item.bgmId)
+  const initialUrl = displaySrc ? new URL(displaySrc, location.origin).href : ''
+  const urlDirty = !!coverUrlDraft.trim() && ![initialUrl, displaySrc, item.cover].includes(coverUrlDraft.trim())
   const dirty = nameCn !== item.nameCn || tags !== item.tags.join(' ')
   const close = async (): Promise<void> => {
     if (!busy && (!(dirty || urlDirty) || await discard())) onClose()
@@ -124,7 +125,7 @@ export function CatalogEditDialog({ item, userId, scope, onSaved, onClose }: {
 
   const changeCover = async (file?: File): Promise<void> => {
     const url = coverUrlDraft.trim()
-    if (busy || (!file && !url)) return
+    if (busy || (!file && !urlDirty)) return
     const action = '更换封面'
     const source = file ? file.name : '链接中的图片'
     if (item.cover && !await ask(action + '？', `将用「${source}」立即更新《${title}》的全站封面${edited.cover ? '，原自定义封面会被覆盖' : ''}${file && urlDirty ? '，未导入的图片链接将被舍弃' : ''}`, action, false)) return
@@ -239,7 +240,7 @@ export function CatalogEditDialog({ item, userId, scope, onSaved, onClose }: {
                   onKeyDown={e => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void changeCover() }
                   }} />
-                <button type="button" disabled={!!busy || !coverUrlDraft.trim()} onClick={() => void changeCover()}>导入封面</button>
+                <button type="button" disabled={!!busy || !urlDirty} onClick={() => void changeCover()}>导入封面</button>
               </div>
             ) : (
               <div className="cover-source-row">

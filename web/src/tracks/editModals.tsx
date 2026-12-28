@@ -1,7 +1,8 @@
+import { CoverImage } from '../CoverImage'
 import { ask } from '../ConfirmAction'
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
-import type { Track, TrackPatch } from '../api'
+import { coverImageProps, type Track, type TrackPatch } from '../api'
 import { Ic, Spinner } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
 import { ExternalWatchEditButton } from '../CatalogExternalWatch'
@@ -44,6 +45,8 @@ export function EditModal({
   const coverFileRef = useRef<HTMLInputElement>(null)
   const title = t.titleCn || t.title
   const cover = trackCoverImageProps(t, ownerId)
+  const initialUrl = cover.src ? new URL(cover.src, location.origin).href : ''
+  const openedUrl = useRef('')
   const sub = t.titleCn && t.title !== t.titleCn ? t.title : ''
   // 副标题行只在真有内容时才占位 —— 没有副标题也没有放送日 / 评分,就当这行容器不存在。
   const subLine = [sub, t.airWeekday ? `周${SHORT_DAY[t.airWeekday]}更新` : '', t.score > 0 ? `★ ${t.score.toFixed(1)}` : '']
@@ -52,11 +55,40 @@ export function EditModal({
 
   const canReplace = () => !t.cover || ask('更换个人封面？', `《${title}》原有的追番封面将被替换，不影响其他用户`, '更换封面', false)
   const commitCoverUrl = async (): Promise<void> => {
+    if (coverUploading) return
     const v = coverUrlDraft.trim()
-    if (v && v !== t.cover && !await canReplace()) return
+    const changed = v && v !== openedUrl.current && v !== initialUrl && v !== t.cover && v !== cover.src
+    if (changed) {
+      if (!await canReplace()) return
+      const input = coverFileRef.current
+      const image = new Image()
+      const next = coverImageProps(v, t.bgmId)
+      if (!next.src || !/^https?:\/\//i.test(v)) {
+        toast('请填写有效的图片链接', { err: true })
+        return
+      }
+      setCoverUploading(true)
+      try {
+        if (next.referrerPolicy) image.referrerPolicy = next.referrerPolicy
+        image.src = next.src
+        await image.decode()
+      } catch {
+        if (next.src.startsWith('/api/cover/')) {
+          void fetch('/api/catalog/performance', {
+            method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cover: `bgm:${t.bgmId}:edit:decode:0:unknown:0` }),
+          }).catch(() => undefined)
+        }
+        if (input?.isConnected) toast('新封面加载失败，已保留原封面', { err: true })
+        return
+      } finally {
+        setCoverUploading(false)
+      }
+      if (!input?.isConnected) return
+    }
     setCoverEditing(false)
     setCoverUrlDraft('')
-    if (v && v !== t.cover) onPatch(t.bgmId, { cover: v })
+    if (changed) onPatch(t.bgmId, { cover: v })
   }
 
   const pickCoverFile = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -127,14 +159,15 @@ export function EditModal({
               type="button"
               className="dlg-cover-btn"
               onClick={() => {
-                setCoverUrlDraft(t.cover && !t.cover.startsWith('/api/tracks/') ? t.cover : '')
+                openedUrl.current = initialUrl
+                setCoverUrlDraft(initialUrl)
                 setCoverEditing((v) => !v)
               }}
               title="点击编辑封面"
               disabled={coverUploading}
             >
               {cover.src ? (
-                <img className="dlg-cover" alt="" {...cover} />
+                <CoverImage className="dlg-cover" alt="" {...cover} />
               ) : (
                 <span className="dlg-cover dlg-cover-ph">{coverUploading ? <Spinner /> : '＋ 封面'}</span>
               )}
@@ -142,6 +175,7 @@ export function EditModal({
             {coverEditing && (
               <div className="dlg-cover-pop">
                 <input
+                  disabled={coverUploading}
                   value={coverUrlDraft}
                   onChange={(e) => setCoverUrlDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -152,8 +186,8 @@ export function EditModal({
                   autoFocus
                 />
                 <div className="dlg-cover-pop-actions">
-                  <button type="button" onClick={commitCoverUrl}>确定</button>
-                  <button type="button" onClick={() => coverFileRef.current?.click()}>本地上传</button>
+                  <button type="button" disabled={coverUploading} onClick={commitCoverUrl}>确定</button>
+                  <button type="button" disabled={coverUploading} onClick={() => coverFileRef.current?.click()}>本地上传</button>
                 </div>
                 <input
                   ref={coverFileRef}

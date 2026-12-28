@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -72,13 +73,17 @@ try {
   const current = async () => (await request('')).data.find((t: { bgmId: number }) => t.bgmId === id)
   db.prepare('UPDATE users SET admin_granted=1 WHERE id=?').run(fixture.alice)
   const version = await request('/revision')
-  const file = new File([Uint8Array.of(255,216,255,217)], 'poster.jpg', { type: 'image/jpeg' })
+  const broken = new File([Uint8Array.of(255,216,255,217)], 'poster.jpg', { type: 'image/jpeg' })
+  const jpeg = await sharp({ create: { width: 12, height: 16, channels: 3, background: 'teal' } }).jpeg().toBuffer()
+  const file = new File([new Uint8Array(jpeg)], 'poster.jpg', { type: 'image/jpeg' })
   saveCatalogText(id, { nameCn: '新版', tags: ['公共'] }, fixture.alice)
   await saveCatalogCover(id, file, fixture.alice)
   const changed = await current()
   assert.equal(changed.titleCn, '新版')
   assert.deepEqual(changed.bgmTags, ['公共'])
   assert.match(changed.cover, /^\/api\/catalog\/910011\/cover-file\?v=/)
+  await assert.rejects(saveCatalogCover(id, broken, fixture.alice), /图片格式不支持/)
+  assert.equal((await current()).cover, changed.cover)
   assert.ok(await readCatalogCover(id))
   const after = await request('/revision')
   assert.equal(after.rev, version.rev)

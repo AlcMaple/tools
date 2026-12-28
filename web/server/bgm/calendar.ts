@@ -1,3 +1,4 @@
+import { bgmDisplayPath } from '../../shared/cover-image'
 import { history, recordRun, seasonReason } from '../operation-history'
 import type { CalendarRun } from '../../shared/operations'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -51,12 +52,10 @@ function toHttps(u: string): string {
  * 像素要放大 3 倍 —— 那就是封面糊的原因。而周历那套老式路径没有中间档：common 之上
  * 直接跳到 large（2081×2928、916KB），只能另走 /r/ 接口。
  */
-const COVER_WIDTH = 400
-
 export function coverUrl(images: Record<string, string>): string {
   // 从 large 的路径拼 /r/<宽>/ —— large 一定是 /pic/cover/l/... 这种原图路径
   const m = (images.large ?? '').match(/^https?:\/\/[^/]+(\/pic\/.+)$/)
-  if (m) return `https://lain.bgm.tv/r/${COVER_WIDTH}${m[1]}`
+  if (m) return `https://lain.bgm.tv${bgmDisplayPath(m[1])}`
   // large 缺失（极少）→ 退回老式档位，糊也比没有强
   return toHttps(images.common || images.medium || images.grid || '')
 }
@@ -202,7 +201,7 @@ async function warmCalendarCovers(days: CalendarWeekday[]): Promise<void> {
         try {
           const url = new URL(item.cover)
           if (url.hostname === 'lain.bgm.tv' && /^\/(?:r\/\d{2,4}\/)?pic\//.test(url.pathname)) {
-            paths.add(url.pathname.startsWith('/r/') ? url.pathname : `/r/400${url.pathname}`)
+            paths.add(bgmDisplayPath(url.pathname))
           }
         } catch { /* ignore invalid url */ }
       }

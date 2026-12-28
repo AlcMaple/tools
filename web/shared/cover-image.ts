@@ -9,3 +9,7 @@ export function sniffCoverMime(bytes: Uint8Array): (typeof COVER_IMAGE_TYPES)[nu
   if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp'
   return ''
 }
+
+export function bgmDisplayPath(path: string): string {
+  return path.startsWith('/pic/') ? '/r/400' + path : path
+}

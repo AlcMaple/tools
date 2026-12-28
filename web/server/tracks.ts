@@ -1,3 +1,4 @@
+import { validCover } from './bgm/cover-validation'
 import { tally, seasonReason } from './operation-history'
 import { trackCatalog, type TrackCatalog } from './bgm/catalog'
 import { withCoverFileLock } from './cover-file-lock'
@@ -525,7 +526,7 @@ function needsDetail(row: TrackRow, local: TrackCatalog | null | undefined = loc
 
 /**
  * 加追番后异步回填标签 / 别名 / 放送日期 / 老番总集数。三个细节各有理由:
- *   1. **共用封面队列** —— 加番后补封面和图片下载都占同一出口预算。
+ *   1. **共用元数据队列** —— 详情查询和番库补全共用预算，不占图片下载名额
  *   2. **发之前二次检查** —— 这段延迟里用户可能已经取消追番,或别的路径已经补上了。
  *   3. **一次请求同时拿标签 + 别名 + 放送日期 + 集数**,零额外开销。
  * 同一进程中失败不再自动尝试；记下原因，下一次服务启动后才可能重新补。
@@ -1507,6 +1508,7 @@ tracks.post('/:bgmId/cover', async (c) => {
   if (file.size > COVER_IMAGE_MAX_BYTES) return c.json({ error: '图片不能超过 4MB' }, 400)
 
   const bytes = new Uint8Array(await file.arrayBuffer())
+  if (!await validCover(bytes, file.type)) return c.json({ error: '图片损坏或格式不符' }, 400)
   const updated = await withCoverFileLock(uid, bgmId, async () => {
     const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
     if (!current) return undefined
