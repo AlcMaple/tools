@@ -3789,6 +3789,8 @@ body[data-auth='out'] .track-btn { display: none; }
 .hist-picker button:active:not(:disabled) { opacity: .8; }
 .hist-group .ribbon { margin-right: 12px; }
 .hist-year-btn {
+  /* 手写字体的数字不等宽，翻页时保持分页按钮的位置 */
+  width: 60px;
   min-height: 40px;
   padding: 2px 6px;
   font-family: var(--font-hand);
@@ -3832,7 +3834,7 @@ body[data-auth='out'] .track-btn { display: none; }
 @media (max-width: 720px) {
   .hist-year-bar { flex-direction: column; align-items: flex-start; gap: 6px; }
   .hist-years { width: 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); justify-items: center; gap: 2px 4px; }
-  .hist-year-btn { font-size: 18px; }
+  .hist-year-btn { width: 100%; padding-inline: 0; font-size: 18px; }
 }
 @media (max-width: 520px) {
   .hist-chip { flex-direction: column; gap: 1px; line-height: 1.25; }
