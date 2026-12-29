@@ -36,6 +36,7 @@
     "test:calendar-today": "npm run build && tsx scripts/test-calendar-today.ts",
     "test:operations": "npm run build && tsx scripts/test-backfill-diagnostics.ts && tsx scripts/test-operations.ts",
     "test:backup": "tsx scripts/test-backup.ts",
+    "test:backup-created-at": "npm run build && tsx scripts/test-backup-created-at.ts",
     "test:account-reset": "tsx scripts/test-account-reset.ts",
     "test:admin-audit": "npm run build && tsx scripts/test-admin-audit.ts",
     "test:admin-accounts": "tsx scripts/test-admin-accounts.ts",
