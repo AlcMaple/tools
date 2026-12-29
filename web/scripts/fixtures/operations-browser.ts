@@ -14,9 +14,11 @@ async function seed(fixture: Fixture) {
   index.exec(`CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY, name TEXT, name_cn TEXT, date TEXT, score REAL, nsfw INTEGER);
     CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
     INSERT INTO anime VALUES (301,'','云上邮局','',9,0),(302,'','海边的星期天','',8,0),(303,'','夏日列车','',7,0),
-      (304,'','雨季过后','',6,0),(305,'','春风抵达之前','',5,0),(306,'','夜航日记','',4,0)`)
+      (304,'','雨季过后','',6,0),(305,'','春风抵达之前','',5,0),(306,'','夜航日记','',4,0),
+      (307,'','管理员已换图','',3,0)`)
   index.close()
-  fixture.db.exec(`UPDATE tracks SET extra='{"detailChecked":true}'`)
+  fixture.db.exec(`UPDATE tracks SET extra='{"detailChecked":true}';
+    INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(307,'https://example.test/manual.jpg',1)`)
   const now = Date.now
   const warn = console.warn
   const day = 86400000
@@ -39,6 +41,8 @@ async function seed(fixture: Fixture) {
       fixture.db.prepare('INSERT INTO anime_cover(bgm_id,status,checked_at) VALUES(?,?,?)')
         .run(id,id === 301 ? 'error' : id === 304 ? 'none' : 'ok',Date.now())
     }
+    Date.now = () => base-130000
+    recordFailure({source:'catalog',bgmId:307},'subject',new Error('HTTP 502'),Date.now()-1500,{eligibleAt:base+7*day})
     Date.now = () => base-120000
     recordFailure({source:'detail',bgmId:306,trackId:123456},'subject',new DOMException('PRIVATE_DETAIL','TimeoutError'),Date.now()-10020)
     Date.now = () => base-60000
@@ -82,6 +86,8 @@ export async function checkOperationsBrowser(fixture: Fixture, executablePath: s
     }
     assert.equal(await page.$$eval('.ops-tasks > details', items => items.length),6)
     assert.equal(await page.$$eval(covers+' .ops-issues li', items => items.length),4)
+    assert.match(await page.$eval(covers+' .ops-counts', node=>node.textContent!),/1 组已跳过/)
+    assert.match(await page.$eval(covers+' .ops-issues', node=>node.textContent!),/管理员已换图.*使用管理员封面，跳过自动补全/)
     for (const width of [320,375,402,768,1280]) {
       await page.setViewport({width,height:1000})
       await new Promise(resolve=>setTimeout(resolve,200))
@@ -112,7 +118,7 @@ export async function checkOperationsBrowser(fixture: Fixture, executablePath: s
       }
     }
     await page.locator(covers+' .ops-more').click()
-    assert.equal(await page.$$eval(covers+' .ops-issues li', items => items.length),5)
+    assert.equal(await page.$$eval(covers+' .ops-issues li', items => items.length),6)
     await page.locator(covers+' .ops-find').fill('503')
     await page.waitForFunction(sel => document.querySelectorAll(sel+' .ops-issues li').length===1,{},covers)
     assert.match(await page.$eval(covers+' .ops-issues', node=>node.textContent!),/海边的星期天.*HTTP 503.*已保留原封面/)
@@ -126,7 +132,9 @@ export async function checkOperationsBrowser(fixture: Fixture, executablePath: s
     }
     const all = await copy(covers)
     for (const keyword of ['北京时间','云上邮局','BGM #301','TIMEOUT','api.bgm.tv/v0/subjects/301','10035 ms','已保留原封面','HTTP 503','已取得并保存封面','复查无图','春风抵达之前','按日汇总']) assert(all.includes(keyword),keyword)
-    assert.equal(all.match(/BGM #/g)?.length,5)
+    assert.equal(all.match(/BGM #/g)?.length,6)
+    assert.match(all,/BGM #307 · 已跳过[^]*?使用管理员封面，跳过自动补全/)
+    assert(!all.includes('example.test'))
     const detail = await copy(metadata)
     for (const keyword of ['夜航日记','追番详情','导入后补标签','HTTP 403','BGM #78888','已写入标签','服务重启后按需补全']) assert(detail.includes(keyword),keyword)
     assert.doesNotMatch(all+detail,/PRIVATE|123456|654321|private\.example|ui_alice|trackId/)

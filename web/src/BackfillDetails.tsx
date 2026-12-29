@@ -32,12 +32,15 @@ function stageText(row: Pick<BackfillIssue, 'stage' | 'source'>) {
   return source + (row.stage === 'save' ? ' · 写入资料' : ' · 查询条目')
 }
 
-function followupText(row: BackfillIssue, at: number, disabled: boolean, format: (n: number) => string) {
+type ReportItem = BackfillReport['items'][number]
+
+function followupText(row: ReportItem, at: number, disabled: boolean, format: (n: number) => string) {
   if (row.followup) {
     const { fields, result } = row.followup
     const outcome = result === 'detail' && fields?.length ? '已补全' + fields.map(field => detailFields[field]).join('、') : results[result][1]
     return format(row.followup.at) + ' · ' + outcome
   }
+  if (row.skipped) return row.skipped === 'manual' ? '使用管理员封面，跳过自动补全' : '当前不在自动补全范围内'
   if (row.laterFailure) {
     const { stage, code, at } = row.laterFailure
     return format(at) + ' · 再次失败：' + stageText({ source: row.source, stage }) + ' · ' + failureText(code)
@@ -52,8 +55,8 @@ function followupText(row: BackfillIssue, at: number, disabled: boolean, format:
   return retained + (row.eligibleAt > at ? format(row.eligibleAt) + ' 后可复查' : '已到复查时间，暂无后续结果')
 }
 
-function describe(row: BackfillReport['items'][number], at: number, disabled: boolean) {
-  const status = row.followup ? results[row.followup.result][0] : row.laterFailure ? '再次失败' : '暂无后续'
+function describe(row: ReportItem, at: number, disabled: boolean) {
+  const status = row.followup ? results[row.followup.result][0] : row.skipped ? '已跳过' : row.laterFailure ? '再次失败' : '暂无后续'
   const stage = stageText(row)
   const reason = failureText(row.code)
   const repeated = row.failures > 1
@@ -78,7 +81,8 @@ function describe(row: BackfillReport['items'][number], at: number, disabled: bo
     row.stage !== 'legacy' && '日志定位：' + row.source + '/' + row.stage + ' bgm_id=' + row.bgmId,
   ].filter(Boolean).join('\n')
   return {
-    id, title: row.title, bgmId: row.bgmId, status, pending: !row.followup, filled: wasFilled(row.followup?.result),
+    id, title: row.title, bgmId: row.bgmId, status, pending: !row.followup && !row.skipped,
+    skipped: !!row.skipped, filled: wasFilled(row.followup?.result),
     search: [row.title, id, status, stage, reason].join(' ').toLowerCase(),
     reason: stage + ' · ' + causeText(row.code), code: row.code === 'LEGACY' ? '' : row.code,
     when: period(eventTime) + duration, followup: followupText(row, at, disabled, eventTime), copied,
@@ -90,7 +94,8 @@ export function backfillView(report: BackfillReport | undefined, days: Daily[], 
     .sort((a, b) => Number(b.pending) - Number(a.pending))
   const pending = items.filter(row => row.pending).length
   const restored = items.filter(row => row.filled).length
-  const other = items.length - pending - restored
+  const skipped = items.filter(row => row.skipped).length
+  const other = items.length - pending - restored - skipped
   const legacy = days.reduce((n, day) => n + Math.max(0, day.failed - (day.traced ?? 0)), 0)
   const notes = [
     report?.unavailable && '失败明细读写异常，部分记录可能缺失',
@@ -102,6 +107,7 @@ export function backfillView(report: BackfillReport | undefined, days: Daily[], 
     { kind: 'pending', value: pending, label: '待跟进' },
     { kind: 'filled', value: restored, label: '已补全' },
     { kind: 'other', value: other, label: '复查无新增' },
+    { kind: 'skipped', value: skipped, label: '已跳过' },
   ].filter(c => c.value).map(c => ({ kind: c.kind, text: c.value + ' 组' + c.label }))
   const lines = [counts.map(c => c.text).join(' · '), ...notes, items.map(r => r.copied).join('\n\n')].filter(Boolean)
   return { items, notes, counts, lines }

@@ -60,7 +60,7 @@ const day = 86_400_000
 const root = process.env.DATA_DIR!
 const folder = join(root, 'operations')
 const calls: string[] = []
-let respond: (url: URL) => Response = () => { throw Error('UNEXPECTED_UPSTREAM') }
+let respond: (url: URL) => Response | Promise<Response> = () => { throw Error('UNEXPECTED_UPSTREAM') }
 globalThis.fetch = async input => {
   const url = new URL(String(input))
   calls.push(url.hostname + url.pathname)
@@ -90,19 +90,28 @@ try {
   const alice = await login('alice'), bob = await login('bob')
   const overview = () => api(alice, 'auth/admins/operations') as Promise<Operations>
   const { backfillCode, issueHistory, recordFailure, recordFollowup } = await import('../server/backfill-diagnostics')
-  const { backfillNextCover } = await import('../server/bgm/catalog')
+  const { backfillNextCover, saveCatalogCover, clearCatalogCover, getCatalogItem, saveCatalogText } = await import('../server/bgm/catalog')
   const { dailyRows, recordRun } = await import('../server/operation-history')
   const { backfillView } = await import('../src/BackfillDetails')
   const index = new Database(join(root,'bgm_index.db'))
   index.exec(`CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY, name TEXT, name_cn TEXT, date TEXT, score REAL, nsfw INTEGER);
     CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
     INSERT INTO anime VALUES (301,'','旧版记录','',9,0),(302,'','星河邮局','',8,0),(303,'','春日列车','',7,0),
-      (304,'','云上时光','',6,0),(305,'','保留原封面','',5,0),(306,'','RESTRICTED_TITLE','',4,1)`)
+      (304,'','云上时光','',6,0),(305,'','保留原封面','',5,0),(306,'','RESTRICTED_TITLE','',4,1),
+      (307,'','无图老番','1999-01-01',4,0),(308,'','受限','',10,1),(309,'','受限标签','',10,0),
+      (310,'','保护条目','',10,0),(311,'','历史手动封面','',10,0),(8000000000000001,'','归档条目','',10,0);
+    ALTER TABLE anime ADD COLUMN tags TEXT DEFAULT '[]';
+    UPDATE anime SET tags='["R18"]' WHERE bgm_id=309;
+    CREATE TABLE protected_anime (bgm_id INTEGER PRIMARY KEY);
+    INSERT INTO protected_anime VALUES (310)`)
+  index.prepare('UPDATE anime SET date=? WHERE bgm_id=305').run(new Date(Date.now()-20*day).toISOString().slice(0,10))
   index.close()
   const insert = db.prepare('INSERT INTO anime_cover(bgm_id,path,status,checked_at) VALUES(?,?,?,?)')
   insert.run(301,'','error',Date.now()-day)
   insert.run(305,'https://lain.bgm.tv/pic/old.jpg','ok',Date.now()-31*day)
   insert.run(306,'','error',Date.now()-2*day)
+  insert.run(307,'','none',Date.now()-181*day)
+  db.exec(`INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(311,'https://example.test/manual.jpg',1)`)
   const yesterday = Math.floor((Date.now()+28800000)/day)*day-28800000-day
   recordRun('covers',{at:yesterday,last:yesterday+3600000,added:0,tags:0,aliases:0,failed:12,reason:'timeout'})
   const old = await overview()
@@ -135,11 +144,75 @@ try {
     assert.equal(await backfillNextCover(), expected)
     assert.equal(calls.length - before, count)
   }
+  const upload = (id: number) => saveCatalogCover(id, new File([new Uint8Array(png)],'manual.png',{type:'image/png'}), f.alice)
+  const defaults = () => db.prepare('SELECT * FROM anime_cover ORDER BY bgm_id').all()
+  const initial = defaults()
+  saveCatalogText(302, { nameCn:null, tags:['手动标签'] }, f.alice)
+  for (const id of [301,302,303,304,305,307]) await upload(id)
+  const manual = await overview()
+  assert.equal(manual.covers.unchecked,0)
+  assert.equal(manual.issues?.covers.items[0].eligibleAt,null)
+  const view = backfillView(manual.issues?.covers,manual.coverDays,manual.at)!
+  assert.deepEqual(view.counts.map(group=>group.text),['2 组已跳过'])
+  assert.match(view.lines.join('\n'),/使用管理员封面，跳过自动补全/)
+  assert(!issue(301).followup)
+  await step(timeout,'empty',0)
+  assert.deepEqual(defaults(),initial)
+  for (const id of [305,307]) assert.match(getCatalogItem(id)!.cover,/^\/api\/catalog\//)
+  for (const id of [301,302,303,304,305]) await clearCatalogCover(id,f.alice)
+  db.exec(`INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(303,'https://example.test/…jpg',1)`)
+  db.prepare(`INSERT INTO tracks(user_id,bgm_id,title,cover,cover_mime)
+    VALUES(?,302,'本人的图','/api/tracks/302/cover-file','image/png')`).run(f.alice)
+  writeFileSync(join(root,'covers',f.alice+'_302'),png)
+  const restored = await overview()
+  assert.equal(restored.covers.unchecked,3)
+  assert.equal(restored.issues?.covers.items[0].eligibleAt,old.issues?.covers.items[0].eligibleAt)
+  assert.equal(getCatalogItem(305)?.cover,'https://lain.bgm.tv/pic/old.jpg')
+  console.log('PASS: 受限、受保护、归档、管理员上传及有效历史封面均零回源；未查数和失败跟进随恢复默认立即还原')
+
   await step(timeout,'checked',1)
   assert.deepEqual([issue(302).stage,issue(302).code],['subject','TIMEOUT'])
+  assert.deepEqual(readFileSync(join(root,'covers',f.alice+'_302')),png)
   assert.equal(issue(302).eligibleAt, Number(db.prepare('SELECT checked_at FROM anime_cover WHERE bgm_id=302').pluck().get())+7*day)
   await step(image(503),'checked',2)
   assert.deepEqual([issue(303).stage,issue(303).code],['image','HTTP 503'])
+
+  const restrict = (flag: number) => {
+    const h = new Database(join(root,'bgm_index.db'))
+    h.prepare('UPDATE anime SET nsfw=? WHERE bgm_id=304').run(flag)
+    h.close()
+  }
+  const beforeQueue = calls.length
+  const queued = backfillNextCover()
+  restrict(1)
+  assert.equal(await queued,'checked')
+  assert.equal(calls.length,beforeQueue)
+  restrict(0)
+  const beforeRace = defaults()
+  await step(async url => { await upload(304); return image(200)(url) },'checked',1)
+  assert.equal(calls.at(-1),'api.bgm.tv/v0/subjects/304')
+  await clearCatalogCover(304,f.alice)
+  await step(url => {
+    // 条目响应读完后，图片还在等异步磁盘缓存检查
+    if (url.hostname === 'api.bgm.tv') setImmediate(() => {
+      db.exec("INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(304,'https://example.test/late.jpg',1)")
+    })
+    return image(200)(url)
+  },'checked',1)
+  assert.match(getCatalogItem(304)!.cover,/^\/api\/catalog\//)
+  await clearCatalogCover(304,f.alice)
+  await step(url => {
+    if (url.hostname === 'api.bgm.tv') return Response.json({images:{large:'https://lain.bgm.tv/pic/cover/l/aa/bb/304_late.png'}})
+    restrict(1)
+    return image(200)(url)
+  },'checked',2)
+  restrict(0)
+  await step(async () => { await upload(304); return new Response(null,{status:503}) },'checked',1)
+  assert.deepEqual(defaults(),beforeRace)
+  assert(!issue(304))
+  await clearCatalogCover(304,f.alice)
+  console.log('PASS: 条目发出前转为受限、图片发出前换图均跳过；取图中转受限和换图后迟到的 503 均不更新记录')
+
   await step(image(200),'checked',2)
   assert(!issue(302).followup && !issue(303).followup)
   await step(timeout,'checked',1)
@@ -147,6 +220,25 @@ try {
   assert.equal(db.prepare('SELECT path FROM anime_cover WHERE bgm_id=305').pluck().get(),'https://lain.bgm.tv/pic/old.jpg')
   assert.equal((await overview()).covers.unchecked,0)
   await step(timeout,'empty',0)
+  await clearCatalogCover(307,f.alice)
+  await step(() => Response.json({}),'checked',1)
+  assert.equal(calls.at(-1),'api.bgm.tv/v0/subjects/307')
+  await step(timeout,'empty',0)
+  console.log('PASS: 个人封面、仅改标签、截断的旧链接不阻挡补图，老番恢复默认后按原到期时间复查')
+
+  const { getBgmCover } = await import('../server/bgm/cover-proxy')
+  const path = '/r/400/pic/cover/l/aa/bb/guarded'
+  const stop = () => { throw new Error('COVER_STOPPED') }
+  const beforeImage = calls.length
+  respond = image(200)
+  await assert.rejects(getBgmCover(path+'.png','low',true,stop),/COVER_STOPPED/)
+  assert.equal(calls.length,beforeImage)
+  for (const priority of ['high','low'] as const) {
+    const sharedPath = path + priority + '.png'
+    await Promise.all([getBgmCover(sharedPath,'low',true,stop),getBgmCover(sharedPath,priority)])
+  }
+  assert.equal(calls.length-beforeImage,2)
+  console.log('PASS: 图片排队后仍可跳过单独的补全请求，同图前台和周历共用下载各只取一次')
   due(302)
   await step(timeout,'checked',1)
   assert.equal(issue(302).failures,2)

@@ -128,7 +128,7 @@ function createRequestQueue(opts: { maxQueue: number; maxConcurrent: number; min
 const metadataQueue = createRequestQueue({ maxQueue: META_MAX_QUEUE, maxConcurrent: META_MAX_CONCURRENT, minGapMs: META_REQUEST_GAP_MS })
 const imageQueue = createRequestQueue({ maxQueue: IMAGE_MAX_QUEUE, maxConcurrent: IMAGE_MAX_CONCURRENT, minGapMs: IMAGE_REQUEST_GAP_MS, reserveForeground: true })
 
-const inflight = new Map<string, { job: Promise<CoverImage>; promote: () => void }>()
+const inflight = new Map<string, { job: Promise<CoverImage>; join: (priority: CoverRequestPriority) => void }>()
 
 export function scheduleBgmMetadataRequest<T>(request: () => Promise<T>, priority: CoverRequestPriority = 'high'): Promise<T> {
   return metadataQueue.scheduleWait(request, priority)
@@ -224,9 +224,13 @@ export async function localCoverPreview(path: string) {
   return local ?? (original !== path ? readCached(cacheBase(original)) : null)
 }
 
-export function getBgmCover(path: string, priority: CoverRequestPriority = 'high', webp = true): Promise<CoverImage> {
-  if (!webp || !path.startsWith('/r/')) return loadImage(path, priority)
-  return getBgmCoverThumb(path, priority, effective => loadImage(path, effective), () => inflight.get(path)?.promote())
+export function getBgmCover(path: string, priority: CoverRequestPriority = 'high', webp = true, beforeFetch?: () => void): Promise<CoverImage> {
+  if (!webp || !path.startsWith('/r/')) return loadImage(path, priority, beforeFetch)
+  return getBgmCoverThumb(path, priority, effective => loadImage(path, effective, beforeFetch), joined => {
+    // 番库补全是串行的；同图还有其他请求时，不能用单个条目的检查结果取消共用下载
+    beforeFetch = undefined
+    inflight.get(path)?.join(joined)
+  })
 }
 
 // 预览和原图下载的语义不同，预览允许复用小图，但不能把它缓存在原图 URL 下
@@ -235,10 +239,10 @@ export async function getBgmPreview(path: string): Promise<CoverImage> {
   return original ?? getBgmCover(bgmDisplayPath(path))
 }
 
-function loadImage(path: string, priority: CoverRequestPriority): Promise<CoverImage> {
+function loadImage(path: string, priority: CoverRequestPriority, beforeFetch?: () => void): Promise<CoverImage> {
   const existing = inflight.get(path)
   if (existing) {
-    if (priority === 'high') existing.promote()
+    existing.join(priority)
     return existing.job
   }
   const base = cacheBase(path)
@@ -254,11 +258,12 @@ function loadImage(path: string, priority: CoverRequestPriority): Promise<CoverI
       if (local) return { ...local, source: 'disk-original' }
       const active = inflight.get(original)
       if (active) {
-        if (promoted) active.promote()
+        active.join(promoted ? 'high' : 'low')
         return active.job
       }
     }
     return scheduleBgmImageRequest(async () => {
+      beforeFetch?.()
       const image = await fetchUpstream(path)
       const tmp = `${base}.tmp-${process.pid}`
       await writeFile(tmp, image.body)
@@ -271,7 +276,9 @@ function loadImage(path: string, priority: CoverRequestPriority): Promise<CoverI
   })()
   const entry = {
     job,
-    promote: () => {
+    join: (priority: CoverRequestPriority) => {
+      beforeFetch = undefined
+      if (priority !== 'high') return
       promoted = true
       promoteWaiter()
     },

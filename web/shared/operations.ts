@@ -37,7 +37,7 @@ export type BackfillIssue = {
   laterFailure?: { at: number; stage: BackfillStage; code: BackfillCode }
 }
 export type BackfillReport = {
-  items: (BackfillIssue & { title: string })[]
+  items: (BackfillIssue & { title: string; skipped?: 'manual' | 'excluded' })[]
   truncated: boolean
   unavailable: boolean
 }

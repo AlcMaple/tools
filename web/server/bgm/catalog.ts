@@ -3,18 +3,17 @@ import { validCover } from './cover-validation'
 import { tally } from '../operation-history'
 import { backfillCode, coverFailureDelayMs, pausesCover, prepareCoverHistory, recordFailure, recordFollowup } from '../backfill-diagnostics'
 import type { BackfillStage, Operations } from '../../shared/operations'
-import { isProtectedAnime } from './anime-index'
+import { ARCHIVE_START } from '../../shared/archive-id'
 import { matchesPlanning } from '../../shared/catalog-planning'
 import type { CatalogPosition } from '../../shared/catalog-position'
 import { isSharedAnimeId } from '../../shared/shared-anime'
 // 全部番剧：把离线索引整张表做成可浏览的目录，外加一个慢慢补封面的后台任务。
 //
-// 离线档里没有封面字段，每部番只能问 BGM 一次 `/v0/subjects/:id` 拿图床路径，再把图下到服务器磁盘
-// （cover-proxy 的 bgm-cover-cache）。3 万部番一次拿完会被 BGM 风控，所以：
+// 离线档里没有封面字段，补图要先查 BGM 条目，图片缓存未命中时再请求图床
 // - 浏览目录**从不**触发 BGM 请求，没补到封面的卡片就画纸片占位
-// - 后台一部一部补，两部之间隔 BACKFILL_GAP_MS，和周历封面共用同一条错峰队列与 429 冷却
-// - 遇到 429 / 队列冷却当天就停，第二天再接着补，不在惩罚窗口里探测
-// - 结果存 web.db：索引每周整库重建，封面不跟着丢；新入库的番自然排进队尾
+// - 受限、归档保护和使用管理员封面的条目不补；恢复默认后沿用原检查时间
+// - 条目和图片各自限速，两部之间隔 BACKFILL_GAP_MS，遇到 429 / 队列冷却当天就停
+// - 结果存 web.db：索引每周整库重建，封面不跟着丢；未查过的条目优先于到期复查
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -30,7 +29,7 @@ import { recordAdminAction } from '../admin-audit'
 import { commitCatalogFile } from '../catalog-file'
 import { dataDir } from '../data-dir'
 import { compareMetric, metric, type AnimeOrder } from '../../shared/anime-order'
-import { type CoverRequestPriority, getBgmCover, noteMetadataRateLimit, scheduleBgmMetadataRequest } from './cover-proxy'
+import { getBgmCover, noteMetadataRateLimit, scheduleBgmMetadataRequest } from './cover-proxy'
 import { noteBgmRequest } from './bgm-health'
 import { publicAddress } from '../agent/external-runtime'
 import { allSharedAnime, findSharedAnime, searchSharedAnime, sharedAnimeCoverUrl, sharedAnimeVersion, type SharedAnimeRow } from '../shared-anime'
@@ -94,7 +93,7 @@ mkdirSync(catalogCoversDir, { recursive: true })
 const isTruncatedUrl = (url: string): boolean => url.includes('…') || /%E2%80%A6/i.test(url)
 
 interface OverrideRow { name_cn: string | null; tags: string | null; cover_mime: string; cover_url: string; updated_at: number }
-const overrideRow = db.prepare('SELECT name_cn, tags, cover_mime, cover_url, updated_at FROM catalog_override WHERE bgm_id = ?')
+const overrideRow = db.prepare<[number], OverrideRow>('SELECT name_cn, tags, cover_mime, cover_url, updated_at FROM catalog_override WHERE bgm_id = ?')
 
 const coverRow = db.prepare('SELECT path FROM anime_cover WHERE bgm_id = ? AND status = \'ok\'')
 const saveCover = db.prepare(`
@@ -108,6 +107,14 @@ const overrideCovers = db.prepare<[], { bgm_id: number; cover_mime: string; cove
   "SELECT bgm_id, cover_mime, cover_url FROM catalog_override WHERE cover_mime <> '' OR cover_url <> ''",
 )
 const legacyCoverUrl = (url: string): string => isTruncatedUrl(url) ? '' : url
+
+export function hasCatalogCoverOverride(ov: Pick<OverrideRow, 'cover_mime' | 'cover_url'> | undefined): boolean {
+  return !!ov && !!(ov.cover_mime || legacyCoverUrl(ov.cover_url))
+}
+
+function manualCoverIds() {
+  return new Set(overrideCovers.all().filter(hasCatalogCoverOverride).map(row => row.bgm_id))
+}
 
 export interface CatalogItem {
   votes?: number
@@ -156,7 +163,7 @@ function parseTags(raw: string, max: number): string[] {
 }
 
 function catalogCover(row: IndexRow, ov: OverrideRow | undefined, fallback: () => string): string {
-  return ov && (ov.cover_mime || legacyCoverUrl(ov.cover_url))
+  return ov && hasCatalogCoverOverride(ov)
     ? `/api/catalog/${row.bgm_id}/cover-file?v=${ov.updated_at}${row.adult ? '-2' : ''}`
     : row.adult ? '' : fallback()
 }
@@ -214,14 +221,14 @@ export function trackCatalog(ids: number[], h = openOfflineIndex()): Map<number,
 }
 
 function toItem(row: IndexRow, admin: boolean): CatalogItem {
-  const ov = overrideRow.get(row.bgm_id) as OverrideRow | undefined
+  const ov = overrideRow.get(row.bgm_id)
   // 受限条目的归档标签不展示，后台也不补它们的封面
   const tags = ov?.tags != null ? parseTags(ov.tags, MAX_TAGS) : row.adult ? [] : parseTags(row.tags, 6)
   const cover = catalogCover(row, ov, () => (coverRow.get(row.bgm_id) as { path: string } | undefined)?.path ?? '')
   const eps = externalEpisodeTotals().get(row.bgm_id) ?? (Number(row.eps) || 0)
   const item: CatalogItem = { bgmId: row.bgm_id, name: row.name, nameCn: ov?.name_cn ?? row.name_cn, date: row.date, score: row.score, votes: row.votes, eps, tags, cover }
   if (row.adult) item.downloadBlocked = true
-  if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: !!ov?.cover_mime || !!(ov && legacyCoverUrl(ov.cover_url)) }
+  if (admin) item.edited = { nameCn: ov?.name_cn != null, tags: ov?.tags != null, cover: hasCatalogCoverOverride(ov) }
   return item
 }
 
@@ -437,7 +444,7 @@ export function listCatalog(opts: { q: string; locate?: string; year: number; so
   const tagMatch = (e: SnapshotEntry): boolean => include.every((tag) => e.tags.includes(tag)) && !exclude.some((tag) => e.tags.includes(tag))
   const coverIds = opts.missingCovers ? {
     defaults: new Set(defaultCoverIds.all().map(row => row.bgm_id)),
-    overrides: new Set(overrideCovers.all().filter(row => row.cover_mime || legacyCoverUrl(row.cover_url)).map(row => row.bgm_id)),
+    overrides: manualCoverIds(),
     shared: new Set(sharedCoverIds.all().map(row => row.bgm_id)),
   } : null
   const visible = (e: SnapshotEntry): boolean => e.visible || (isSharedAnimeId(e.id) ? opts.adult : opts.restricted)
@@ -541,7 +548,7 @@ export function saveCatalogText(id: number, input: { nameCn: unknown; tags: unkn
     tags = JSON.stringify(list)
   }
   db.transaction(() => {
-    const old = overrideRow.get(id) as OverrideRow | undefined
+    const old = overrideRow.get(id)
     const nameChanged = (old?.name_cn ?? null) !== nameCn
     const tagsChanged = (old?.tags ?? null) !== tags
     if (!nameChanged && !tagsChanged) return
@@ -584,7 +591,7 @@ async function storeCover(adminId: number, id: number, image: { bytes: Uint8Arra
     if (image) await writeFile(tmp, image.bytes, { flag: 'wx' })
     if (expectedIndex !== openOfflineIndex()) throw new CatalogEditError('作品资料已更新，请重新打开后再保存', 409)
     commitCatalogFile(file, image ? tmp : null, () => {
-      const current = overrideRow.get(id) as OverrideRow | undefined
+      const current = overrideRow.get(id)
       const hadCover = !!(current?.cover_mime || current?.cover_url)
       if (!image && !hadCover) return false
       const day = checkCoverQuota(adminId, id)
@@ -597,6 +604,7 @@ async function storeCover(adminId: number, id: number, image: { bytes: Uint8Arra
         image ? '目录封面' : '恢复默认封面')
       return true
     })
+    pendingCount = undefined
   } finally {
     if (image) {
       try { rmSync(tmp, { force: true }) } catch (error) { console.warn('[catalog] 封面临时文件清理失败', error) }
@@ -733,7 +741,7 @@ async function readLegacyCover(id: number, ov: OverrideRow): Promise<LegacyImage
 }
 
 export async function readCatalogCover(id: number): Promise<(LegacyImage & { updatedAt: number }) | null> {
-  const ov = overrideRow.get(id) as OverrideRow | undefined
+  const ov = overrideRow.get(id)
   if (!ov) return null
   if (!ov.cover_mime) return legacyCoverUrl(ov.cover_url) ? { ...await readLegacyCover(id, ov), updatedAt: ov.updated_at } : null
   try {
@@ -746,8 +754,8 @@ export async function readCatalogCover(id: number): Promise<(LegacyImage & { upd
 
 // 只读本机已有的封面记录，不触发任何 BGM 请求
 export function cachedSubjectCoverPath(id: number): string | null {
-  const ov = overrideRow.get(id) as OverrideRow | undefined
-  if (ov && (ov.cover_mime || legacyCoverUrl(ov.cover_url))) return `/api/catalog/${id}/cover-file?v=${ov.updated_at}`
+  const ov = overrideRow.get(id)
+  if (ov && hasCatalogCoverOverride(ov)) return `/api/catalog/${id}/cover-file?v=${ov.updated_at}`
   const row = coverRow.get(id) as { path: string } | undefined
   if (!row?.path) return null
   try {
@@ -767,8 +775,9 @@ export function warmCatalogSnapshot(): void {
 
 // ── 后台补封面 ───────────────────────────────────────────────────────────────
 
-async function fetchSubjectCover(id: number, priority: CoverRequestPriority = 'high'): Promise<string> {
+async function fetchSubjectCover(id: number, beforeFetch: () => void): Promise<string> {
   return scheduleBgmMetadataRequest(async () => {
+    beforeFetch()
     const url = `https://api.bgm.tv/v0/subjects/${id}`
     let response: Response
     try {
@@ -798,7 +807,7 @@ async function fetchSubjectCover(id: number, priority: CoverRequestPriority = 'h
     if (pic.hostname !== 'lain.bgm.tv') return ''
     const m = pic.pathname.match(/\/pic\/.*/)
     return m && COVER_PATH_RE.test(m[0]) ? bgmDisplayPath(m[0]) : ''
-  }, priority)
+  }, 'low')
 }
 
 interface CoverState { status: 'ok' | 'none' | 'error'; path: string; checked_at: number }
@@ -814,7 +823,15 @@ function recheckAfter(state: CoverState, date: string, now: number): number {
 
 function coverScope(h: NonNullable<ReturnType<typeof openOfflineIndex>>) {
   const safe = h.prepare("SELECT 1 FROM sqlite_master WHERE name='protected_anime'").get() ? "AND bgm_id NOT IN (SELECT bgm_id FROM protected_anime)" : ""
-  return visibleSql()+' '+safe
+  return `bgm_id > 0 AND bgm_id < ${ARCHIVE_START} AND ${publicAnimeCondition(h)} ${safe}`
+}
+
+class CoverSuperseded extends Error {}
+
+function needsCatalogCover(id: number) {
+  const h = openOfflineIndex()
+  return !!h && offlineAnimeColumns(h).has('bgm_id') && !hasCatalogCoverOverride(overrideRow.get(id)) &&
+    !!h.prepare(`SELECT 1 FROM anime WHERE bgm_id = ? AND ${coverScope(h)}`).get(id)
 }
 
 // 先补从没问过的，全补过之后再轮到到期复查的；顺序都跟目录默认的评分排序一致，先补用户最先看到的那批
@@ -822,9 +839,11 @@ function nextDue(): { id: number; date: string; prev: CoverState | undefined } |
   const h = openOfflineIndex()
   if (!h || !hasAnimeTable()) return null
   const states = new Map((db.prepare('SELECT bgm_id, status, path, checked_at FROM anime_cover').all() as (CoverState & { bgm_id: number })[]).map((r) => [r.bgm_id, r]))
+  const manual = manualCoverIds()
   const now = Date.now()
   let stale: { id: number; date: string; prev: CoverState } | null = null
   for (const row of h.prepare(`SELECT bgm_id, date FROM anime WHERE ${coverScope(h)} ORDER BY ${scoreOrderSql()}`).iterate() as Iterable<{ bgm_id: number; date: string }>) {
+    if (manual.has(row.bgm_id)) continue
     const state = states.get(row.bgm_id)
     if (!state) return { id: row.bgm_id, date: row.date, prev: undefined }
     if (!stale && now - state.checked_at > recheckAfter(state, row.date, now)) stale = { id: row.bgm_id, date: row.date, prev: state }
@@ -846,6 +865,7 @@ export function coverOperations(): Operations['covers'] {
   } else if (h && hasAnimeTable()) {
     // 两份库的条目范围不同，不能用索引总数减去成功数代替未查数
     const ids = new Set(h.prepare<[],{bgm_id:number}>(`SELECT bgm_id FROM anime WHERE ${coverScope(h)}`).all().map(r=>r.bgm_id))
+    for (const id of manualCoverIds()) ids.delete(id)
     for (const row of db.prepare<[],{bgm_id:number}>('SELECT bgm_id FROM anime_cover').iterate()) ids.delete(row.bgm_id)
     unchecked = ids.size
     pendingCount = { index:h, until:Date.now()+60000, value:unchecked }
@@ -878,14 +898,18 @@ export async function backfillNextCover(): Promise<'empty' | 'paused' | 'checked
   const target = { source: 'catalog' as const, bgmId: id }
   const kept = prev?.status === 'ok'
   const started = Date.now()
+  // 两个队列都可能等到管理员换图或周档切换；过期的响应也不能推进默认图的复查时间
+  const check = () => {
+    if (!needsCatalogCover(id)) throw new CoverSuperseded()
+  }
   let stage: BackfillStage = 'subject'
   try {
-    const path = await fetchSubjectCover(id, 'low')
-    if (isProtectedAnime(id)) return 'checked'
+    const path = await fetchSubjectCover(id, check)
+    check()
     if (path) {
       stage = 'image'
-      await getBgmCover(path, 'low')
-      if (isProtectedAnime(id)) return 'checked'
+      await getBgmCover(path, 'low', true, check)
+      check()
     }
     stage = 'save'
     // 复查没有新图时保留旧图，但不能把它当成本轮已经下载成功
@@ -893,9 +917,15 @@ export async function backfillNextCover(): Promise<'empty' | 'paused' | 'checked
     const followup = recordFollowup(target, path ? 'cover' : kept ? 'kept' : 'none')
     if (path) tally('covers', { added: !kept, followup })
   } catch (error) {
-    if (pausesCover(backfillCode(error)) || stage === 'save' || isProtectedAnime(id)) {
+    if (error instanceof CoverSuperseded) return 'checked'
+    const pause = pausesCover(backfillCode(error))
+    if (stage !== 'save' && !needsCatalogCover(id)) {
+      console.warn(`[catalog] 条目已退出封面补全，忽略晚到的请求错误 bgm_id=${id}`, error)
+      return pause ? 'paused' : 'checked'
+    }
+    if (pause || stage === 'save') {
       recordFailure(target, stage, error, started, { kept })
-      return isProtectedAnime(id) ? 'checked' : 'paused'
+      return 'paused'
     }
     const state: CoverState = { status: kept ? 'ok' : 'error', path: kept ? prev.path : '', checked_at: Date.now() }
     try {

@@ -5,9 +5,9 @@ import { dataDir } from './data-dir'
 import { earlySeasonKeys } from './bgm/calendar-history'
 import { history, backupHistory, dailyRows } from './operation-history'
 import { issueHistory } from './backfill-diagnostics'
-import type { Operations } from '../shared/operations'
+import type { BackfillReport, Operations } from '../shared/operations'
 import { calendarOperations } from './bgm/calendar'
-import { coverOperations, trackCatalog } from './bgm/catalog'
+import { coverOperations, hasCatalogCoverOverride, trackCatalog } from './bgm/catalog'
 import { indexStatus, isProtectedAnime } from './bgm/anime-index'
 
 function seasonStatus(): Operations['seasons'] {
@@ -40,15 +40,18 @@ function backfillReports() {
   // 只读公开索引，不用用户在手帐里改过的名字，也不为补标题回源
   const ids = new Set([...covers.items, ...metadata.items].map(row => row.bgmId))
   const catalog = trackCatalog([...ids])
-  const report = (history: typeof covers) => ({
+  const report = (history: typeof covers): BackfillReport => ({
     ...history,
     items: history.items.filter(row => !isArchiveId(row.bgmId)).map(row => {
       const item = catalog.get(row.bgmId)
       const visible = item && !item.adult && !isProtectedAnime(row.bgmId)
       const name = visible ? item.name_cn || item.name : ''
-      // 周更后可能退出维护范围，旧的复查时间不再有效
-      const eligibleAt = row.source === 'catalog' && !visible ? null : row.eligibleAt
-      return { ...row, eligibleAt, title: (name || '').replace(/\s+/g, ' ').trim().slice(0, 120) }
+      // 手动换图不是自动补全成功，恢复默认后仍按原记录跟进
+      const excluded = row.source === 'catalog' && !visible
+      const manual = row.source === 'catalog' && visible && hasCatalogCoverOverride(item.override)
+      const skipped = row.followup ? undefined : excluded ? 'excluded' : manual ? 'manual' : undefined
+      return { ...row, skipped, eligibleAt: excluded || manual ? null : row.eligibleAt,
+        title: (name || '').replace(/\s+/g, ' ').trim().slice(0, 120) }
     }),
   })
   return { covers: report(covers), metadata: report(metadata) }

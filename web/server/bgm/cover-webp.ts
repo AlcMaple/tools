@@ -32,7 +32,7 @@ let encodeRunning = 0
 const encodeWaiting: Array<() => void> = []
 const warmWaiting: Array<() => void> = []
 
-const bgmThumbJobs = new Map<string, { job: Promise<CoverImage>; priority: CoverRequestPriority }>()
+const bgmThumbJobs = new Map<string, { job: Promise<CoverImage>; priority: CoverRequestPriority; join: (priority: CoverRequestPriority) => void }>()
 const derivedJobs = new Map<string, Promise<{ mime: string; bytes: Uint8Array }>>()
 const memoryThumbs = new Map<string, Uint8Array>()
 let memoryThumbBytes = 0
@@ -206,14 +206,12 @@ export function getBgmCoverThumb(
   path: string,
   priority: CoverRequestPriority,
   loadSource: (priority: CoverRequestPriority) => Promise<CoverImage>,
-  promote: () => void,
+  onJoin: (priority: CoverRequestPriority) => void,
 ): Promise<CoverImage> {
   const existing = bgmThumbJobs.get(path)
   if (existing) {
-    if (priority === 'high') {
-      existing.priority = 'high'
-      promote()
-    }
+    if (priority === 'high') existing.priority = 'high'
+    existing.join(priority)
     return existing.job
   }
 
@@ -246,7 +244,7 @@ export function getBgmCoverThumb(
     return { contentType: 'image/webp', body: converted, source: orig.source + '-encoded' }
   })()
 
-  bgmThumbJobs.set(path, { job, priority })
+  bgmThumbJobs.set(path, { job, priority, join: onJoin })
   const clear = () => { if (bgmThumbJobs.get(path)?.job === job) bgmThumbJobs.delete(path) }
   job.then(clear, clear)
   return job
