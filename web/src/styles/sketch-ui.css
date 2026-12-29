@@ -1403,6 +1403,24 @@ body[data-page='calendar'] .agent-intro { display: none; }
 
 /* ---------- 「继续看」挑源弹窗（手帐便签口吻）---------- */
 .dlg-wsrc { width: min(400px, 100%); }
+.wsrc-episodes { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
+.wsrc-episodes button {
+  min-height: 40px;
+  padding: 6px 15px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.wsrc-episodes button[aria-pressed="true"] {
+  border-color: var(--teal);
+  box-shadow: inset 0 0 0 1px var(--teal);
+  color: var(--teal);
+  background: var(--teal-wash);
+}
+.wsrc-episodes button:active { transform: translateY(1px); }
 /* minmax(0,1fr) + 逐层 min-width:0：否则 grid / flex 子项的自动最小尺寸 = 内容宽度 */
 .wsrc-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .wsrc-grp {

@@ -25,7 +25,6 @@ import type {
   TrackPatch,
   TrackStatus,
   TracksLoadProgress,
-  WatchMode,
 } from './api'
 import { SOURCES, backfillTrack, deleteTrack, importTracksFromBgm, publishTrackAnime, putTrack, sourceById, uploadTrackCover } from './api'
 import { isRecentAir } from '../shared/anime-age'
@@ -50,7 +49,8 @@ import {
   saveTracksCache,
   type GoodEpisodeSyncIssue,
 } from './tracksSync'
-import { STATUS_META, allTagsOf, mainStoryTrack, tagLimitToast, trackCoverImageProps } from './tracks/common'
+import { STATUS_META, allTagsOf, mainStoryTrack, nextWatchEpisode, tagLimitToast, trackCoverImageProps } from './tracks/common'
+import type { WatchChoice } from './tracks/WatchActions'
 import { TrackCard } from './tracks/TrackCard'
 import { reusableUserTags } from './tracks/TagInput'
 import { TrackListRow } from './tracks/TrackList'
@@ -650,9 +650,13 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
               if (b) bound[s.id] = b
             }
             const locatingThis = locating?.bgmId === t.bgmId
-            const onContinue = (sourceId: SourceId, mode: WatchMode, rebind?: boolean): void => {
-              continueWatch(sourceById(sourceId), card, mode, rebind)
+            // 挑集只影响本次选源，查找候选和重新绑定也要沿用这份播放目标，不能提前写手帐
+            const pickFor = (episode: number): WatchChoice['onPick'] => (sourceId, mode, rebind) => {
+              const target = episode === card.episode ? card : { ...card, episode }
+              continueWatch(sourceById(sourceId), target, mode, rebind)
             }
+            const nextEp = nextWatchEpisode(card)
+            const nextWatch = nextEp == null ? undefined : { ep: nextEp, onPick: pickFor(nextEp) }
             const onMarkGood = (): void => setMarkingGood(t.bgmId)
             const onBackfill = (): void => openBackfill(t)
             if (view === 'list') {
@@ -663,7 +667,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                   ranking={ranking}
                   bound={bound}
                   locating={locatingThis}
-                  onContinue={onContinue}
+                  onContinue={pickFor(card.episode)}
+                  nextWatch={nextWatch}
                   onMarkGood={onMarkGood}
                   onBackfill={onBackfill}
                   onSharedDetails={() => setSharedDetails(t.bgmId)}
@@ -682,7 +687,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
                 isToday={todayIds.has(t.bgmId)}
                 bound={bound}
                 locating={locatingThis}
-                onContinue={onContinue}
+                onContinue={pickFor(card.episode)}
+                nextWatch={nextWatch}
                 onPatch={patch}
                 onStatus={(s) => setStatus(t, s)}
                 onEdit={() => setEditing(t.bgmId)}

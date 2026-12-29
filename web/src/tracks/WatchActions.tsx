@@ -7,15 +7,24 @@ import { externalWatchHref, useExternalWatch } from '../externalWatch'
 import { episodeLabel, specialAt, type EpisodeLayout } from '../../shared/episode-layout'
 import { sourceEp } from './common'
 
-// 卡片的旋转会让 fixed 遮罩以卡片为包含块；弹窗挂到 body，避免被压窄或裁切。
-export function WatchSourceDialog({ ep, layout, bound, title, onClose, onPick }: {
+export type WatchChoice = {
   ep: number
+  onPick: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
+}
+
+type WatchOptions = WatchChoice & {
+  next?: WatchChoice
   layout?: EpisodeLayout
   bound: Partial<Record<SourceId, SourceBinding>>
+}
+
+// 卡片的旋转会让 fixed 遮罩以卡片为包含块；弹窗挂到 body，避免被压窄或裁切
+export function WatchSourceDialog({ layout, bound, title, onClose, next, ...current }: WatchOptions & {
   title?: string
   onClose: () => void
-  onPick: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
 }): JSX.Element {
+  const [nextSelected, setNextSelected] = useState(false)
+  const { ep, onPick } = nextSelected && next ? next : current
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
@@ -35,10 +44,20 @@ export function WatchSourceDialog({ ep, layout, bound, title, onClose, onPick }:
             <button type="button" className="dlg-close" onClick={() => onClose()} aria-label="关闭" title="关闭">
               <Ic name="x" cls="ic" />
             </button>
-            <h3 className="dlg-title">{title && `${title} · `}要看{specialAt(layout, ep) ? episodeLabel(layout, ep) : `第 ${ep} 话`}啦</h3>
-            <p className="dlg-sub">
-              从哪儿看呀……笨、笨蛋，才不是催你。挑个源，再挑「在纱雾这儿看」还是「跳去源站」。
-            </p>
+            {next ? (
+              <>
+                <h3 className="dlg-title">接着看哪一话？</h3>
+                <div className="wsrc-episodes" role="group" aria-label="播放集数">
+                  <button type="button" aria-pressed={!nextSelected} onClick={() => setNextSelected(false)}>第 {current.ep} 话</button>
+                  <button type="button" aria-pressed={nextSelected} onClick={() => setNextSelected(true)}>第 {next.ep} 话</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="dlg-title">{title && `${title} · `}要看{specialAt(layout, ep) ? episodeLabel(layout, ep) : `第 ${ep} 话`}啦</h3>
+                <p className="dlg-sub">从哪儿看呀……笨、笨蛋，才不是催你。挑个源，再挑「在纱雾这儿看」还是「跳去源站」</p>
+              </>
+            )}
             <div className="wsrc-list">
               {SOURCES.map((s) => {
                 const b = bound[s.id]
@@ -77,16 +96,12 @@ export function WatchSourceDialog({ ep, layout, bound, title, onClose, onPick }:
   )
 }
 
-export function ContinueWatchAction({ bgmId, label, ep, layout, bound, locating, onOpen, onPick, className = 'btn btn-sm btn-primary' }: {
+export function ContinueWatchAction({ bgmId, label, ep, layout, bound, locating, onOpen, onPick, next, className = 'btn btn-sm btn-primary' }: WatchOptions & {
   bgmId?: number
   className?: string
   label: string
-  ep: number
-  layout?: EpisodeLayout
-  bound: Partial<Record<SourceId, SourceBinding>>
   locating: boolean
   onOpen?: () => void
-  onPick: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const external = useExternalWatch()
@@ -102,6 +117,6 @@ export function ContinueWatchAction({ bgmId, label, ep, layout, bound, locating,
       {locating || waiting ? <Spinner size={12} /> : <Ic name="play" cls="ic ic-sm" />}
       <span>{locating ? '找片源中…' : waiting ? '读取中…' : failed ? '重新读取' : label}</span>
     </button>
-    {open && <WatchSourceDialog ep={ep} layout={layout} bound={bound} onClose={() => setOpen(false)} onPick={onPick} />}
+    {open && <WatchSourceDialog key={next?.ep} ep={ep} next={next} layout={layout} bound={bound} onClose={() => setOpen(false)} onPick={onPick} />}
   </>
 }

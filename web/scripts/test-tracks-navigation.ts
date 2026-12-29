@@ -46,6 +46,7 @@ try {
     console.log(JSON.stringify({ origin: fixture.origin, browserUrl: fixture.browserOrigin + '/', mode: 'isolated-tracks-navigation', realAiCalls: 0 }))
     await new Promise<void>(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve) })
   } else {
+    fixture.db.prepare("INSERT INTO xifan_binding(bgm_id,xifan_id,xifan_name,ep_offset,source_version) VALUES(101,1001,'本地合集',12,'next')").run()
     Date.now = () => frozenNow
     const env = fixtureBrowserEnv(fixture.browserOrigin)
     const electron = createRequire(import.meta.url)('electron') as string
@@ -76,6 +77,9 @@ try {
     assert(cookie)
     const sync = await fixture.originalFetch(fixture.origin + '/api/tracks/sync', { headers: { cookie } })
     const snapshot = await sync.json() as { data: Record<string, unknown>[] }
+    const watched = snapshot.data.find(track => track.bgmId === 101)!
+    assert.equal(watched.episode, 7, 'choosing a playback episode must not advance the journal')
+    assert.equal(watched.status, 'watching')
     const syncTrack = snapshot.data.find(track => track.bgmId === 102)!
     assert.equal(syncTrack.cover, '/api/tracks/102/cover-file')
     assert.equal('coverRevision' in syncTrack, false, 'display version must not change the desktop sync contract')

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { nextWatchEpisode } from '../src/tracks/common'
 import { clearWatchIntent, readWatchIntent, rememberWatchIntent } from '../src/watchIntent'
 
 const cache = mkdtempSync(join(tmpdir(), 'watch-entry-ssr-'))
@@ -43,6 +44,14 @@ for (const [status, episode, total, expected] of [
   assert(output.includes(`挑个源看第 ${Math.max(1, episode)} 话`), 'WATCH_ACTION_MUST_KEEP_FIRST_EPISODE_FLOOR')
   assert.equal(JSON.stringify(track), before, 'RENDER_MUST_NOT_WRITE_PROGRESS')
 }
+for (const [status, episode, totalEpisodes, next] of [
+  ['watching', 11, 12, 12], ['watching', 12, 12, null], ['watching', 13, 12, null],
+  ['watching', 0, 12, null], ['watching', 4, null, null], ['done', 4, 12, null],
+  ['plan', 4, 12, null], ['considering', 4, 12, null],
+] as const) {
+  assert.equal(nextWatchEpisode({ status, episode, totalEpisodes }), next, `next episode for ${status} ${episode}/${totalEpisodes}`)
+}
+console.log('PASS next episode: watching only, known remaining episodes, zero/last/overflow excluded')
 const custom = renderToStaticMarkup(createElement(TrackListRow, { t: { ...baseTrack, bgmId: -1 }, bound: {}, locating: false,
   onContinue: () => {}, onMarkGood: () => {}, onBackfill: () => {},
 }))

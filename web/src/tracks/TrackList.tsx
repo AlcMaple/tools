@@ -1,9 +1,9 @@
 import { isArchiveId } from '../../shared/archive-id'
-import type { SourceBinding, SourceId, Track, WatchMode } from '../api'
+import type { SourceBinding, SourceId, Track } from '../api'
 import { Ic } from '../SketchIcon'
 import { CatalogDownloadButton } from '../CatalogDialog'
 import { ExternalWatchEditButton } from '../CatalogExternalWatch'
-import { ContinueWatchAction } from './WatchActions'
+import { ContinueWatchAction, type WatchChoice } from './WatchActions'
 import { watchEp } from './common'
 import { SeasonStamp } from './SeasonStamp'
 import { isSharedAnimeId } from '../../shared/shared-anime'
@@ -16,6 +16,7 @@ export function TrackListRow({
   bound,
   locating,
   onContinue,
+  nextWatch,
   onMarkGood,
   onBackfill,
   onSharedDetails,
@@ -25,7 +26,8 @@ export function TrackListRow({
   ranking?: string
   bound: Partial<Record<SourceId, SourceBinding>>
   locating: boolean
-  onContinue: (source: SourceId, mode: WatchMode, rebind?: boolean) => void
+  onContinue: WatchChoice['onPick']
+  nextWatch?: WatchChoice
   onMarkGood: () => void
   onBackfill: () => void
   onSharedDetails: () => void
@@ -71,6 +73,7 @@ export function TrackListRow({
               bound={bound}
               locating={locating}
               onPick={onContinue}
+              next={nextWatch}
             />
             {canEditExternalWatch && <ExternalWatchEditButton bgmId={t.bgmId} title={title} />}
             {!t.downloadBlocked && <CatalogDownloadButton id={t.bgmId} title={title} />}
