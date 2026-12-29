@@ -89,10 +89,16 @@ done < "$INV"
 
 # 换机器要重做的系统配置；用通配符，新增的 mapletools 相关配置会自动带上
 for f in /etc/mapletools/web.env /etc/mapletools/release /etc/systemd/system/mapletools-web.service /etc/letsencrypt/renewal-hooks/deploy/mapletools /etc/nginx/nginx.conf /etc/nginx/sites-available/* /usr/local/bin/mtweb /usr/local/bin/mapletools-*.sh \
+         /etc/systemd/system/mapletools-nginx-guard.{service,path} /usr/local/sbin/mapletools-nginx-guard \
          /etc/logrotate.d/mapletools* /etc/cron.d/*mapletools* /etc/systemd/system/pm2-mapletools.service \
          /etc/sysctl.d/90-bbr.conf /etc/modules-load.d/bbr.conf; do
   if [ -e "$f" ]; then cp -a --parents "$f" "$S/system/"; fi
 done
+# 和护栏共用目录锁，避免一份快照只收到了处置日志却缺少清除前原件
+guard_state=/var/lib/mapletools-nginx-guard
+if [ -d "$guard_state" ]; then
+  flock -s -w 90 "$guard_state" cp -a --parents "$guard_state" "$S/system/"
+fi
 crontab -l > "$S/system/crontab-root.txt" 2>/dev/null || true
 
 {

@@ -1,0 +1,29 @@
+[Unit]
+Description=Remove only a verified MapleTools iframe injection and preserve private evidence
+After=nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/mapletools-nginx-guard run
+TimeoutStartSec=90
+UMask=0077
+StateDirectory=mapletools-nginx-guard
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/nginx/sites-available /var/log/nginx -/run/nginx.pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Watch the approved MapleTools Nginx site and its include boundaries
+
+[Path]
+# 文件原地写入和编辑器整文件替换都会发生，单看文件会漏掉部分 rename
+PathChanged=/etc/nginx/sites-available/mapletools-web
+PathChanged=/etc/nginx/sites-available
+PathChanged=/etc/nginx/sites-enabled
+PathChanged=/etc/nginx/nginx.conf
+PathChanged=/etc/nginx/conf.d
+PathChanged=/etc/nginx/modules-enabled
+PathChanged=/etc/nginx/mime.types
+Unit=mapletools-nginx-guard.service
+
+[Install]
+WantedBy=multi-user.target
