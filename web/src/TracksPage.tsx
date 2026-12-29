@@ -378,18 +378,20 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     return c
   }, [animeTracks, loadProgress])
 
-  const filtered = useMemo(() => {
-    let list = animeTracks
-    if (filter !== 'all') list = list.filter((t) => t.status === filter)
+  const searchMatches = useMemo(() => {
     const q = query.trim()
-    if (q) list = list.filter((t) => matches(t, q))
-    if (tags.size) list = list.filter((t) => allTagsOf(t).some((x) => tags.has(x)))
+    const list = q ? animeTracks.filter((t) => matches(t, q)) : animeTracks
+    return tags.size ? list.filter((t) => allTagsOf(t).some((x) => tags.has(x))) : list
+  }, [animeTracks, query, tags])
+
+  const filtered = useMemo(() => {
+    let list = filter === 'all' ? searchMatches : searchMatches.filter((t) => t.status === filter)
     if (view === 'timeline') return list
     list = sortTracks(list, sort)
     if (sort !== 'today') return list
     const isToday = (t: Track) => t.airWeekday === today && t.status !== 'done' && isRecentAir(t.airDate)
     return [...list.filter(isToday), ...list.filter((t) => !isToday(t))]
-  }, [animeTracks, filter, query, tags, today, sort, view])
+  }, [searchMatches, filter, today, sort, view])
 
   const renderKey = JSON.stringify([user?.username, filter, query, [...tags].sort(), view, sort])
   const [renderWindow, setRenderWindow] = useState({ key: '', count: 18 })
@@ -632,6 +634,14 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
             <button className="btn btn-ghost" type="button" onClick={() => setImportOpen(true)}>
               <Ic name="refresh" cls="ic ic-sm" />
               从 Bangumi 导入
+            </button>
+          </div>
+        </EmptyState>
+      ) : !loadProgress && !filtered.length && query.trim() && searchMatches.length > 0 ? (
+        <EmptyState text={`其他状态下有 ${searchMatches.length} 部匹配的追番`}>
+          <div className="row empty-acts">
+            <button type="button" className="btn btn-ghost" onClick={() => onFilterChange('all')}>
+              查看全部状态
             </button>
           </div>
         </EmptyState>

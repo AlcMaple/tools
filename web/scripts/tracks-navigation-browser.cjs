@@ -198,6 +198,28 @@ async function main() {
     await click("document.querySelector('#trkSearch + .search-clear')")
     await waitFor("document.querySelector('#trkSearch').value === '' && document.querySelectorAll('main article').length === 3")
   }
+  for (const width of [390, 1360]) {
+    window.setContentSize(width, 980)
+    await waitFor(`innerWidth === ${width} && !!document.querySelector('#trkSearch')`)
+    await click("Array.from(document.querySelectorAll('button.tabf')).find(button => button.textContent.trim().startsWith('在看'))")
+    await fillQuery('不存在的番名')
+    await waitFor("!!document.querySelector('.empty-text')")
+    const action = "document.querySelector('main .empty button')"
+    assert.equal(await read(action + ' !== null'), false, 'no cross-status action without a match')
+    await fillQuery('露营')
+    await waitFor("document.querySelector('#trkSearch').value === '露营'")
+    assert.equal(await read(action + '?.textContent'), '查看全部状态', 'offer real matches in other statuses')
+    assert.equal(await read("document.querySelector('.empty-text').textContent"), '其他状态下有 1 部匹配的追番')
+    assert(await read(action + '.getBoundingClientRect().right <= innerWidth'))
+    await click(action)
+    await waitFor("document.querySelector('main article')?.textContent.includes('摇曳露营')")
+    assert.equal(await query(), '露营')
+    assert.equal(await cards(), 1)
+    assert((await selected()).startsWith('全部'))
+    await click("document.querySelector('#trkSearch + .search-clear')")
+    await waitFor("document.querySelectorAll('main article').length === 3")
+  }
+  console.log('PASS tracks search: cross-status matches preserve query at 390/1360px')
   await read("document.body.style.minHeight = ''")
   window.setContentSize(1360, 980)
   await waitFor("innerWidth === 1360 && !!document.querySelector('.sketch-hero #trkSearch')")
