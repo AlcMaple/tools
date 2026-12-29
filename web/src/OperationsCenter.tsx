@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import type { Operations } from '../shared/operations'
+import type { Daily, Operations } from '../shared/operations'
 import { auth } from './auth'
+import { BackfillDetails, backfillView, failureText, time, timestamp, type BackfillView } from './BackfillDetails'
 import './operations.css'
 
-const time = (at: number | null) => at ? new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '暂无记录'
 const outcomes = { updated: '更新成功', partial: '部分放送时间未更新', fallback: '上游返回空数据，沿用旧周历', failed: '刷新失败' }
 const triggers = { force: '强制刷新', expired: '缓存到期', empty: '首次获取' }
 
@@ -15,10 +15,20 @@ const size = (n: number) => (n/1048576).toFixed(1)+' MiB'
 const elapsed = (ms: number) => ms < 60000 ? (ms/1000).toFixed(1)+' 秒' : Math.floor(ms/60000)+' 分 '+Math.floor(ms%60000/1000)+' 秒'
 
 function repeat(n?:number) { return n && n>1 ? ' · 连续 '+n+' 次' : '' }
-function Task({title,status,summary,note,rows,alert=false,progress}:{
-  title:string; status:string; summary:string; note:string; rows:string[]; alert?:boolean; progress?:number
+function lastFailure(row: Daily) {
+  const cause = row.lastCode ? failureText(row.lastCode) : row.reason && reasons[row.reason]
+  return cause ? ' · 最后一次失败：' + cause : ''
+}
+
+function Task({title,status,summary,note,rows,alert=false,progress,diagnostics,at}:{
+  title:string; status:string; summary:string | string[]; note:string; rows:string[]; alert?:boolean; progress?:number
+  diagnostics?: BackfillView; at?: number
 }) {
   const [message,setMessage] = useState('')
+  const [manual,setManual] = useState(false)
+  const text = [title+' · '+status, at && '截至 '+timestamp(at)+'（北京时间）',
+    Array.isArray(summary) ? summary.join(' · ') : summary, note,
+    ...(diagnostics ? ['【失败跟进】', ...diagnostics.lines, rows.length && '【按日汇总】'] : []), ...rows].filter(Boolean).join('\n')
   useEffect(()=>{
     if (!message) return
     const timer=setTimeout(()=>setMessage(''),2200)
@@ -26,21 +36,35 @@ function Task({title,status,summary,note,rows,alert=false,progress}:{
   },[message])
   async function copy(){
     try {
-      await navigator.clipboard.writeText([title+' · '+status,summary,note,...rows].join('\n'))
+      await navigator.clipboard.writeText(text)
+      setManual(false)
       setMessage('已复制')
-    } catch { setMessage('请选中文字复制') }
+    } catch { setManual(true); setMessage('请手动复制') }
   }
+  const action = <div className="ops-copy">
+    <button className="btn btn-sm btn-ghost" type="button" onClick={copy}>复制任务摘要</button>
+    <span role="status">{message}</span>
+  </div>
+  const history = rows.map((row,i)=><p key={i}>{row}</p>)
   return <details className="ops-item" data-alert={alert}>
     <summary>
       <strong>{title}</strong><span>{status}</span>
-      <small>{summary}</small>
+      {Array.isArray(summary) ? <small className="ops-metrics">{summary.map(part => <span key={part}>{part}</span>)}</small> : <small>{summary}</small>}
       {progress !== undefined && <progress aria-label={title} value={progress} max={100}/>}
       <small>{note}</small>
+      {!!diagnostics?.counts.length && <small className="ops-counts">
+        近期失败{diagnostics.counts.map(c => <span key={c.kind} data-kind={c.kind}>{c.text}</span>)}
+      </small>}
     </summary>
     <div className="ops-detail">
-      {rows.length ? rows.map((row,i)=><p key={i}>{row}</p>) : <p>暂无执行记录</p>}
-      <button className="btn btn-sm btn-ghost" type="button" onClick={copy}>复制任务摘要</button>
-      <span role="status">{message}</span>
+      {diagnostics ? <>
+        <div className="ops-heading"><strong>失败跟进</strong>{action}</div>
+        <BackfillDetails view={diagnostics} />
+        {!diagnostics.items.length ? history : rows.length > 0 && <details className="ops-days">
+          <summary>按日汇总</summary>{history}
+        </details>}
+      </> : <>{rows.length ? history : <p>暂无执行记录</p>}{action}</>}
+      {manual && <textarea readOnly className="ops-manual" aria-label="任务摘要" value={text} onFocus={event => event.target.select()} autoFocus />}
     </div>
   </details>
 }
@@ -79,13 +103,15 @@ function Overview({data}: {data:Operations}) {
       note="计划每周四北京时间 13:00 更新，含番库别名和标签"
       rows={indexRuns.map(r=>time(r.at)+' · '+(r.result==='finished'?'新增 '+r.added+' 部，共 '+r.count+' 部':'失败 · '+reasons[r.reason ?? 'other'])+' · '+elapsed(r.duration)+repeat(r.repeats))}/>
     <Task title="番库封面补全" status={{disabled:'已停用',running:'补全中',paused:'已暂停',scheduled:'等待检查',idle:'暂无调度'}[covers.state]} alert={covers.state==='paused'}
-      summary={'已收录 '+covers.count.toLocaleString()+' 张'+(covers.unchecked!==null?' · 待查 '+covers.unchecked+' 部':'')+(today?' · 今日新增 '+today.added+' 张，失败 '+today.failed+' 次':'')}
-      note={(covers.state==='paused'?'限流或队列已满 · ':'')+(covers.next?'预计 '+time(covers.next)+' 再检查':'最近检查：'+time(covers.checked))}
-      rows={coverDays.map(r=>time(r.last)+' · 当日新增 '+r.added+' 张，失败 '+r.failed+' 次'+(r.reason?' · '+reasons[r.reason]:''))}/>
-    <Task title="追番资料补全" status="按需补全"
-      summary={details?'今日补全 '+details.added+' 条，含别名 '+details.aliases+' 条、标签 '+details.tags+' 条，失败 '+details.failed+' 次':'今天暂无补全记录'}
-      note="读取、添加追番或导入后，后台补齐缺失资料"
-      rows={metadata.map(r=>time(r.last)+' · 当日补全 '+r.added+' 条 · 别名 '+r.aliases+' · 标签 '+r.tags+' · 失败 '+r.failed+(r.reason?' · '+reasons[r.reason]:''))}/>
+      at={at} diagnostics={backfillView(data.issues?.covers, coverDays, at, covers.state === 'disabled')}
+      summary={['已收录 '+covers.count.toLocaleString()+' 张'+(covers.unchecked!==null?' · 待首次检查 '+covers.unchecked+' 部':''),
+        ...(today ? ['今日新增 '+today.added+' 张，失败 '+today.failed+' 次'] : [])]}
+      note={covers.next?'下一轮番库检查预计在 '+time(covers.next):'最近检查：'+time(covers.checked)}
+      rows={coverDays.map(r=>time(r.last)+' · 当日新增 '+r.added+' 张，失败 '+r.failed+' 次'+lastFailure(r))}/>
+    <Task title="追番资料补全" status="按需补全" at={at} diagnostics={backfillView(data.issues?.metadata, metadata, at)}
+      summary={details?['今日补全 '+details.added+' 条，失败 '+details.failed+' 次','含别名 '+details.aliases+' 条、标签 '+details.tags+' 条']:'今天暂无补全记录'}
+      note="读取、添加或导入追番时触发"
+      rows={metadata.map(r=>time(r.last)+' · 当日补全 '+r.added+' 条 · 别名 '+r.aliases+' · 标签 '+r.tags+' · 失败 '+r.failed+' 次'+lastFailure(r))}/>
     <Task title="服务器自动备份" status={!backups?'读取失败':!backup?'暂无记录':backup.result==='success' && late?'超过 26 小时未更新':backupResult[backup.result]}
       alert={!backups || late || backup?.result==='failed'}
       summary={backup?.result==='failed'?time(backup.at)+' · '+backupStage[backup.stage]+'失败'+repeat(backup.repeats):success?time(success.at+success.duration)+' 完成 · '+size(success.bytes)+' · '+elapsed(success.duration):'尚未收到机内备份结果'}
@@ -112,7 +138,7 @@ export function OperationsCenter() {
   },[attempt])
   return <section aria-label="后台任务" className="mt16">
     <div className="spread">
-      <span className="small muted" role="status">{loading ? '正在读取…' : data ? time(data.at)+' 更新' : error}</span>
+      <span className="small muted" role="status">{loading ? '正在读取…' : data ? '北京时间 '+time(data.at)+' 更新' : error}</span>
       <button className="btn btn-sm btn-ghost" type="button" disabled={loading} onClick={() => { setLoading(true); setAttempt(a=>a+1) }}>刷新</button>
     </div>
     {data && <Overview data={data} />}

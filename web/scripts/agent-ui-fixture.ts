@@ -101,7 +101,7 @@ export async function createAgentUiFixture(){
   const {guestDataTools}=await import('../server/agent/run-runtime')
   let guestConnected=false
   const guestKnowledge=()=>registry.guestSnapshot({enabled:true,permissionVersion:mode,features:AGENT_FEATURES.map(f=>f.id),tools:['readCachedCalendar','listPublicReviews','aggregatePublicData'],conditions:{answerModelReady:guestConnected,answerModelAutoConnect:true}})
-  const guestStatus=()=>({enabled:true,configured:true,canPrepare:true,ready:guestConnected,source:'server' as const,model:'ui-guest-fixture'})
+  const guestStatus=()=>({enabled:true,disabled:false,configured:true,canPrepare:true,ready:guestConnected,source:'server' as const,model:'ui-guest-fixture'})
   app.route('/api/agent',createGuestApi({
     database:db,status:guestStatus,knowledge:guestKnowledge,tools:guestDataTools,
     binding:async(_uid,_owner,signal)=>{

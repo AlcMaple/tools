@@ -1,7 +1,8 @@
 import { coverChange } from '../cover-journal'
 import { validCover } from './cover-validation'
-import { tally, seasonReason } from '../operation-history'
-import type { Operations } from '../../shared/operations'
+import { tally } from '../operation-history'
+import { backfillCode, coverFailureDelayMs, pausesCover, prepareCoverHistory, recordFailure, recordFollowup } from '../backfill-diagnostics'
+import type { BackfillStage, Operations } from '../../shared/operations'
 import { isProtectedAnime } from './anime-index'
 import { matchesPlanning } from '../../shared/catalog-planning'
 import type { CatalogPosition } from '../../shared/catalog-position'
@@ -766,8 +767,6 @@ export function warmCatalogSnapshot(): void {
 
 // ── 后台补封面 ───────────────────────────────────────────────────────────────
 
-class RateLimited extends Error {}
-
 async function fetchSubjectCover(id: number, priority: CoverRequestPriority = 'high'): Promise<string> {
   return scheduleBgmMetadataRequest(async () => {
     const url = `https://api.bgm.tv/v0/subjects/${id}`
@@ -785,7 +784,7 @@ async function fetchSubjectCover(id: number, priority: CoverRequestPriority = 'h
     if (response.status === 429) {
       noteMetadataRateLimit()
       await response.body?.cancel()
-      throw new RateLimited('BGM HTTP 429')
+      throw new Error('BGM HTTP 429')
     }
     if (response.status === 404) { await response.body?.cancel(); return '' }
     if (!response.ok) {
@@ -807,7 +806,7 @@ interface CoverState { status: 'ok' | 'none' | 'error'; path: string; checked_at
 // 多久后再问一次 BGM。新番立项时常常还没有海报（记成 none），开播前后又会把先导图换成正式海报，
 // 所以放送日期在半年内或还没定的番要定期复查；老番的封面基本不再变，none 也只隔很久再看一眼
 function recheckAfter(state: CoverState, date: string, now: number): number {
-  if (state.status === 'error') return 7 * DAY
+  if (state.status === 'error') return coverFailureDelayMs
   const airing = !date || Date.parse(date) > now - 180 * DAY
   if (state.status === 'none') return airing ? 14 * DAY : 180 * DAY
   return airing ? 30 * DAY : Infinity
@@ -819,16 +818,16 @@ function coverScope(h: NonNullable<ReturnType<typeof openOfflineIndex>>) {
 }
 
 // 先补从没问过的，全补过之后再轮到到期复查的；顺序都跟目录默认的评分排序一致，先补用户最先看到的那批
-function nextDue(): { id: number; prev: CoverState | undefined } | null {
+function nextDue(): { id: number; date: string; prev: CoverState | undefined } | null {
   const h = openOfflineIndex()
   if (!h || !hasAnimeTable()) return null
   const states = new Map((db.prepare('SELECT bgm_id, status, path, checked_at FROM anime_cover').all() as (CoverState & { bgm_id: number })[]).map((r) => [r.bgm_id, r]))
   const now = Date.now()
-  let stale: { id: number; prev: CoverState } | null = null
+  let stale: { id: number; date: string; prev: CoverState } | null = null
   for (const row of h.prepare(`SELECT bgm_id, date FROM anime WHERE ${coverScope(h)} ORDER BY ${scoreOrderSql()}`).iterate() as Iterable<{ bgm_id: number; date: string }>) {
     const state = states.get(row.bgm_id)
-    if (!state) return { id: row.bgm_id, prev: undefined }
-    if (!stale && now - state.checked_at > recheckAfter(state, row.date, now)) stale = { id: row.bgm_id, prev: state }
+    if (!state) return { id: row.bgm_id, date: row.date, prev: undefined }
+    if (!stale && now - state.checked_at > recheckAfter(state, row.date, now)) stale = { id: row.bgm_id, date: row.date, prev: state }
   }
   return stale
 }
@@ -871,6 +870,50 @@ function msUntilTomorrow(): number {
   return next.getTime() - Date.now()
 }
 
+export async function backfillNextCover(): Promise<'empty' | 'paused' | 'checked'> {
+  const due = nextDue()
+  if (!due) return 'empty'
+  prepareCoverHistory()
+  const { id, date, prev } = due
+  const target = { source: 'catalog' as const, bgmId: id }
+  const kept = prev?.status === 'ok'
+  const started = Date.now()
+  let stage: BackfillStage = 'subject'
+  try {
+    const path = await fetchSubjectCover(id, 'low')
+    if (isProtectedAnime(id)) return 'checked'
+    if (path) {
+      stage = 'image'
+      await getBgmCover(path, 'low')
+      if (isProtectedAnime(id)) return 'checked'
+    }
+    stage = 'save'
+    // 复查没有新图时保留旧图，但不能把它当成本轮已经下载成功
+    saveCover.run(id, path ? `https://lain.bgm.tv${path}` : kept ? prev.path : '', path || kept ? 'ok' : 'none', Date.now())
+    const followup = recordFollowup(target, path ? 'cover' : kept ? 'kept' : 'none')
+    if (path) tally('covers', { added: !kept, followup })
+  } catch (error) {
+    if (pausesCover(backfillCode(error)) || stage === 'save' || isProtectedAnime(id)) {
+      recordFailure(target, stage, error, started, { kept })
+      return isProtectedAnime(id) ? 'checked' : 'paused'
+    }
+    const state: CoverState = { status: kept ? 'ok' : 'error', path: kept ? prev.path : '', checked_at: Date.now() }
+    try {
+      saveCover.run(id, state.path, state.status, state.checked_at)
+    } catch (writeError) {
+      console.warn(`[catalog] 补封面失败且无法保存检查状态 bgm_id=${id}`, error)
+      recordFailure(target, 'save', writeError, started, { kept })
+      return 'paused'
+    }
+    // 等到下一次具备资格时可能已经过了新番复查期，扫描时间也不是单条重试的承诺
+    const earliest = state.checked_at + recheckAfter(state, date, state.checked_at)
+    const eligibleAt = Number.isFinite(recheckAfter(state, date, earliest)) ? earliest : null
+    recordFailure(target, stage, error, started, { kept, eligibleAt })
+  }
+  if (!prev) pendingCount = undefined
+  return 'checked'
+}
+
 async function backfillLoop(): Promise<void> {
   if (running) return
   running = true
@@ -878,40 +921,10 @@ async function backfillLoop(): Promise<void> {
   paused = false
   try {
     for (;;) {
-      const due = nextDue()
-      if (due == null) {
-        // 补完了；每周索引重建后的新番、到期该复查的番等明天这一轮再接上
-        planCheck(msUntilTomorrow())
+      const result = await backfillNextCover()
+      if (result !== 'checked') {
+        planCheck(msUntilTomorrow(), result === 'paused')
         return
-      }
-      const { id, prev } = due
-      try {
-        const path = await fetchSubjectCover(id, 'low')
-        if (isProtectedAnime(id)) continue
-        if (path) {
-          await getBgmCover(path, 'low')
-          if (isProtectedAnime(id)) continue
-          saveCover.run(id, `https://lain.bgm.tv${path}`, 'ok', Date.now())
-          tally('covers',{added:prev?.status !== 'ok'})
-        } else if (prev?.status === 'ok') {
-          // 复查时条目被删 / 改成 R18：保留已有封面，免得卡片从有图退回占位
-          saveCover.run(id, prev.path, 'ok', Date.now())
-        } else {
-          saveCover.run(id, '', 'none', Date.now())
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        if (error instanceof RateLimited || /rate limited|queue full/.test(message)) {
-          tally('covers',{failure:error instanceof RateLimited ? 'limited' : seasonReason(error)})
-          console.warn(`[catalog] 补封面暂停到明天：${message}（bgm_id=${id}）`)
-          planCheck(msUntilTomorrow(), true)
-          return
-        }
-        tally('covers',{failure:seasonReason(error)})
-        console.warn(`[catalog] 补封面失败 bgm_id=${id}:`, error)
-        if (isProtectedAnime(id)) continue
-        if (prev?.status === 'ok') saveCover.run(id, prev.path, 'ok', Date.now())
-        else saveCover.run(id, '', 'error', Date.now())
       }
       await new Promise((resolve) => setTimeout(resolve, BACKFILL_GAP_MS))
     }

@@ -1,12 +1,13 @@
 import { existsSync, statSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { CalendarRun, SeasonRun, BackupRun, Daily, IndexRun, Reason } from '../shared/operations'
+import type { BackfillCode, CalendarRun, SeasonRun, BackupRun, Daily, IndexRun, Reason } from '../shared/operations'
 import { dataDir } from './data-dir'
 
 type History = { calendar: CalendarRun; seasons: SeasonRun; index: IndexRun; covers: Daily; metadata: Daily }
 const dir = join(dataDir, 'operations')
-const file = (kind: keyof History) => join(dir, kind+'.json')
-// 5 个单写者文件和一份备份摘要，含固定临时文件最多 12 × 32 KiB
+type Snapshot = keyof History | 'covers-issues' | 'metadata-issues'
+const file = (kind: Snapshot) => join(dir, kind+'.json')
+// 5 份汇总、2 份失败跟进和 1 份备份摘要，含固定临时文件最多 16 × 32 KiB
 const maxBytes = 32 * 1024
 const warned = new Set<string>()
 function warnOnce(kind: string, error: unknown) {
@@ -15,12 +16,25 @@ function warnOnce(kind: string, error: unknown) {
   console.error('[后台任务] 摘要读写失败',kind,error)
 }
 
+export function readSnapshot(kind: Snapshot): unknown {
+  if (!existsSync(file(kind))) return undefined
+  if (statSync(file(kind)).size > maxBytes) throw Error('摘要超出大小限制')
+  return JSON.parse(readFileSync(file(kind),'utf8'))
+}
+
+export function writeSnapshot(kind: Snapshot, data: unknown) {
+  const json = JSON.stringify(data)
+  if (Buffer.byteLength(json) > maxBytes) throw Error('摘要超出大小限制')
+  mkdirSync(dir, {recursive:true})
+  const path = file(kind)
+  writeFileSync(path+'.tmp',json,{mode:0o600})
+  renameSync(path+'.tmp',path)
+}
+
 export function history<K extends keyof History>(kind: K): History[K][] {
   try {
-    if (!existsSync(file(kind))) return []
-    if (statSync(file(kind)).size > maxBytes) throw Error('摘要超出大小限制')
-    const rows: History[K][] = JSON.parse(readFileSync(file(kind),'utf8'))
-    return rows.slice(0,10)
+    const rows = readSnapshot(kind) as History[K][] | undefined
+    return rows?.slice(0,10) ?? []
   } catch (error) {
     warnOnce(kind,error)
     return []
@@ -34,8 +48,6 @@ function failureKey(r: History[keyof History]) {
 
 export function recordRun<K extends keyof History>(kind: K, run: History[K]) {
   try {
-    mkdirSync(dir,{recursive:true})
-    const path = file(kind)
     const rows = history(kind).filter(item => item.at !== run.at)
     const prev = rows[0]
     const key = failureKey(run)
@@ -43,16 +55,13 @@ export function recordRun<K extends keyof History>(kind: K, run: History[K]) {
       run = {...run,repeats:(prev.repeats ?? 1)+1}
       rows.shift()
     }
-    const json = JSON.stringify([run,...rows.slice(0,9)])
-    if (Buffer.byteLength(json)>maxBytes) throw Error('摘要超出大小限制')
-    writeFileSync(path+'.tmp',json,{mode:0o600})
-    renameSync(path+'.tmp',path)
+    writeSnapshot(kind,[run,...rows.slice(0,9)])
   } catch (error) {
     warnOnce(kind,error)
   }
 }
 
-// 北京自然日汇总，首条立即保存，连续更新最多每分钟合并落盘一次
+// 北京自然日汇总；普通进度按分钟合并，失败和对应回执随明细落盘，避免重启后两边数字对不上
 const current = new Map<'covers'|'metadata',Daily>()
 const pending = new Set<string>()
 export function dailyRows(kind:'covers'|'metadata') {
@@ -61,8 +70,7 @@ export function dailyRows(kind:'covers'|'metadata') {
   return row ? [row,...rows.filter(r=>r.at!==row.at)].slice(0,10) : rows
 }
 
-export function tally(kind:'covers'|'metadata', delta: { added?:boolean; aliases?:boolean; tags?:boolean; failure?:Reason }) {
-  const last = Date.now()
+export function tally(kind:'covers'|'metadata', delta: { added?:boolean; aliases?:boolean; tags?:boolean; failure?:Reason; code?:BackfillCode; followup?:boolean }, last = Date.now()) {
   const at = Math.floor((last+28800000)/86400000)*86400000-28800000
   let row = current.get(kind)
   const first = row?.at !== at
@@ -75,8 +83,13 @@ export function tally(kind:'covers'|'metadata', delta: { added?:boolean; aliases
   if (delta.added) row.added++
   if (delta.aliases) row.aliases++
   if (delta.tags) row.tags++
-  if (delta.failure) { row.failed++; row.reason = delta.failure }
-  if (first) recordRun(kind,row)
+  if (delta.failure) {
+    row.failed++
+    row.reason = delta.failure
+    row.lastCode = delta.code
+    if (delta.code) row.traced = (row.traced ?? 0) + 1
+  }
+  if (first || delta.code || delta.followup) recordRun(kind,row)
   else if (!pending.has(kind)) {
     pending.add(kind)
     setTimeout(()=>{ pending.delete(kind); recordRun(kind,current.get(kind)!) },60000).unref()

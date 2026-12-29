@@ -34,6 +34,7 @@
     "sync:index": "tsx scripts/build-bgm-index.ts",
     "warm:seasons": "tsx scripts/warm-calendar-seasons.ts",
     "test:calendar-today": "npm run build && tsx scripts/test-calendar-today.ts",
+    "test:operations": "npm run build && tsx scripts/test-backfill-diagnostics.ts && tsx scripts/test-operations.ts",
     "test:backup": "tsx scripts/test-backup.ts",
     "test:account-reset": "tsx scripts/test-account-reset.ts",
     "test:admin-audit": "npm run build && tsx scripts/test-admin-audit.ts",

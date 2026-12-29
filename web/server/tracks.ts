@@ -1,6 +1,8 @@
 import { coverChange } from './cover-journal'
 import { validCover } from './bgm/cover-validation'
-import { tally, seasonReason } from './operation-history'
+import { tally } from './operation-history'
+import { recordFailure, recordFollowup } from './backfill-diagnostics'
+import { detailFields, type BackfillStage, type DetailField } from '../shared/operations'
 import { trackCatalog, type TrackCatalog } from './bgm/catalog'
 import { withCoverFileLock } from './cover-file-lock'
 import { isProtectedAnime, protectedWork } from './bgm/anime-index'
@@ -525,13 +527,7 @@ function needsDetail(row: TrackRow, local: TrackCatalog | null | undefined = loc
   )
 }
 
-/**
- * 加追番后异步回填标签 / 别名 / 放送日期 / 老番总集数。三个细节各有理由:
- *   1. **共用元数据队列** —— 详情查询和番库补全共用预算，不占图片下载名额
- *   2. **发之前二次检查** —— 这段延迟里用户可能已经取消追番,或别的路径已经补上了。
- *   3. **一次请求同时拿标签 + 别名 + 放送日期 + 集数**,零额外开销。
- * 同一进程中失败不再自动尝试；记下原因，下一次服务启动后才可能重新补。
- */
+// 和番库共用元数据队列，同一进程中失败不再自动尝试；服务重启后符合条件才可能重新补
 const detailScheduled = new Set<string>()
 // provisionalTitle：从同好处加入、索引里查不到官方名时先借用分享者那条的标题（可能是对方的自定义标题）。
 // 补全时只要标题仍是这份临时值就换成官方的；读者在等待期间自己改过就以读者为准
@@ -546,15 +542,19 @@ function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisi
   setTimeout(() => {
     void (async () => {
       const recheck = oneStmt.get(uid, bgmId) as TrackRow | undefined
-      if (!recheck || (!needsDetail(recheck) && !provisionalTitle)) return
+      if (recheck?.id !== existing.id || (!needsDetail(recheck) && !provisionalTitle)) return
+      const target = { source: 'detail' as const, bgmId, trackId: recheck.id }
+      const started = Date.now()
+      let stage: BackfillStage = 'subject'
       try {
         const d = await scheduleBgmMetadataRequest(() => fetchSubjectDetail(bgmId))
         if (isProtectedAnime(bgmId)) return
+        stage = 'save'
         const apply = db.transaction(() => {
           // 网络返回后必须重新读。等待期间 app 同步可能已经写入了更完整的数据，后台补全只填
           // 此刻仍为空的字段，绝不拿请求前的旧快照覆盖新值。
           const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
-          if (!current) return
+          if (current?.id !== recheck.id) return
 
           const sets: string[] = []
           const args: unknown[] = []
@@ -600,26 +600,28 @@ function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisi
           // 详情请求本来就会执行；顺手把权威别名补进已晋升的共享条目，不增加任何 BGM 请求。
           // 该 UPDATE 只命中已有补充行，本地索引加番或普通详情回填不会凭空创建共享记录。
           enrichSearchAddition(bgmId, d.aliases, d.date)
+          // 只记下“查过详情”不算补到了资料
+          const fields = (Object.keys(detailFields) as DetailField[]).filter(field => sets.includes(field + ' = ?'))
           const checked = JSON.stringify({ ...parseExtra(current.extra), detailChecked: true })
           if (checked.length <= MAX_EXTRA_BYTES) {
             sets.push('extra = ?')
             args.push(checked)
           }
-          if (!sets.length) return
+          if (!sets.length) return fields
 
           // **不动 updated_at、也不 bump rev**:这是系统回填不是用户操作。动了 rev 的话,一次纯粹的
           // 标签补全就会把桌面端顶出 409、让它误以为「网页那边有人改过」。
           db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE user_id = ? AND bgm_id = ?`)
             .run(...args, uid, bgmId)
           bumpViewRevStmt.run(uid)
-          return {added:true,aliases:sets.includes('aliases = ?'),tags:sets.includes('bgm_tags = ?')}
+          return fields
         })
-        const filled = apply.immediate()
-        if (filled) tally('metadata',filled)
+        const fields = apply.immediate()
+        if (!fields) return
+        const followup = recordFollowup(target, fields.length ? 'detail' : 'unchanged', fields)
+        if (fields.length) tally('metadata', { added: true, aliases: fields.includes('aliases'), tags: fields.includes('bgm_tags'), followup })
       } catch (error) {
-        tally('metadata',{failure:seasonReason(error)})
-        if (error instanceof Error && /^HTTP 429\b/.test(error.message)) noteMetadataRateLimit()
-        console.warn(`[tracks] 补全条目 ${bgmId} 失败:`, error)
+        if (recordFailure(target, stage, error, started) === 'HTTP 429') noteMetadataRateLimit()
       }
     })()
   }, 0)
@@ -751,33 +753,36 @@ function applyBgmImport(uid: number, items: BgmCollectionAnime[]): { added: numb
   return { ...result, orphaned: [...orphaned] }
 }
 
-/**
- * 收藏列表接口本身不带标签（`normalizeBgmCollectionAnime` 刻意不取），导入完直接落库就是
- * 一批「有进度没标签」的记录——类型筛选、标签统计全部落空。逐条详情请求补回来，但绝不能
- * 在导入收尾时一次性并发砸出去：改走 `pacedRequest`，跟收藏分页共用同一条节流队列，
- * 对 BGM 来说导入前后就是同一个人在慢慢翻页 + 慢慢点详情。
- *
- * 静默失败、不重试——下次这条记录被详情请求命中（比如用户点开编辑）还有机会补上，
- * 见 `fillDetailLater` 同样的哲学。也不 bump rev：这是系统回填，不是用户操作。
- */
+// 收藏列表不带标签，沿用分页的节流队列补详情。导入已经完成，失败只记在后台任务，不重新导入或修改同步版本
 async function backfillImportTags(uid: number, bgmIds: number[]): Promise<void> {
   const catalog = trackCatalog(bgmIds)
   for (const bgmId of bgmIds) {
     if (catalog.get(bgmId)?.tags != null) continue
     const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
     if (!current || parseList(current.bgm_tags).length > 0) continue
+    const target = { source: 'import' as const, bgmId, trackId: current.id }
+    const started = Date.now()
+    let stage: BackfillStage = 'subject'
     try {
       if (isProtectedAnime(bgmId)) continue
       const detail = await pacedRequest(() => fetchSubjectDetail(bgmId))
       if (isProtectedAnime(bgmId)) continue
-      if (!detail.tags.length) continue
+      stage = 'save'
       const recheck = oneStmt.get(uid, bgmId) as TrackRow | undefined
-      if (!recheck || parseList(recheck.bgm_tags).length > 0) continue
+      if (recheck?.id !== current.id || parseList(recheck.bgm_tags).length > 0) continue
+      if (!detail.tags.length) {
+        recordFollowup(target, 'noTags')
+        continue
+      }
       db.prepare('UPDATE tracks SET bgm_tags = ? WHERE user_id = ? AND bgm_id = ?')
         .run(JSON.stringify(detail.tags), uid, bgmId)
-      tally('metadata',{added:true,tags:true})
+      const followup = recordFollowup(target, 'tags')
+      tally('metadata',{added:true,tags:true,followup})
     } catch (error) {
-      tally('metadata',{failure:seasonReason(error)})
+      if (recordFailure(target, stage, error, started) === 'HTTP 429') {
+        noteMetadataRateLimit()
+        return
+      }
     }
   }
 }

@@ -1,0 +1,138 @@
+import { useState } from 'react'
+import { detailFields, failureMessages, wasFilled, type BackfillCode, type BackfillIssue, type BackfillReport, type Daily } from '../shared/operations'
+
+const dateOptions = { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false } as const
+const short = new Intl.DateTimeFormat('zh-CN', dateOptions)
+const eventTime = new Intl.DateTimeFormat('zh-CN', { ...dateOptions, second: '2-digit' }).format
+const precise = new Intl.DateTimeFormat('zh-CN', { ...dateOptions, year: 'numeric', second: '2-digit' })
+export const time = (at: number | null) => at ? short.format(at) : '暂无记录'
+export const timestamp = (at: number) => precise.format(at)
+
+function causeText(code: BackfillCode) {
+  if (!code.startsWith('HTTP ')) return failureMessages[code as keyof typeof failureMessages]
+  return code === 'HTTP 429' ? '上游限流' : code === 'HTTP 403' ? '上游拒绝访问' :
+    code === 'HTTP 404' ? '上游找不到资源' : code.startsWith('HTTP 5') ? '上游服务异常' : '上游请求失败'
+}
+
+export function failureText(code: BackfillCode) {
+  return causeText(code) + (code === 'LEGACY' ? '' : '（' + code + '）')
+}
+
+const results = {
+  cover: ['已补全', '已取得并保存封面'], none: ['复查无图', '复查未取得封面'],
+  kept: ['沿用旧图', '复查未取得新图，已保留原封面'],
+  detail: ['已补全', '已写入追番资料'], unchanged: ['无新增', '已查到详情，没有可新增的资料'],
+  tags: ['已补全', '已写入标签'], noTags: ['无标签', '已查到详情，上游未返回标签'],
+}
+
+function stageText(row: Pick<BackfillIssue, 'stage' | 'source'>) {
+  if (row.stage === 'legacy') return '历史检查'
+  if (row.source === 'catalog') return row.stage === 'subject' ? '查询封面地址' : row.stage === 'image' ? '获取封面图片' : '保存封面记录'
+  const source = row.source === 'detail' ? '追番详情' : '导入后补标签'
+  return source + (row.stage === 'save' ? ' · 写入资料' : ' · 查询条目')
+}
+
+function followupText(row: BackfillIssue, at: number, disabled: boolean, format: (n: number) => string) {
+  if (row.followup) {
+    const { fields, result } = row.followup
+    const outcome = result === 'detail' && fields?.length ? '已补全' + fields.map(field => detailFields[field]).join('、') : results[result][1]
+    return format(row.followup.at) + ' · ' + outcome
+  }
+  if (row.laterFailure) {
+    const { stage, code, at } = row.laterFailure
+    return format(at) + ' · 再次失败：' + stageText({ source: row.source, stage }) + ' · ' + failureText(code)
+  }
+  if (row.code === 'PROTECTED') return '该条目已暂停在线回填'
+  if (row.source === 'detail') return '本次运行不再重试，服务重启后按需补全'
+  if (row.source === 'import') return '本次导入不重试，后续补到标签时更新'
+  const retained = row.kept ? '已保留原封面 · ' : ''
+  if (disabled) return retained + '自动补全已停用'
+  if (row.eligibleAt === null) return retained + '暂无定期复查计划'
+  if (row.eligibleAt === undefined) return retained + '本轮暂停，等待后续检查'
+  return retained + (row.eligibleAt > at ? format(row.eligibleAt) + ' 后可复查' : '已到复查时间，暂无后续结果')
+}
+
+function describe(row: BackfillReport['items'][number], at: number, disabled: boolean) {
+  const status = row.followup ? results[row.followup.result][0] : row.laterFailure ? '再次失败' : '暂无后续'
+  const stage = stageText(row)
+  const reason = failureText(row.code)
+  const repeated = row.failures > 1
+  const period = (format: (n: number) => string) => {
+    const last = format(row.lastAt)
+    if (!repeated) return last
+    const first = format(row.firstAt)
+    return (first === last ? last : first + ' 至 ' + last) + ' · 失败 ' + row.failures + ' 次'
+  }
+  const duration = row.elapsedMs === undefined ? '' : ' · ' + (repeated ? '最近' : '') + '总用时 ' +
+    (row.elapsedMs < 1000 ? row.elapsedMs + ' ms' : (row.elapsedMs / 1000).toFixed(1) + ' 秒')
+  const queued = row.code === 'QUEUE_FULL' || row.code === 'COOLDOWN'
+  const site = queued ? (row.stage === 'subject' ? '条目请求队列' : '图片请求队列') :
+    row.stage === 'subject' ? 'api.bgm.tv/v0/subjects/' + row.bgmId :
+    row.stage === 'image' ? '图片缓存 / lain.bgm.tv' : row.stage === 'save' ? '本站存储' : ''
+  const id = 'BGM #' + row.bgmId
+  const copied = [
+    [row.title, id, status].filter(Boolean).join(' · '),
+    [stage, site, reason].filter(Boolean).join(' · '),
+    period(timestamp) + (row.elapsedMs === undefined ? '' : ' · 最近总用时 ' + row.elapsedMs + ' ms（含排队）'),
+    '后续：' + followupText(row, at, disabled, timestamp),
+    row.stage !== 'legacy' && '日志定位：' + row.source + '/' + row.stage + ' bgm_id=' + row.bgmId,
+  ].filter(Boolean).join('\n')
+  return {
+    id, title: row.title, bgmId: row.bgmId, status, pending: !row.followup, filled: wasFilled(row.followup?.result),
+    search: [row.title, id, status, stage, reason].join(' ').toLowerCase(),
+    reason: stage + ' · ' + causeText(row.code), code: row.code === 'LEGACY' ? '' : row.code,
+    when: period(eventTime) + duration, followup: followupText(row, at, disabled, eventTime), copied,
+  }
+}
+
+export function backfillView(report: BackfillReport | undefined, days: Daily[], at: number, disabled = false) {
+  const items = (report?.items ?? []).map(row => describe(row, at, disabled))
+    .sort((a, b) => Number(b.pending) - Number(a.pending))
+  const pending = items.filter(row => row.pending).length
+  const restored = items.filter(row => row.filled).length
+  const other = items.length - pending - restored
+  const legacy = days.reduce((n, day) => n + Math.max(0, day.failed - (day.traced ?? 0)), 0)
+  const notes = [
+    report?.unavailable && '失败明细读写异常，部分记录可能缺失',
+    report?.truncated && '仅保留最近更新的 ' + items.length + ' 组，早期明细已省略',
+    legacy && '旧记录有 ' + legacy + ' 次失败只留了日汇总，未记录逐条原因和后续结果',
+  ].filter((v): v is string => typeof v === 'string')
+  if (!items.length && !notes.length) return
+  const counts = [
+    { kind: 'pending', value: pending, label: '待跟进' },
+    { kind: 'filled', value: restored, label: '已补全' },
+    { kind: 'other', value: other, label: '复查无新增' },
+  ].filter(c => c.value).map(c => ({ kind: c.kind, text: c.value + ' 组' + c.label }))
+  const lines = [counts.map(c => c.text).join(' · '), ...notes, items.map(r => r.copied).join('\n\n')].filter(Boolean)
+  return { items, notes, counts, lines }
+}
+
+export type BackfillView = NonNullable<ReturnType<typeof backfillView>>
+
+const pageSize = 4
+export function BackfillDetails({ view }: { view: BackfillView }) {
+  const [limit, setLimit] = useState(pageSize)
+  const [query, setQuery] = useState('')
+  const term = view.items.length > pageSize ? query.trim().toLowerCase() : ''
+  const matches = term ? view.items.filter(row => row.search.includes(term)) : view.items
+  return <>
+    {view.notes.map(note => <p className="ops-notice" key={note}>{note}</p>)}
+    {view.items.length > pageSize && <input type="search" className="ops-find" value={query} placeholder="搜索番名、BGM 编号或错误码"
+      aria-label="搜索失败记录" onChange={event => { setQuery(event.target.value); setLimit(pageSize) }} />}
+    {matches.length > 0 && <ol className="ops-issues">
+      {matches.slice(0, limit).map((row, i) => <li key={i} data-pending={row.pending}>
+        <div className="ops-subject">
+          <strong>{row.title && row.title + ' '}<a href={'https://bgm.tv/subject/' + row.bgmId} target="_blank" rel="noreferrer">{row.id} ↗</a></strong>
+          <span>{row.status}</span>
+        </div>
+        <div className="ops-cause">{row.reason}{row.code && <span>（{row.code}）</span>}</div>
+        <div>{row.when}</div>
+        <div className="ops-followup">{row.followup}</div>
+      </li>)}
+    </ol>}
+    {!matches.length && term && <p>没有匹配的失败记录</p>}
+    {matches.length > limit && <button type="button" className="btn btn-sm btn-ghost ops-more" onClick={() => setLimit(n => n + pageSize)}>
+      显示更多（还剩 {matches.length - limit} 组）
+    </button>}
+  </>
+}

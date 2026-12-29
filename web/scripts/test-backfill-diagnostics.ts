@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import Database from 'better-sqlite3'
+import sharp from 'sharp'
+import { createAgentUiFixture } from './agent-ui-fixture'
+import type { Operations } from '../shared/operations'
+
+if (process.argv[2] === '--restart') {
+  assert(process.env.DATA_DIR?.includes('maple-agent-ui-'))
+  const { issueHistory, recordFollowup } = await import('../server/backfill-diagnostics')
+  const { db } = await import('../server/db')
+  const { dailyRows } = await import('../server/operation-history')
+  assert.equal(dailyRows('metadata')[0].failed,2)
+  assert.equal(dailyRows('metadata')[0].added,2)
+  const prior = () => issueHistory('metadata').items.find(r => r.bgmId === 429007)!
+  const trackId = db.prepare('SELECT min(id) FROM tracks WHERE bgm_id=429007').pluck().get() as number
+  assert.equal(issueHistory('covers').items.find(r => r.bgmId === 302)?.followup?.result, 'cover')
+  assert.equal(prior().code, 'HTTP 503')
+  recordFollowup({ source:'detail', bgmId:429007, trackId:trackId + 123 }, 'detail')
+  assert(!prior().followup)
+  const urls: string[] = []
+  globalThis.fetch = async input => {
+    urls.push(String(input))
+    return Response.json({date:'2020-06-08',tags:[{name:'样本'}],rating:{score:8}})
+  }
+  const { default: tracks } = await import('../server/tracks')
+  const response = await tracks.request('/', {headers:{cookie:process.env.FIXTURE_SESSION!}})
+  assert.equal(response.status,200)
+  for (let i=0;i<60 && !prior().followup;i++) await delay(50)
+  assert.deepEqual(urls,['https://api.bgm.tv/v0/subjects/429007'])
+  assert.equal(prior().followup?.result, 'detail')
+  assert.deepEqual(prior().followup?.fields, ['bgm_tags','air_weekday','air_date','score'])
+  db.close()
+  process.exit(0)
+}
+
+if (process.argv[2] === '--corrupt') {
+  const dir = process.env.DATA_DIR!
+  assert(dir.includes('maple-agent-ui-'))
+  const file = join(dir,'operations','metadata-issues.json')
+  writeFileSync(file,'{"broken":')
+  const { issueHistory, recordFailure } = await import('../server/backfill-diagnostics')
+  assert.equal(issueHistory('metadata').unavailable,true)
+  recordFailure({source:'import',bgmId:100,trackId:100},'subject',Error('HTTP 503'),Date.now())
+  assert.equal(issueHistory('metadata').items.length,1)
+  assert.equal(readFileSync(file,'utf8'),'{"broken":')
+  process.exit(0)
+}
+
+process.env.AGENT_UI_FIXTURE = '1'
+process.env.NODE_ENV = 'test'
+const f = await createAgentUiFixture()
+const { db, origin, originalFetch } = f
+const now = Date.now
+const day = 86_400_000
+const root = process.env.DATA_DIR!
+const folder = join(root, 'operations')
+const calls: string[] = []
+let respond: (url: URL) => Response = () => { throw Error('UNEXPECTED_UPSTREAM') }
+globalThis.fetch = async input => {
+  const url = new URL(String(input))
+  calls.push(url.hostname + url.pathname)
+  return respond(url)
+}
+
+const waitFor = async (condition: () => boolean) => {
+  for (let i = 0; i < 120; i++) {
+    if (condition()) return
+    await delay(50)
+  }
+  assert.fail('等待本地任务完成超时：' + calls.join(', '))
+}
+const login = async (name: string) => (await originalFetch(origin + '/__agent-test/login/' + name,
+  {redirect:'manual'})).headers.get('set-cookie')!.split(';')[0]
+async function api(cookie: string, path: string, body?: unknown) {
+  const result = await originalFetch(origin + '/api/' + path, {
+    method: body ? 'POST' : 'GET', headers: { cookie, origin, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  assert(result.ok, path + ' ' + result.status)
+  return result.json()
+}
+
+try {
+  process.env.FEEDBACK_ADMIN_USER_IDS = String(f.alice)
+  const alice = await login('alice'), bob = await login('bob')
+  const overview = () => api(alice, 'auth/admins/operations') as Promise<Operations>
+  const { backfillCode, issueHistory, recordFailure, recordFollowup } = await import('../server/backfill-diagnostics')
+  const { backfillNextCover } = await import('../server/bgm/catalog')
+  const { dailyRows, recordRun } = await import('../server/operation-history')
+  const { backfillView } = await import('../src/BackfillDetails')
+  const index = new Database(join(root,'bgm_index.db'))
+  index.exec(`CREATE TABLE anime (bgm_id INTEGER PRIMARY KEY, name TEXT, name_cn TEXT, date TEXT, score REAL, nsfw INTEGER);
+    CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+    INSERT INTO anime VALUES (301,'','旧版记录','',9,0),(302,'','星河邮局','',8,0),(303,'','春日列车','',7,0),
+      (304,'','云上时光','',6,0),(305,'','保留原封面','',5,0),(306,'','RESTRICTED_TITLE','',4,1)`)
+  index.close()
+  const insert = db.prepare('INSERT INTO anime_cover(bgm_id,path,status,checked_at) VALUES(?,?,?,?)')
+  insert.run(301,'','error',Date.now()-day)
+  insert.run(305,'https://lain.bgm.tv/pic/old.jpg','ok',Date.now()-31*day)
+  insert.run(306,'','error',Date.now()-2*day)
+  const yesterday = Math.floor((Date.now()+28800000)/day)*day-28800000-day
+  recordRun('covers',{at:yesterday,last:yesterday+3600000,added:0,tags:0,aliases:0,failed:12,reason:'timeout'})
+  const old = await overview()
+  assert.deepEqual(old.issues?.covers.items.map(r => [r.bgmId,r.code]), [[301,'LEGACY'],[306,'LEGACY']])
+  assert.equal(old.issues?.covers.items[1].title,'')
+  assert.equal(old.issues?.covers.items[1].eligibleAt,null)
+  assert.match(backfillView(old.issues?.covers,old.coverDays,old.at)!.notes.join(''),/12 次失败只留了日汇总/)
+  assert.equal(old.covers.unchecked,3)
+  assert.equal(calls.length,0)
+  assert.equal(backfillCode(new Error('HTTP 503 for https://api.bgm.tv/v0/subjects/429007')), 'HTTP 503')
+  assert.equal(backfillCode(new Error('cover queue full')), 'QUEUE_FULL')
+  assert.equal(backfillCode(new Error('BGM cover rate limited')), 'COOLDOWN')
+  assert.equal(backfillCode(new Error('fetch failed', {cause: Object.assign(new Error(), {code:'ENOTFOUND'})})), 'ENOTFOUND')
+  assert.equal(backfillCode(new Error('private api-key=SECRET_429')), 'UNKNOWN')
+  console.log('PASS: 旧日汇总不推断逐条原因，历史错误标记、队满、冷却、DNS、HTTP 状态码各自独立')
+
+  const png = await sharp({create:{width:8,height:8,channels:3,background:'#246a62'}}).png().toBuffer()
+  const image = (code: number) => (url: URL) => url.hostname === 'api.bgm.tv'
+    ? Response.json({images:{large:'https://lain.bgm.tv/pic/cover/l/af/fa/' + url.pathname.split('/').pop() + '_fixture.png'}})
+    : new Response(code === 200 ? new Uint8Array(png) : null, {status:code,headers:{'content-type':'image/png'}})
+  const timeout = (): never => { throw new DOMException('PRIVATE_TIMEOUT_TEXT','TimeoutError') }
+  const issue = (id: number) => issueHistory('covers').items.find(r => r.bgmId === id)!
+  const due = (id: number) => db.prepare('UPDATE anime_cover SET checked_at=? WHERE bgm_id=?').run(Date.now()-40*day,id)
+  let offset = 0
+  Date.now = () => now() + offset
+  async function step(fn: typeof respond, expected: string, count: number) {
+    offset += 2500
+    respond = fn
+    const before = calls.length
+    assert.equal(await backfillNextCover(), expected)
+    assert.equal(calls.length - before, count)
+  }
+  await step(timeout,'checked',1)
+  assert.deepEqual([issue(302).stage,issue(302).code],['subject','TIMEOUT'])
+  assert.equal(issue(302).eligibleAt, Number(db.prepare('SELECT checked_at FROM anime_cover WHERE bgm_id=302').pluck().get())+7*day)
+  await step(image(503),'checked',2)
+  assert.deepEqual([issue(303).stage,issue(303).code],['image','HTTP 503'])
+  await step(image(200),'checked',2)
+  assert(!issue(302).followup && !issue(303).followup)
+  await step(timeout,'checked',1)
+  assert.equal(issue(305).kept,true)
+  assert.equal(db.prepare('SELECT path FROM anime_cover WHERE bgm_id=305').pluck().get(),'https://lain.bgm.tv/pic/old.jpg')
+  assert.equal((await overview()).covers.unchecked,0)
+  await step(timeout,'empty',0)
+  due(302)
+  await step(timeout,'checked',1)
+  assert.equal(issue(302).failures,2)
+  assert(issue(302).firstAt < issue(302).lastAt)
+  due(302)
+  await step(image(200),'checked',2)
+  assert.equal(issue(302).followup?.result,'cover')
+  assert(!issue(303).followup)
+  due(301)
+  await step(() => Response.json({}),'checked',1)
+  assert.equal(issue(301).followup?.result,'none')
+  due(305)
+  await step(() => new Response(null,{status:404}),'checked',1)
+  assert.equal(issue(305).followup?.result,'kept')
+  assert.equal(dailyRows('covers')[0].added,2)
+  assert.equal(dailyRows('covers')[0].failed,4)
+  due(303)
+  await step(image(429),'paused',2)
+  assert.equal(issue(303).code,'HTTP 429')
+  await step(image(200),'paused',1)
+  assert.equal(issue(303).code,'COOLDOWN')
+  assert.equal(issueHistory('covers').items.find(r => r.code === 'HTTP 503')?.laterFailure?.code,'COOLDOWN')
+  console.log('PASS: 实际封面任务查询、图片、保留旧图、复查无图、同条恢复、重复失败、429 暂停与冷却；503 未重试')
+
+  db.exec(`UPDATE tracks SET extra='{"detailChecked":true}'`)
+  const track = db.prepare("INSERT INTO tracks(user_id,bgm_id,title) VALUES(?,429007,'PRIVATE_WATCH_NAME')")
+  track.run(f.alice)
+  track.run(f.bob)
+  const meta = () => issueHistory('metadata').items
+  respond = () => new Response(null, {status:503})
+  const before = calls.length
+  await api(alice,'tracks')
+  await waitFor(() => meta().some(r => r.bgmId === 429007))
+  await api(alice,'tracks')
+  respond = () => Response.json({tags:[{name:'样本'}],infobox:[{key:'别名',value:'样本别名'}]})
+  await api(bob,'tracks')
+  await waitFor(() => dailyRows('metadata')[0]?.added === 1)
+  assert.equal(calls.length - before,2)
+  assert.equal(meta()[0].code,'HTTP 503')
+  assert.equal(meta()[0].source,'detail')
+  assert(!meta()[0].followup)
+  assert.equal(dailyRows('metadata')[0].aliases,1)
+  assert.equal(dailyRows('metadata')[0].tags,1)
+  respond = url => url.pathname.endsWith('/collections') ? Response.json({total:1,data:[{
+    subject_id:400012, type:3, ep_status:1, subject:{name:'PRIVATE_IMPORT_TITLE',type:2},
+  }]}) : timeout()
+  await api(alice,'tracks/import/bgm',{bgmUserId:'PRIVATE_IMPORT_ACCOUNT'})
+  await waitFor(() => meta().some(r => r.source === 'import'))
+  assert.equal(meta()[0].code,'TIMEOUT')
+  respond = () => Response.json({tags:[{name:'导入标签'}]})
+  await api(alice,'tracks')
+  await waitFor(() => meta().some(r => r.followup?.result === 'tags'))
+  assert.equal(meta().find(r => r.source === 'import')?.followup?.result,'tags')
+  assert(!meta().find(r => r.bgmId === 429007)?.followup)
+  console.log('PASS: 实际追番读取和收藏导入，另一用户同番成功未销账，原记录详情补标签后才更新导入结果')
+
+  const total = calls.length
+  const data = await overview()
+  assert.equal(data.issues?.covers.items.find(r => r.bgmId === 302)?.title, '星河邮局')
+  assert.equal(data.issues?.metadata.items.find(r => r.bgmId === 429007)?.title,'')
+  assert.doesNotMatch(JSON.stringify(data),/PRIVATE_|RESTRICTED_TITLE|trackId|user_id|ui_alice|ui_bob|https?:\/\//)
+  assert.doesNotMatch(readFileSync(join(folder,'metadata-issues.json'),'utf8'),/PRIVATE_|user_id|ui_alice|ui_bob|https?:\/\//)
+  assert.deepEqual((await overview()).issues,data.issues)
+  assert.equal(calls.length,total)
+  const runChild = (test:string) => {
+    const child = spawnSync(process.execPath,['--import','tsx',fileURLToPath(import.meta.url),test],
+      {encoding:'utf8',cwd:fileURLToPath(new URL('..', import.meta.url)),env:{...process.env,FIXTURE_SESSION:alice}})
+    assert.equal(child.status,0,child.stdout+child.stderr)
+  }
+  runChild('--restart')
+  console.log('PASS: 仅公开索引名；响应与落盘无私人番名、请求文本或账号；读取零回源，进程重启可继续匹配原记录')
+
+  const originalWarn = console.warn
+  try {
+    console.warn = () => {}
+    for (let id=1; id<=90; id++) {
+      const target = { source:'detail' as const, bgmId:id, trackId:id }
+      recordFailure(target,'save',Object.assign(new Error('PRIVATE_WRITE'),{code:'SQLITE_CONSTRAINT_UNIQUE'}),Date.now())
+      recordFollowup(target,'unchanged')
+    }
+    assert.equal(meta().length,64)
+    assert.equal(issueHistory('metadata').truncated,true)
+    assert.equal(meta()[0].code,'SQLITE_CONSTRAINT')
+    assert(statSync(join(folder,'metadata-issues.json')).size <= 32768)
+    recordFollowup({source:'detail',bgmId:90,trackId:90},'detail',['aliases'])
+    assert.equal(meta()[0].followup?.result,'detail')
+    assert.deepEqual(meta()[0].followup?.fields,['aliases'])
+  } finally { console.warn = originalWarn }
+  runChild('--corrupt')
+  console.log('PASS: 保留 64 组、无新增后补成、溢出提示、单份不超过 32 KiB，坏文件保留且不阻断记账')
+} finally {
+  Date.now = now
+  await f.close()
+}
