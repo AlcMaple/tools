@@ -810,18 +810,25 @@ async function fetchSubjectCover(id: number, beforeFetch: () => void): Promise<s
       await response.body?.cancel()
       throw new Error('BGM HTTP 429')
     }
-    if (response.status === 404) { await response.body?.cancel(); return '' }
     if (!response.ok) {
       await response.body?.cancel()
       throw new Error(`BGM HTTP ${response.status}`)
     }
-    const data = await response.json() as { images?: { common?: string; large?: string } }
-    const raw = data.images?.large || data.images?.common || ''
-    if (!raw) return ''
+    const data = await response.json() as { id?: number; images?: Record<string, unknown> | null }
+    if (!data || (data.id !== undefined && data.id !== id)) throw new Error('invalid subject')
+    const images = data.images
+    if (images != null && (typeof images !== 'object' || Array.isArray(images))) throw new Error('invalid subject')
+    const raw = images?.large || images?.common
+    if (!raw) {
+      if (data.id !== id || Object.values(images ?? {}).some(v => v !== '' && v != null)) throw new Error('invalid subject')
+      return ''
+    }
+    if (typeof raw !== 'string') throw new Error('invalid cover URL')
     const pic = new URL(raw)
-    if (pic.hostname !== 'lain.bgm.tv') return ''
+    if (pic.hostname !== 'lain.bgm.tv') throw new Error('invalid cover URL')
     const m = pic.pathname.match(/\/pic\/.*/)
-    return m && COVER_PATH_RE.test(m[0]) ? bgmDisplayPath(m[0]) : ''
+    if (!m || !COVER_PATH_RE.test(m[0])) throw new Error('invalid cover URL')
+    return bgmDisplayPath(m[0])
   }, 'low')
 }
 
@@ -929,8 +936,8 @@ export async function backfillNextCover(): Promise<'empty' | 'paused' | 'checked
     stage = 'save'
     // 复查没有新图时保留旧图，但不能把它当成本轮已经下载成功
     saveCover.run(id, path ? `https://lain.bgm.tv${path}` : kept ? prev.path : '', path || kept ? 'ok' : 'none', Date.now())
-    const followup = recordFollowup(target, path ? 'cover' : kept ? 'kept' : 'none')
-    if (path) tally('covers', { added: !kept, followup })
+    const followup = recordFollowup(target, path ? 'cover' : kept ? 'kept' : 'noPoster')
+    tally('covers', { added: !!path && !kept, noPoster: !path, followup })
   } catch (error) {
     if (error instanceof CoverSuperseded) return 'checked'
     const pause = pausesCover(backfillCode(error))

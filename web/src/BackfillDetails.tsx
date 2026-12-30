@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { detailFields, failureMessages, wasFilled, type BackfillCode, type BackfillIssue, type BackfillReport, type Daily } from '../shared/operations'
+import { auth } from './auth'
+import { reviewableCover, detailFields, failureMessages, wasFilled, type BackfillCode, type BackfillIssue, type BackfillReport, type Daily } from '../shared/operations'
 
 const dateOptions = { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false } as const
 const short = new Intl.DateTimeFormat('zh-CN', dateOptions)
@@ -19,6 +20,7 @@ export function failureText(code: BackfillCode) {
 }
 
 const results = {
+  noPoster: ['BGM 暂无封面', 'BGM 暂无封面，后续按计划复查'],
   cover: ['已补全', '已取得并保存封面'], none: ['复查无图', '复查未取得封面'],
   kept: ['沿用旧图', '复查未取得新图，已保留原封面'],
   detail: ['已补全', '已写入追番资料'], unchanged: ['无新增', '已查到详情，没有可新增的资料'],
@@ -35,6 +37,8 @@ function stageText(row: Pick<BackfillIssue, 'stage' | 'source'>) {
 type ReportItem = BackfillReport['items'][number]
 
 function followupText(row: ReportItem, at: number, disabled: boolean, format: (n: number) => string) {
+  if (row.confirmedAt && reviewableCover(row)) return format(row.confirmedAt) + ' · 管理员已确认 BGM 暂无封面' +
+    (row.kept ? '，保留原图' : '') + (!disabled && row.eligibleAt != null ? '，后台继续定期检查' : '')
   if (row.followup) {
     const { fields, result } = row.followup
     const outcome = result === 'detail' && fields?.length ? '已补全' + fields.map(field => detailFields[field]).join('、') : results[result][1]
@@ -56,7 +60,11 @@ function followupText(row: ReportItem, at: number, disabled: boolean, format: (n
 }
 
 function describe(row: ReportItem, at: number, disabled: boolean) {
-  const status = row.followup ? results[row.followup.result][0] : row.skipped ? '已跳过' : row.laterFailure ? '再次失败' : '暂无后续'
+  const reviewable = reviewableCover(row)
+  const confirmed = reviewable && !!row.confirmedAt
+  const waiting = reviewable && !confirmed && !disabled && row.failures === 1 &&
+    typeof row.eligibleAt === 'number' && row.eligibleAt > at
+  const status = confirmed ? '已确认暂无封面' : waiting ? '系统稍后检查' : row.followup ? results[row.followup.result][0] : row.skipped ? '已跳过' : row.laterFailure ? '再次失败' : '暂无后续'
   const stage = stageText(row)
   const reason = failureText(row.code)
   const repeated = row.failures > 1
@@ -81,7 +89,7 @@ function describe(row: ReportItem, at: number, disabled: boolean) {
     row.stage !== 'legacy' && '日志定位：' + row.source + '/' + row.stage + ' bgm_id=' + row.bgmId,
   ].filter(Boolean).join('\n')
   return {
-    id, title: row.title, bgmId: row.bgmId, status, pending: !row.followup && !row.skipped,
+    id, title: row.title, bgmId: row.bgmId, status, waiting, reviewable, lastAt: row.lastAt, confirmedAt: row.confirmedAt, noPoster: confirmed || row.followup?.result === 'noPoster', pending: !confirmed && !waiting && !row.followup && !row.skipped,
     skipped: !!row.skipped, filled: wasFilled(row.followup?.result),
     search: [row.title, id, status, stage, reason].join(' ').toLowerCase(),
     reason: stage + ' · ' + causeText(row.code), code: row.code === 'LEGACY' ? '' : row.code,
@@ -95,7 +103,9 @@ export function backfillView(report: BackfillReport | undefined, days: Daily[], 
   const pending = items.filter(row => row.pending).length
   const restored = items.filter(row => row.filled).length
   const skipped = items.filter(row => row.skipped).length
-  const other = items.length - pending - restored - skipped
+  const waiting = items.filter(row => row.waiting).length
+  const noPoster = items.filter(row => row.noPoster).length
+  const other = items.length - pending - restored - skipped - waiting - noPoster
   const legacy = days.reduce((n, day) => n + Math.max(0, day.failed - (day.traced ?? 0)), 0)
   const notes = [
     report?.unavailable && '失败明细读写异常，部分记录可能缺失',
@@ -107,6 +117,8 @@ export function backfillView(report: BackfillReport | undefined, days: Daily[], 
   if (!items.length && !notes.length) return
   const counts = [
     { kind: 'pending', value: pending, label: '待跟进' },
+    { kind: 'waiting', value: waiting, label: '系统稍后检查' },
+    { kind: 'noPoster', value: noPoster, label: 'BGM 暂无封面' },
     { kind: 'filled', value: restored, label: '已补全' },
     { kind: 'other', value: other, label: '复查无新增' },
     { kind: 'skipped', value: skipped, label: '已跳过' },
@@ -118,7 +130,29 @@ export function backfillView(report: BackfillReport | undefined, days: Daily[], 
 export type BackfillView = NonNullable<ReturnType<typeof backfillView>>
 
 const pageSize = 4
-export function BackfillDetails({ view }: { view: BackfillView }) {
+type Review = { owner:number; refresh:()=>void }
+function CoverReview({ row, review }: { row:BackfillView['items'][number]; review:Review }) {
+  const [busy,setBusy] = useState(false)
+  const [error,setError] = useState('')
+  async function save() {
+    setBusy(true)
+    setError('')
+    try {
+      await auth.reviewCover(review.owner,row.bgmId,row.lastAt,row.confirmedAt ?? null)
+      review.refresh()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存失败')
+    } finally { setBusy(false) }
+  }
+  return <div className="ops-copy">
+    <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={save}>
+      {row.confirmedAt ? '撤销确认' : '确认 BGM 暂无封面'}
+    </button>
+    <span role="alert">{error}</span>
+  </div>
+}
+
+export function BackfillDetails({ view, review }: { view: BackfillView; review?:Review }) {
   const [limit, setLimit] = useState(pageSize)
   const [query, setQuery] = useState('')
   const term = view.items.length > pageSize ? query.trim().toLowerCase() : ''
@@ -136,6 +170,7 @@ export function BackfillDetails({ view }: { view: BackfillView }) {
         <div className="ops-cause">{row.reason}{row.code && <span>（{row.code}）</span>}</div>
         <div>{row.when}</div>
         <div className="ops-followup">{row.followup}</div>
+        {review && row.reviewable && <CoverReview key={row.bgmId+':'+row.lastAt+':'+row.confirmedAt} row={row} review={review} />}
       </li>)}
     </ol>}
     {!matches.length && term && <p>没有匹配的失败记录</p>}

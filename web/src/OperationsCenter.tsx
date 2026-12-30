@@ -4,6 +4,10 @@ import { auth } from './auth'
 import { BackfillDetails, backfillView, failureText, time, timestamp, type BackfillView } from './BackfillDetails'
 import './operations.css'
 
+function coverDay(row: Daily) {
+  return '新增 ' + row.added + ' 张' + (row.noPoster ? '，BGM 暂无封面 ' + row.noPoster + ' 次' : '') + '，失败 ' + row.failed + ' 次'
+}
+
 const outcomes = { updated: '更新成功', partial: '部分放送时间未更新', fallback: '上游返回空数据，沿用旧周历', failed: '刷新失败' }
 const triggers = { force: '强制刷新', expired: '缓存到期', empty: '首次获取' }
 
@@ -69,8 +73,8 @@ function GapCheck({owner,refresh}:RepairControls) {
   </div>
 }
 
-function Task({recent,repair,title,status,summary,note,rows,alert=false,progress,diagnostics,at}:{
-  recent:number; repair?:RepairControls; title:string; status:string; summary:string | string[]; note:string; rows:string[]; alert?:boolean; progress?:number
+function Task({recent,review,repair,title,status,summary,note,rows,alert=false,progress,diagnostics,at}:{
+  recent:number; review?:RepairControls; repair?:RepairControls; title:string; status:string; summary:string | string[]; note:string; rows:string[]; alert?:boolean; progress?:number
   diagnostics?: BackfillView; at?: number
 }) {
   const [message,setMessage] = useState('')
@@ -109,7 +113,7 @@ function Task({recent,repair,title,status,summary,note,rows,alert=false,progress
     <div className="ops-detail">
       {diagnostics ? <>
         <div className="ops-heading"><strong>{heading}</strong>{action}</div>
-        <BackfillDetails view={diagnostics} />
+        <BackfillDetails review={review} view={diagnostics} />
         {!diagnostics.items.length ? history : rows.length > 0 && <details className="ops-days">
           <summary>按日汇总</summary>{history}
         </details>}
@@ -140,7 +144,7 @@ function Overview({data,...repair}: {data:Operations} & RepairControls) {
     : !pending ? '已完成' : seasons.done ? '进度待核对' : '等待调度'
   const end = (run?:{at:number;duration:number}) => run ? run.at+run.duration : 0
   const activity = (kind:'metadata'|'covers', days:Daily[]) => Math.max(0,...days.map(d=>d.last),
-    ...(data.issues?.[kind].items ?? []).map(r=>r.followup?.at ?? r.lastAt))
+    ...(data.issues?.[kind].items ?? []).map(r=>Math.max(r.confirmedAt ?? 0,r.followup?.at ?? r.lastAt)))
   const tasks = [
     <Task key="当季周历" recent={Math.max(calendar?.updated ?? 0,...runs.map(end))} title="当季周历" status={data.refreshing?'更新中':warning || (!calendar?'等待首次访问':calendar.expires<=at?'待刷新':'缓存有效')} alert={!!warning}
       summary={calendar ? time(calendar.updated)+' 更新 · 收录 '+calendar.count+' 部'+(latest?.added!=null?'，新增 '+latest.added+' 部':'') : '尚未生成周历'}
@@ -156,12 +160,12 @@ function Overview({data,...repair}: {data:Operations} & RepairControls) {
       summary={index.ready ? time(index.builtAt)+' 构建 · 共 '+index.count.toLocaleString()+' 部'+(indexRun?.result==='finished'?'，新增 '+indexRun.added+' 部':'') : '尚未读取到有效索引'}
       note="计划每周四北京时间 13:00 更新，含番库别名和标签"
       rows={indexRuns.map(r=>time(r.at)+' · '+(r.result==='finished'?'新增 '+r.added+' 部，共 '+r.count+' 部':'失败 · '+reasons[r.reason ?? 'other'])+' · '+elapsed(r.duration)+repeat(r.repeats))}/>,
-    <Task key="番库封面补全" recent={Math.max(covers.checked ?? 0,activity('covers',coverDays))} title="番库封面补全" status={{disabled:'已停用',running:'补全中',paused:'已暂停',scheduled:'等待检查',idle:'暂无调度'}[covers.state]} alert={covers.state==='paused'}
+    <Task review={repair} key="番库封面补全" recent={Math.max(covers.checked ?? 0,activity('covers',coverDays))} title="番库封面补全" status={{disabled:'已停用',running:'补全中',paused:'已暂停',scheduled:'等待检查',idle:'暂无调度'}[covers.state]} alert={covers.state==='paused'}
       at={at} diagnostics={backfillView(data.issues?.covers, coverDays, at, covers.state === 'disabled')}
       summary={['已收录 '+covers.count.toLocaleString()+' 张'+(covers.unchecked!==null?' · 待首次检查 '+covers.unchecked+' 部':''),
-        ...(today ? ['今日新增 '+today.added+' 张，失败 '+today.failed+' 次'] : [])]}
+        ...(today ? ['今日'+coverDay(today)] : [])]}
       note={covers.next?'下一轮番库检查预计在 '+time(covers.next):'最近检查：'+time(covers.checked)}
-      rows={coverDays.map(r=>time(r.last)+' · 当日新增 '+r.added+' 张，失败 '+r.failed+' 次'+lastFailure(r))}/>,
+      rows={coverDays.map(r=>time(r.last)+' · 当日'+coverDay(r)+lastFailure(r))}/>,
     <Task key="追番资料补全" recent={activity('metadata',metadata)} title="追番资料补全" repair={repair} status="按需补全" at={at} diagnostics={backfillView(data.issues?.metadata, metadata, at, false, true)}
       summary={details?['今日补全 '+details.added+' 条，失败 '+details.failed+' 次','含别名 '+details.aliases+' 条、标签 '+details.tags+' 条']:'今天暂无补全记录'}
       note="读取、添加或导入追番时触发"

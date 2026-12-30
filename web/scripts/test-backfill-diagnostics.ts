@@ -172,6 +172,26 @@ try {
 
   await step(timeout,'checked',1)
   assert.deepEqual([issue(302).stage,issue(302).code],['subject','TIMEOUT'])
+  const waiting = backfillView((await overview()).issues?.covers,[],Date.now())!.items.find(r=>r.bgmId===302)!
+  assert.equal(waiting.status,'系统稍后检查')
+  const review = (cookie:string,confirmedAt:number|null,lastAt=waiting.lastAt) =>
+    originalFetch(origin+'/api/auth/admins/operations/covers',{method:'POST',
+      headers:{cookie,origin,'content-type':'application/json'},
+      body:JSON.stringify({expectedOwner:f.alice,bgmId:302,lastAt,confirmedAt})})
+  const beforeReview = calls.length
+  assert.equal((await review(bob,null)).status,403)
+  assert.equal((await review(alice,null,waiting.lastAt-1)).status,409)
+  assert.equal((await review(alice,null)).status,200)
+  assert.equal((await review(alice,null)).status,409)
+  const checked = backfillView((await overview()).issues?.covers,[],Date.now())!.items.find(r=>r.bgmId===302)!
+  assert(checked.confirmedAt && checked.noPoster && !checked.pending && !checked.waiting)
+  assert(checked.copied.includes('管理员已确认') && checked.copied.includes('TIMEOUT'))
+  assert(JSON.parse(readFileSync(join(root,'operations','covers-issues.json'),'utf8')).items[0].confirmedAt)
+  assert.equal((await review(alice,checked.confirmedAt)).status,200)
+  assert(!issue(302).confirmedAt)
+  assert.equal(calls.length,beforeReview)
+  console.log('PASS: 管理员确认缺图、持久化、撤销、拒绝过期请求和非管理员，零回源')
+  assert(!waiting.pending && waiting.copied.includes('TIMEOUT'))
   assert.deepEqual(readFileSync(join(root,'covers',f.alice+'_302')),png)
   assert.equal(issue(302).eligibleAt, Number(db.prepare('SELECT checked_at FROM anime_cover WHERE bgm_id=302').pluck().get())+7*day)
   await step(image(503),'checked',2)
@@ -221,7 +241,7 @@ try {
   assert.equal((await overview()).covers.unchecked,0)
   await step(timeout,'empty',0)
   await clearCatalogCover(307,f.alice)
-  await step(() => Response.json({}),'checked',1)
+  await step(() => Response.json({id:307, images:null}),'checked',1)
   assert.equal(calls.at(-1),'api.bgm.tv/v0/subjects/307')
   await step(timeout,'empty',0)
   console.log('PASS: 个人封面、仅改标签、截断的旧链接不阻挡补图，老番恢复默认后按原到期时间复查')
@@ -242,19 +262,39 @@ try {
   due(302)
   await step(timeout,'checked',1)
   assert.equal(issue(302).failures,2)
+  assert(backfillView((await overview()).issues?.covers,[],Date.now())!.items.find(r=>r.bgmId===302)?.pending)
   assert(issue(302).firstAt < issue(302).lastAt)
+  assert.equal((await review(alice,null,issue(302).lastAt)).status,200)
   due(302)
   await step(image(200),'checked',2)
   assert.equal(issue(302).followup?.result,'cover')
+  assert(!issue(302).confirmedAt)
   assert(!issue(303).followup)
   due(301)
-  await step(() => Response.json({}),'checked',1)
-  assert.equal(issue(301).followup?.result,'none')
+  await step(() => Response.json({id:301,images:{large:'',common:''}}),'checked',1)
+  assert.equal(issue(301).followup?.result,'noPoster')
   due(305)
-  await step(() => new Response(null,{status:404}),'checked',1)
+  await step(() => Response.json({id:305}),'checked',1)
   assert.equal(issue(305).followup?.result,'kept')
+  assert.equal(dailyRows('covers')[0].noPoster,3)
   assert.equal(dailyRows('covers')[0].added,2)
   assert.equal(dailyRows('covers')[0].failed,4)
+  const noPoster = backfillView((await overview()).issues?.covers,[],Date.now())!.items.find(r=>r.bgmId===301)!
+  assert(!noPoster.pending && !noPoster.filled && noPoster.copied.includes('BGM 暂无封面'))
+  due(301)
+  await step(image(200),'checked',2)
+  assert.equal(issue(301).followup?.result,'cover')
+  for (const [response, code] of [
+    [new Response(null,{status:404}), 'HTTP 404'],
+    [Response.json({}), 'INVALID_SUBJECT'],
+    [Response.json({id:305,images:{large:'https://example.test/invalid'}}), 'INVALID_URL'],
+  ] as const) {
+    due(305)
+    await step(() => response,'checked',1)
+    assert.equal(issue(305).code,code)
+    assert.equal(dailyRows('covers')[0].noPoster,3)
+    assert.equal(db.prepare('SELECT path FROM anime_cover WHERE bgm_id=305').pluck().get(),'https://lain.bgm.tv/pic/old.jpg')
+  }
   due(303)
   await step(image(429),'paused',2)
   assert.equal(issue(303).code,'HTTP 429')

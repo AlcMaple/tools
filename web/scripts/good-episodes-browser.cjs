@@ -156,11 +156,43 @@ async function main() {
   await changeTime('.add', [3, 12, 4, 36])
   await changeTime('.add', [18, 5, 20, 42])
   assert.deepEqual((await saved()).goodEpisodeTimes, { 2: [[192, 276], [1085, 1242]] })
-  await changeTime('.ge-time-chip', [3, 13, 4, 36])
+  const enterTime = (index, value) => read((index, value) => {
+    const input = document.querySelectorAll('.ge-time-field input')[index]
+    input.focus()
+    input.select()
+    document.execCommand('insertText', false, value)
+  }, index, value)
+  before = await counts()
+  await timeButton('.ge-time-chip')
+  await enterTime(0, '180:00')
+  await timeButton('.ge-time-save')
+  assert(await read(() => !!document.querySelector('.ge-time-field input[aria-invalid=true]')))
+  await enterTime(0, '0313')
+  await enterTime(1, '04:60')
+  await timeButton('.ge-time-save')
+  assert(await read(() => !!document.querySelector('.ge-time-field input[aria-invalid=true]')))
+  await wait(() => !!document.querySelector('#toast-root .err'))
+  await enterTime(1, '04:36')
+  await wait(() => [...document.querySelectorAll('.ge-wheel')].every((wheel,i) =>
+    wheel.scrollTop === [3,13,4,36][i] * 36 && wheel.clientWidth === wheel.offsetWidth &&
+    getComputedStyle(wheel).scrollbarWidth === 'none'))
+  await timeButton('.ge-time-save')
+  await settle(before, 1)
   assert.deepEqual((await saved()).goodEpisodeTimes[2][0], [193, 276])
   before = await counts()
   await timeButton('.ge-time-chip')
-  await wait(() => document.querySelector('.ge-picker output')?.textContent === '03:13')
+  await wait(() => document.querySelector('.ge-time-field input')?.value === '03:13')
+  const capturePicker = async width => {
+    if (!process.env.GE_PREVIEW_DIR) return
+    const rect = await read(() => {
+      const { x, y, width, height } = document.querySelector('.ge-picker').getBoundingClientRect()
+      return { x: Math.floor(x), y: Math.floor(y), width: Math.ceil(width), height: Math.ceil(height) }
+    })
+    const image = await win.webContents.capturePage(rect)
+    require('node:fs').writeFileSync(process.env.GE_PREVIEW_DIR + '/picker-' + width + '.png', image.toPNG())
+  }
+  await wait(() => !document.querySelector('#toast-root .err'))
+  await capturePicker(1280)
   await win.setContentSize(390, 844)
   await wait(() => innerWidth === 390)
   await read(() => document.querySelector('.ge-picker').scrollIntoView({ block: 'center' }))
@@ -171,6 +203,7 @@ async function main() {
     return box.scrollWidth <= box.clientWidth && body.scrollWidth <= body.clientWidth &&
       [...box.querySelectorAll('.ge-wheel')].every(wheel => wheel.clientHeight === 108)
   }), '手机宽度显示四列时间滚轮且不横向溢出')
+  await capturePicker(390)
   await win.setContentSize(1280, 900)
   await wait(() => innerWidth === 1280)
   await timeButton('.ge-time-delete')

@@ -382,6 +382,11 @@
   {
     "file": "server/auth.ts",
     "method": "post",
+    "path": "/admins/operations/covers"
+  },
+  {
+    "file": "server/auth.ts",
+    "method": "post",
     "path": "/admins/operations/metadata"
   },
   {

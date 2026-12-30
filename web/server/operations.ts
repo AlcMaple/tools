@@ -4,7 +4,8 @@ import { isArchiveId } from '../shared/archive-id'
 import { dataDir } from './data-dir'
 import { earlySeasonKeys } from './bgm/calendar-history'
 import { history, backupHistory, dailyRows } from './operation-history'
-import { issueHistory } from './backfill-diagnostics'
+import { reviewableCover } from '../shared/operations'
+import { setCoverReview, issueHistory } from './backfill-diagnostics'
 import type { BackfillReport, Operations } from '../shared/operations'
 import { calendarOperations } from './bgm/calendar'
 import { coverOperations, hasCatalogCoverOverride, trackCatalog } from './bgm/catalog'
@@ -55,6 +56,13 @@ function backfillReports() {
     }),
   })
   return { covers: report(covers), metadata: report(metadata) }
+}
+
+export function reviewCover(bgmId: number, lastAt: number, confirmedAt: number | null) {
+  const row = backfillReports().covers.items.find(r => r.bgmId === bgmId && reviewableCover(r))
+  if (!row || row.lastAt !== lastAt || (row.confirmedAt ?? null) !== confirmedAt) return false
+  setCoverReview(row, confirmedAt === null)
+  return true
 }
 
 export function operations(): Operations {

@@ -4163,18 +4163,25 @@ body[data-auth='out'] .track-btn { display: none; }
   padding: 11px; border: 1px solid var(--field-line); background: var(--teal-wash);
   border-radius: 10px; font-size: 12px; text-align: center; color: var(--ink);
 }
-.ge-picker output { color: var(--teal); font: bold 15px monospace; margin-left: 5px; }
+.ge-time-field { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.ge-time-field input {
+  width: 8ch; min-width: 0; height: 34px; padding: 0 3px; text-align: center;
+  border: 1px solid var(--field-line); border-radius: 7px; background: var(--field-bg);
+  color: var(--teal); font: bold 16px monospace;
+}
+.ge-time-field input:focus { outline: 2px solid var(--teal); outline-offset: 1px; }
+.ge-time-field input[aria-invalid=true]:not(:focus) { border-color: var(--sakura); }
 .ge-dials {
   display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin-top: 6px; padding-top: 4px;
   border: 1px solid var(--field-line); background: var(--field-bg); border-radius: 9px;
 }
 .ge-wheel {
+  scrollbar-width: none;
   height: 108px; overflow-y: auto; overscroll-behavior: contain; scroll-snap-type: y mandatory;
   background: linear-gradient(transparent 36px,var(--teal-wash) 36px 72px,transparent 72px);
 }
 .ge-wheel::before, .ge-wheel::after { content: ''; height: 36px; display: block; }
-.ge-wheel::-webkit-scrollbar { width: 4px; }
-.ge-wheel::-webkit-scrollbar-thumb { background: var(--teal-line); border-radius: 4px; }
+.ge-wheel::-webkit-scrollbar { display: none; }
 .ge-wheel button { display: block; width: 100%; height: 36px; scroll-snap-align: center; font: 16px monospace; color: var(--ink-faint); padding: 0; }
 .ge-wheel .picked { color: var(--teal); font: bold 19px monospace; }
 .ge-time-actions { grid-column: 1/-1; display: flex; gap: 5px; justify-content: flex-end; }

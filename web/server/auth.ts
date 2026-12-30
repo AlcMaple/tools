@@ -1208,6 +1208,25 @@ auth.get('/admins/operations', async c => {
   return c.json(operations())
 })
 
+auth.post('/admins/operations/covers', async c => {
+  c.header('Cache-Control','no-store')
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error:'需要管理员权限' },403)
+  const body = await readJson(c)
+  if (!body || body.expectedOwner !== session.uid) return c.json({ error:'账号已变化，请重新打开后台任务' },409)
+  const { bgmId, lastAt, confirmedAt } = body
+  if (typeof bgmId !== 'number' || typeof lastAt !== 'number' || (confirmedAt !== null && typeof confirmedAt !== 'number'))
+    return c.json({ error:'请选择封面记录' },400)
+  const { reviewCover } = await import('./operations')
+  try {
+    if (!reviewCover(bgmId,lastAt,confirmedAt)) return c.json({ error:'记录已变化，请刷新后台任务' },409)
+    return c.json({ ok:true })
+  } catch (error) {
+    console.error('[后台任务] 保存封面核对结果失败',error)
+    return c.json({ error:'封面核对结果保存失败' },500)
+  }
+})
+
 auth.post('/admins/operations/metadata', async c => {
   c.header('Cache-Control','no-store')
   const session = await getSession(c)

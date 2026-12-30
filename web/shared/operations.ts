@@ -1,7 +1,7 @@
 export type Reason = 'limited' | 'blocked' | 'upstream' | 'timeout' | 'other'
 export type Daily = {
   at:number; last:number; added:number; aliases:number; tags:number; failed:number; reason:Reason|null
-  traced?: number; lastCode?: BackfillCode
+  noPoster?: number; traced?: number; lastCode?: BackfillCode
 }
 
 export const failureMessages = {
@@ -10,7 +10,7 @@ export const failureMessages = {
   ECONNRESET: '连接被重置', ECONNREFUSED: '连接被拒绝', UND_ERR_SOCKET: '连接中断',
   EAI_AGAIN: '域名解析暂时失败', ENOTFOUND: '找不到域名', ENETUNREACH: '网络不可达',
   NETWORK: '网络连接失败', ABORTED: '请求已中止', COOLDOWN: '限流冷却中，未发出请求',
-  QUEUE_FULL: '队列已满，未发出请求', INVALID_JSON: '返回的条目数据无法解析',
+  QUEUE_FULL: '队列已满，未发出请求', INVALID_SUBJECT: '条目数据异常', INVALID_JSON: '返回的条目数据无法解析',
   INVALID_URL: '封面地址格式有误', IMAGE_TYPE: '返回的图片格式不受支持',
   IMAGE_SIZE: '图片超过 8 MiB', EMPTY_IMAGE: '图片内容为空', INVALID_IMAGE: '图片校验失败',
   ENOSPC: '磁盘空间不足', EACCES: '文件访问被拒绝', EROFS: '存储目录为只读',
@@ -22,7 +22,7 @@ export const failureMessages = {
 export type BackfillCode = keyof typeof failureMessages | `HTTP ${number}`
 export type BackfillSource = 'catalog' | 'detail' | 'import'
 export type BackfillStage = 'subject' | 'image' | 'save' | 'legacy'
-export type BackfillResult = 'cover' | 'none' | 'kept' | 'detail' | 'unchanged' | 'tags' | 'noTags'
+export type BackfillResult = 'cover' | 'noPoster' | 'none' | 'kept' | 'detail' | 'unchanged' | 'tags' | 'noTags'
 export const detailFields = {
   title: '番名', bgm_tags: '标签', aliases: '别名', air_weekday: '放送星期',
   air_date: '开播日期', score: '评分', cover: '封面', total_episodes: '总集数',
@@ -32,9 +32,13 @@ export const wasFilled = (result?: BackfillResult) => result === 'cover' || resu
 export type BackfillIssue = {
   bgmId: number; source: BackfillSource; stage: BackfillStage; code: BackfillCode
   firstAt: number; lastAt: number; failures: number; elapsedMs?: number
-  kept?: boolean; eligibleAt?: number | null
+  confirmedAt?: number; kept?: boolean; eligibleAt?: number | null
   followup?: { at: number; result: BackfillResult; fields?: DetailField[] }
   laterFailure?: { at: number; stage: BackfillStage; code: BackfillCode }
+}
+export function reviewableCover(row: BackfillIssue & { skipped?: string }) {
+  return row.source === 'catalog' && row.stage === 'subject' && !row.followup && !row.skipped &&
+    !row.laterFailure && (row.code === 'ETIMEDOUT' || row.code.endsWith('TIMEOUT'))
 }
 export type BackfillReport = {
   items: (BackfillIssue & { title: string; skipped?: 'manual' | 'excluded' })[]

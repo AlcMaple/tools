@@ -16,6 +16,8 @@ export function backfillCode(error: unknown): BackfillCode {
   const http = /^(?:BGM |upstream )?HTTP ([1-5]\d\d)\b/.exec(error.message)
   if (http) return `HTTP ${Number(http[1])}`
   if (error.message === 'BGM cover rate limited') return 'COOLDOWN'
+  if (error.message === 'invalid subject') return 'INVALID_SUBJECT'
+  if (error.message === 'invalid cover URL') return 'INVALID_URL'
   if (error.message === 'cover queue full') return 'QUEUE_FULL'
   if (error.message.startsWith('unexpected content-type')) return 'IMAGE_TYPE'
   if (error.message === 'cover exceeds 8 MiB') return 'IMAGE_SIZE'
@@ -65,7 +67,7 @@ function validIssue(item: Stored, kind: Kind) {
   const number = (n: number | undefined) => n !== undefined && Number.isSafeInteger(n) && n >= 0
   const date = (n: number) => number(n) && n <= 8.64e15
   const fields = item.followup?.fields
-  return number(item.bgmId) && item.bgmId > 0 && date(item.firstAt) && date(item.lastAt) && number(item.failures) &&
+  return (item.confirmedAt === undefined || date(item.confirmedAt)) && number(item.bgmId) && item.bgmId > 0 && date(item.firstAt) && date(item.lastAt) && number(item.failures) &&
     (kind === 'covers' ? item.source === 'catalog' : ['detail','import'].includes(item.source) && number(item.trackId)) &&
     ['subject','image','save','legacy'].includes(item.stage) &&
     typeof item.code === 'string' && (Object.hasOwn(failureMessages, item.code) || /^HTTP [1-5]\d\d$/.test(item.code)) &&
@@ -74,7 +76,7 @@ function validIssue(item: Stored, kind: Kind) {
     (fields === undefined || (Array.isArray(fields) && fields.length <= Object.keys(detailFields).length &&
       fields.every(key => typeof key === 'string' && Object.hasOwn(detailFields, key)))) &&
     (item.followup === undefined || (date(item.followup.at) &&
-      ['cover','none','kept','detail','unchanged','tags','noTags'].includes(item.followup.result)))
+      ['cover','noPoster','none','kept','detail','unchanged','tags','noTags'].includes(item.followup.result)))
 }
 
 function store(kind: Kind) {
@@ -133,7 +135,7 @@ export function recordFailure(target: Target, stage: BackfillStage, error: unkno
   state.items.unshift({
     source: target.source, bgmId: target.bgmId, trackId: target.source === 'catalog' ? undefined : target.trackId,
     stage, code, firstAt: previous?.firstAt ?? now, lastAt: now, failures: (previous?.failures ?? 0) + 1,
-    elapsedMs: Math.max(0, now - started), ...cover,
+    confirmedAt: previous?.confirmedAt, elapsedMs: Math.max(0, now - started), ...cover,
   })
   save(kind, state)
   tally(kind, { failure: reason(code), code }, now)
@@ -150,6 +152,7 @@ export function recordFollowup(target: Target, result: BackfillResult, fields?: 
   if (!changed.length) return false
   const at = Date.now()
   for (const row of changed) {
+    delete row.confirmedAt
     row.followup = row.source === 'import' && fields?.includes('bgm_tags') ? { at, result: 'tags' } : { at, result, fields }
   }
   state.items = [...changed, ...state.items.filter(row => !changed.includes(row))]
@@ -168,12 +171,23 @@ export function issueHistory(kind: Kind) {
     if (!r.followup && !later) latest.set(key, r)
     return {
       source: r.source, bgmId: r.bgmId, stage: r.stage, code: r.code, firstAt: r.firstAt, lastAt: r.lastAt,
-      failures: r.failures, elapsedMs: r.elapsedMs, kept: r.kept, eligibleAt: r.eligibleAt,
+      confirmedAt: r.confirmedAt, failures: r.failures, elapsedMs: r.elapsedMs, kept: r.kept, eligibleAt: r.eligibleAt,
       followup: r.followup && { at: r.followup.at, result: r.followup.result, fields: r.followup.fields },
       laterFailure: later && { at: later.lastAt, stage: later.stage, code: later.code },
     }
   })
   return { items: rows, truncated, unavailable }
+}
+
+export function setCoverReview(issue: BackfillIssue, confirmed: boolean) {
+  const state = store('covers')
+  if (state.readOnly) throw Error('封面记录只读')
+  const items = state.items.map(row => row.bgmId === issue.bgmId && row.lastAt === issue.lastAt &&
+    row.stage === issue.stage && row.code === issue.code && !row.followup
+    ? { ...row, confirmedAt: confirmed ? Date.now() : undefined } : row)
+  writeSnapshot('covers-issues', { items, truncated: state.truncated })
+  state.items = items
+  state.unavailable = false
 }
 
 export function pendingMetadata() {

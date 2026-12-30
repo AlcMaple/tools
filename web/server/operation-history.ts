@@ -70,7 +70,7 @@ export function dailyRows(kind:'covers'|'metadata') {
   return row ? [row,...rows.filter(r=>r.at!==row.at)].slice(0,10) : rows
 }
 
-export function tally(kind:'covers'|'metadata', delta: { added?:boolean; aliases?:boolean; tags?:boolean; failure?:Reason; code?:BackfillCode; followup?:boolean }, last = Date.now()) {
+export function tally(kind:'covers'|'metadata', delta: { noPoster?:boolean; added?:boolean; aliases?:boolean; tags?:boolean; failure?:Reason; code?:BackfillCode; followup?:boolean }, last = Date.now()) {
   const at = Math.floor((last+28800000)/86400000)*86400000-28800000
   let row = current.get(kind)
   const first = row?.at !== at
@@ -80,6 +80,7 @@ export function tally(kind:'covers'|'metadata', delta: { added?:boolean; aliases
     current.set(kind,row)
   }
   row.last = last
+  if (delta.noPoster) row.noPoster = (row.noPoster ?? 0) + 1
   if (delta.added) row.added++
   if (delta.aliases) row.aliases++
   if (delta.tags) row.tags++

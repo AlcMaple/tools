@@ -249,6 +249,8 @@ export const auth = {
   async resetUsers(): Promise<{ total: number; users: { username: string; self: boolean }[] }> {
     return request('/reset/users')
   },
+  reviewCover: (expectedOwner:number,bgmId:number,lastAt:number,confirmedAt:number|null) =>
+    request<{ok:boolean}>('/admins/operations/covers',{expectedOwner,bgmId,lastAt,confirmedAt}),
   metadataGaps: (expectedOwner:number) => request<MetadataGap[]>('/admins/operations/metadata',{expectedOwner,action:'scan'}),
   repairMetadata: (expectedOwner:number, {bgmId,key}:MetadataGap) =>
     request<MetadataRepair>('/admins/operations/metadata',{expectedOwner,action:'repair',bgmId,key}),
