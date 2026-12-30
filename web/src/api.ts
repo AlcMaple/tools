@@ -306,6 +306,7 @@ export interface Track {
   /** 鉴赏神回：具体集号数组（不是计数），渲染时由 compressGoodEpisodes() 折成「1、4-5、16-17」。 */
   goodEpisodes: number[]
   /** 鉴赏神回备注，键是集号，与 goodEpisodes 平行存放。取消标记某集时它的备注自动作废。 */
+  goodEpisodeTimes?: import('../shared/good-episodes').EpisodeTimes
   goodEpisodeNotes: Record<number, string>
   /** 最爱程度：0-6 颗星，跟桌面端 animeTrackStore.favorite 同语义，独立存放。 */
   favorite: number
@@ -707,6 +708,7 @@ export interface PublicTrack {
   userTags: string[]
   aliases: string[]
   goodEpisodes: number[]
+  goodEpisodeTimes?: import('../shared/good-episodes').EpisodeTimes
   goodEpisodeNotes: Record<number, string>
   favorite: number
   bindings: {

@@ -1,11 +1,12 @@
+import { EpisodeTimes } from './tracks/EpisodeTimes'
 import { ActionDialog } from './ConfirmAction'
 // 鉴赏神回弹窗 —— 参考桌面端 GoodEpisodesEditor，网页版重画成手帐纸片风格。
 //
 // 语义跟桌面端对齐（都是踩过坑定下来的，别改）：
-//   - 数据是具体集号数组，不是计数；普通点亮和取消即时写回。有备注的取消须先确认，以免误删。
+//   - 数据是具体集号数组，不是计数；普通点亮和取消即时写回。有备注或时间段的取消须先确认，以免误删。
 //   - 总集数未知（连载中）时网格上限取 max(当前观看集, 已标最高集, 1)，看到哪显示到哪，
 //     不给「+N 扩展」按钮 —— 鉴赏神回语义上必须先看过那一集才能标。
-//   - 取消标记会连带清掉那一集的备注，不留孤儿。
+//   - 取消标记会连带清掉那一集的备注和时间段，不留孤儿。
 //
 // 备注编辑：不用悬浮气泡（试过，锚定位置在弹窗里飘、点哪都可能溢出，还挡住内容）。
 // 备注采用短 debounce 而不是只等失焦：切换集数或关闭弹窗前也要保住最后一笔，
@@ -202,7 +203,7 @@ export function GoodEpisodesModal({
 
   const setMark = (n: number, marked: boolean, trigger: HTMLButtonElement): boolean => {
     if (!marked && latest.current.goodEpisodes.includes(n) &&
-      (latest.current.goodEpisodeNotes[n] || pendingNotes.current.get(n)?.text.trim())) {
+      (latest.current.goodEpisodeTimes?.[n]?.length || latest.current.goodEpisodeNotes[n] || pendingNotes.current.get(n)?.text.trim())) {
       setRemoval({ kind: 'single', position: n, trigger })
       return false
     }
@@ -322,7 +323,8 @@ export function GoodEpisodesModal({
             ) : (
               <div className="ge-list">
                 {episodes.map((n) => (
-                  <div key={n} className="ge-row">
+                  <div key={n} className="ge-entry">
+                    <div className="ge-row">
                     <button type="button" className="ge-row-ep"
                       onClick={e => setMark(n, false, e.currentTarget)} title="取消标记这一集">
                       <Ic name="star" cls="ic ic-sm" />
@@ -334,6 +336,8 @@ export function GoodEpisodesModal({
                       onKeyDown={e => {
                         if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur()
                       }} />
+                    </div>
+                    <EpisodeTimes times={t.goodEpisodeTimes?.[n]} save={(from, to) => submit({ kind: 'time', episode: n, from, to })} />
                   </div>
                 ))}
               </div>
@@ -383,8 +387,8 @@ export function GoodEpisodesModal({
         </div>
         {removal && <ActionDialog
           title={removal.kind === 'all' ? '撕掉全部神回标记？' : `取消 ${removalLabel} 的点亮？`}
-          message={removal.kind === 'all' ? `这部作品已标记的 ${episodes.length} 集及其备注会一起清空`
-            : '这集的备注会一起删除，重新点亮也无法恢复'}
+          message={removal.kind === 'all' ? `这部作品已标记的 ${episodes.length} 集及其备注和时间段会一起清空`
+            : '这集的备注和时间段会一起删除，重新点亮也无法恢复'}
           confirmLabel={removal.kind === 'all' ? '确认撕掉' : '确认取消点亮'}
           onCancel={() => finishRemoval(false)} onConfirm={() => finishRemoval(true)} />}
       </div>

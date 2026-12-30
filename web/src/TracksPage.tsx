@@ -187,8 +187,8 @@ export function TracksPage({ navigation }: { navigation: TracksNavigationMemory 
     setLoadProgress(null)
     const stopTracks = loadTracks(user.username, setTracks, setTracksError, setLoadProgress, saved => {
       setTracks(prev => prev ? mergeTrack(prev, saved) : prev)
-    }, (id, { goodEpisodes, goodEpisodeNotes }, saving, issue) => {
-      setTracks(prev => prev && prev.map(track => track.bgmId === id ? { ...track, goodEpisodes, goodEpisodeNotes } : track))
+    }, (id, { goodEpisodes, goodEpisodeNotes, goodEpisodeTimes }, saving, issue) => {
+      setTracks(prev => prev && prev.map(track => track.bgmId === id ? { ...track, goodEpisodes, goodEpisodeNotes, goodEpisodeTimes } : track))
       setSavingGoodEpisodes(prev => {
         if (prev.has(id) === saving) return prev
         const next = new Set(prev)

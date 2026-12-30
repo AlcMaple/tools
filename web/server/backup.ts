@@ -1,3 +1,4 @@
+import { formatEpisodeTime, type EpisodeTimes } from '../shared/good-episodes'
 import { coverChange } from './cover-journal'
 // 备份导入导出 —— 用户把自己的追番、点评 / 推荐与接单评估带走一份，服务器炸了也能导回来。
 // 意图与取舍见 docs/intent/web-import-export.md，这里只写代码没法自解释的部分。
@@ -159,10 +160,14 @@ function buildMarkdown(username: string, exportedAt: number, tracks: ExportTrack
       const eps = t.goodEpisodes as number[]
       out.push(`| ${cell(title)} | EP ${t.episode}${total} | ${Number(t.score) || '–'} | ${fav} | ${cell(tags)} | ${cell(compressEpisodes(eps))} |`)
       const epNotes = t.goodEpisodeNotes as Record<number, string>
-      const keys = Object.keys(epNotes)
+      const times = t.goodEpisodeTimes as EpisodeTimes | undefined
+      const keys = eps.filter(n => epNotes[n] || times?.[n]?.length)
       if (keys.length) {
         notes.push(`- **${name(t)}**`)
-        for (const k of keys) notes.push(`  - 第 ${k} 集：${epNotes[Number(k)]}`)
+        for (const k of keys) {
+          const clips = times?.[k]?.map(pair => pair.map(formatEpisodeTime).join('–')) ?? []
+          notes.push(`  - 第 ${k} 集：${[epNotes[k], ...clips].filter(Boolean).join(' · ')}`)
+        }
       }
     }
     out.push('')

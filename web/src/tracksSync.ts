@@ -537,7 +537,7 @@ function unresolvedGoodEpisodes(marks: GoodEpisodeState, attempts: GoodEpisodeAt
     if (changed !== marks) {
       const intended = applyGoodEpisodeEdits(changed, later)
       const without = applyGoodEpisodeEdits(marks, later)
-      if (JSON.stringify([intended.goodEpisodes, intended.goodEpisodeNotes]) !== JSON.stringify([without.goodEpisodes, without.goodEpisodeNotes])) return issue ?? undefined
+      if (JSON.stringify([intended.goodEpisodes, intended.goodEpisodeNotes, intended.goodEpisodeTimes]) !== JSON.stringify([without.goodEpisodes, without.goodEpisodeNotes, without.goodEpisodeTimes])) return issue ?? undefined
     }
     later.unshift(edit)
   }
@@ -780,8 +780,8 @@ export function loadTracks(
     // 切回追番可能只拿到上一批回执，仍要把同番待保存的标记叠在最后确认的状态上。
     const pending = state.pendingGoodEpisodeEdits.get(track.bgmId)
     if (!pending) return track
-    const { goodEpisodes, goodEpisodeNotes } = pending.optimistic
-    return { ...track, goodEpisodes, goodEpisodeNotes }
+    const { goodEpisodes, goodEpisodeNotes, goodEpisodeTimes } = pending.optimistic
+    return { ...track, goodEpisodes, goodEpisodeNotes, goodEpisodeTimes }
   }) : initial)
   if (!state.committedData && !state.lastServerData) {
     for (const track of state.addedWithoutSnapshot.values()) onTrackAdded?.(track)

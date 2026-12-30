@@ -1,0 +1,96 @@
+<!doctype html><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鉴赏神回 · 时间段设计预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:grid;place-items:center;height:100dvh;background:linear-gradient(#46495410 1px,transparent 1px),linear-gradient(90deg,#46495410 1px,transparent 1px),#94949a;background-size:24px 24px;color:#404457;font:14px "PingFang SC",sans-serif}
+main{width:min(510px,96vw);max-height:95dvh;background:#fffcf6;border:1.6px solid #515668;border-radius:9px 22px 10px 20px;box-shadow:0 9px 28px #24263840;position:relative;padding:24px 21px 18px;display:flex;flex-direction:column}
+main:before{content:"";position:absolute;left:20px;top:0;background:repeating-linear-gradient(85deg,#fce9bf 0 5px,#fff2d6 5px 7px);width:76px;height:14px;transform:rotate(-2deg)}
+h2{font-size:20px;font-weight:500;margin:0}p{margin:7px 0 15px;color:#767886;font-size:13px}
+button,input{font:inherit;color:inherit;background:none;border:none;min-width:0}button{cursor:pointer;font-size:12px;font-weight:500;padding:0 10px;height:34px;border-radius:7px}b,footer span{color:#b67909}aside{position:absolute;right:13px;top:13px;border:1.5px solid #bdbbb9;border-radius:50%;width:38px;text-align:center;line-height:35px;font-size:20px;color:#787983}
+nav{align-self:start;background:#f6eddb;padding:3px;border:1px solid #bcb5aa;border-radius:25px;margin-bottom:10px;display:flex}nav button{border-radius:20px;height:30px;color:#71717a;padding:0 13px}.on{background:#fce7a6;color:#a86a00}
+section{overflow:auto;min-height:0}section::-webkit-scrollbar{width:4px}section::-webkit-scrollbar-thumb{background:#ccc6b9;border-radius:5px}
+article{padding:12px 0}article+article,footer{border-top:1px dashed #c2c0bb}
+header,div,footer{display:flex;align-items:center;gap:9px}
+strong{background:#ffedb9;border:1px solid #d59822;border-radius:7px;font-size:13px;padding:6px 8px;white-space:nowrap;font-weight:500}
+header input{flex:1;border-bottom:1px solid #dcd8cf;padding:6px 2px;font-size:13px}input::placeholder{color:#aaa9ae}
+div{margin:9px 0 0 65px;flex-wrap:wrap;gap:6px}
+.time,.add{color:#246e75;background:#e9f4f1;border:1px solid #acd1cd;font-variant-numeric:tabular-nums;height:30px}
+.add{border-style:dashed;background:none}
+form{margin:10px 0 0 65px;padding:12px;background:#f7f4eb;border-radius:10px;border:1px solid #ddd8cb}
+label{font-size:12px;color:#747582;flex:1}form input{display:block;background:#fffefa;border:1px solid #b9b8b4;border-radius:6px;width:100%;text-align:center;height:35px;font:15px monospace;margin-top:5px;color:#404457}form div{margin:0}form div+div{margin-top:10px;justify-content:end}em{margin-top:20px;font-style:normal}.save{background:#337e84;color:white;padding:0 15px}.del{margin-right:auto;color:#ae4655}footer{justify-content:space-between;padding-top:12px;font-size:13px}footer button{border:1px solid}
+#grid{margin:8px 0 20px;gap:4px}#grid button{width:28px;height:28px;padding:0;border:1px solid #bbb;border-radius:4px}#grid .on{border-color:#c98a13}
+@media(max-width:480px){main{padding:23px 14px 15px}div,form{margin-left:0}button{padding:0 8px}header input{font-size:14px}form input{font-size:16px}}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.group{text-align:center;font-size:12px;color:#747582}
+output{font:600 15px monospace;color:#226f75;margin-left:8px}
+.wheels{margin:6px 0 0!important;display:grid;grid-template-columns:1fr 1fr;gap:0;background:#fffdf8;border:1px solid #dbd6c9;border-radius:9px;padding:4px 0 0}
+.wheel{height:108px;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain;padding:36px 0;background:linear-gradient(transparent 36px,#dff1ed 36px 72px,transparent 72px);mask-image:linear-gradient(transparent,#000 29% 71%,transparent)}
+.wheel::-webkit-scrollbar{width:4px}.wheel::-webkit-scrollbar-thumb{background:#aacbc7;border-radius:4px}
+.wheel button{display:block;width:100%;height:36px;scroll-snap-align:center;font:16px monospace;color:#878893}
+.wheel .picked{font-weight:bold;color:#176a70;font-size:19px}
+</style>
+<main><aside>×</aside><h2><b>☆</b> 鉴赏神回</h2><p>『名侦探光之美少女！』</p>
+<nav><button onclick="draw(true)">全部集数 51</button><button onclick="draw(false)">★ 只看鉴赏神回 4</button></nav>
+<section></section><footer><span>☆ 已标 4 集</span><button>全部撕掉</button></footer></main>
+<script>
+const rows=[[1,'开场的推理和最后的反转',['03:12–04:36','18:05–20:42']],[2,'整集都喜欢',[]],[5,'变身镜头太漂亮了',['12:08–13:24']],[6,'',[]]]
+let edit=[2,0]
+const sec=document.querySelector('section')
+function draw(all=false){
+document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('on',i===Number(!all)))
+sec.replaceChildren()
+document.querySelector('footer .range')?.remove()
+if(all)document.querySelector('footer button').insertAdjacentHTML('beforebegin','<button class="range on" style="margin-left:auto">点亮区间</button>')
+if(all){sec.innerHTML='<div id="grid">'+Array.from({length:51},(_,i)=>'<button class="'+(rows.some(r=>r[0]===i+1)?'on':'')+'">'+String(i+1).padStart(2,'0')+'</button>').join('')+'</div>';return}
+rows.forEach(([ep,note,times],i)=>{
+const a=document.createElement('article')
+a.innerHTML='<header><strong><b>★</b> '+String(ep).padStart(2,'0')+'</strong><input placeholder="这集哪里戳中你了…"></header><div></div>'
+const field=a.querySelector('input');field.value=note;field.oninput=()=>rows[i][1]=field.value
+const active=edit?.[0]===i,j=edit?.[1]
+times.concat('+ 时间段').forEach((t,k)=>{
+if(active&&j===k)return
+const b=document.createElement('button');b.className=k===times.length?'add':'time';b.textContent=t.replace('–',' – ');b.onclick=()=>{edit=[i,k];draw();sec.querySelector('form').scrollIntoView({block:'nearest'})};a.lastChild.append(b)
+})
+if(active){
+const f=document.createElement('form')
+f.innerHTML='<div><label>开始<input required placeholder="00:00"></label><em>—</em><label>结束<input required placeholder="00:00"></label></div><div>'+(times[j]?'<button type=button class=del>删除此段</button>':'')+'<button type=button class=cancel>取消</button><button class=save>保存</button></div>'
+const values=(times[j]||'00:00–00:00').split('–').map(t=>t.split(':').map(Number))
+const pad=n=>String(n).padStart(2,'0')
+const stamp=v=>v.map(pad).join(':')
+const pair=f.firstChild
+pair.className='pair'
+pair.replaceChildren()
+values.forEach((v,end)=>{
+ const group=document.createElement('section')
+ group.className='group'
+ group.innerHTML=(end?'结束':'开始')+'<output>'+stamp(v)+'</output><div class="wheels"><span>分</span><span>秒</span></div>'
+ pair.append(group)
+ v.forEach((n,col)=>{
+  const wheel=document.createElement('section')
+  wheel.className='wheel'
+  wheel.setAttribute('aria-label',(end?'结束':'开始')+(col?'秒':'分'))
+  group.lastChild.append(wheel)
+  for(let k=0;k<(col?60:180);k++){
+   const btn=document.createElement('button')
+   btn.type='button';btn.textContent=pad(k)
+   btn.onclick=()=>{wheel.scrollTop=k*36;sync()}
+   wheel.append(btn)
+  }
+  function sync(){
+   v[col]=Math.round(wheel.scrollTop/36)
+   wheel.querySelector('.picked')?.classList.remove('picked')
+   wheel.children[v[col]].classList.add('picked')
+   group.querySelector('output').textContent=stamp(v)
+  }
+  wheel.onscroll=sync
+  requestAnimationFrame(()=>{wheel.scrollTop=n*36;sync()})
+ })
+})
+const close=()=>{edit=null;draw()}
+f.querySelector('.cancel').onclick=close
+if(times[j])f.querySelector('.del').onclick=()=>{times.splice(j,1);close()}
+f.onsubmit=e=>{e.preventDefault();const v=values.map(stamp);if(!v.every(s=>/^\d+:[0-5]\d$/.test(s)))return alert('请按 分:秒 填写');const [s,t]=v.map(z=>parseInt(z)*60+Number(z.split(':')[1]));if(s>=t)return alert('结束时间要晚于开始时间');times[j]=v.join('–');close()}
+a.append(f)}
+sec.append(a)
+})}
+draw()
+</script>

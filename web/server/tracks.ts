@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { isRecentAir } from '../shared/anime-age'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../shared/cover-image'
 import { isCatalogAnimeId, isPrivateAnimeId, isSharedAnimeId, sharedAnimeIdFor, type SharedAnimeFields } from '../shared/shared-anime'
-import { applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_RECEIPT_TTL_MS, isGoodEpisodeBatchId, parseGoodEpisodeBatch, parseGoodEpisodeEdit, type GoodEpisodeReceipt, type GoodEpisodeState } from '../shared/good-episodes'
+import { validEpisodeTime, type EpisodeTimes, applyGoodEpisodeEdit, goodEpisodeLimit, GOOD_EPISODE_RECEIPT_TTL_MS, isGoodEpisodeBatchId, parseGoodEpisodeBatch, parseGoodEpisodeEdit, type GoodEpisodeReceipt, type GoodEpisodeState } from '../shared/good-episodes'
 import { chapterIndex, episodeDetailsOf, epsOf, isRestrictedIndexedAnime } from './bgm/anime-index'
 import { canSeeRestrictedCatalog } from './admin'
 import type { EpisodeLayout } from '../shared/episode-layout'
@@ -144,9 +144,21 @@ function normalizeGoodEpisodeNotes(input: unknown, eps: number[]): Record<number
   return out
 }
 
+function readTimes(raw: unknown, episodes: number[]): EpisodeTimes | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  const result: EpisodeTimes = {}
+  for (const n of episodes) {
+    const list = (raw as Record<number, unknown>)[n]
+    if (!Array.isArray(list)) continue
+    const valid = list.filter(validEpisodeTime)
+    if (valid.length) result[n] = valid
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
 function readGoodEpisodes(extra: Record<string, unknown>): GoodEpisodeState {
   const goodEpisodes = normalizeGoodEpisodes(extra.goodEpisodes)
-  return { goodEpisodes, goodEpisodeNotes: normalizeGoodEpisodeNotes(extra.goodEpisodeNotes, goodEpisodes) }
+  return { goodEpisodes, goodEpisodeTimes: readTimes(extra.goodEpisodeTimes, goodEpisodes), goodEpisodeNotes: normalizeGoodEpisodeNotes(extra.goodEpisodeNotes, goodEpisodes) }
 }
 
 const parseList = (s: string): string[] => {
@@ -1313,7 +1325,7 @@ tracks.put('/:bgmId', async (c) => {
         ...prevExtra,
         ...(hasCover ? { catalogCover: false } : {}),
         ...(rename ? { catalogTitle: false } : {}),
-        ...(hasGoodEpisodes || hasGoodEpisodeNotes ? { goodEpisodes: nextEpisodes, goodEpisodeNotes: nextNotes } : {}),
+        ...(hasGoodEpisodes || hasGoodEpisodeNotes ? { goodEpisodes: nextEpisodes, goodEpisodeNotes: nextNotes, goodEpisodeTimes: readTimes(prevExtra.goodEpisodeTimes, nextEpisodes) } : {}),
         ...(hasFavorite ? { favorite: nextFavorite } : {}),
         ...(hasTotal && bgmId > 0 ? { episodeTotalMode: 'manual' } : {}),
       })
@@ -1679,13 +1691,20 @@ tracks.patch('/:bgmId/good-episodes', async (c) => {
         rejected.push({ index, reason: '所选区间超出了可标记集数' })
         continue
       }
+      if (edit.kind === 'set-mark' && edit.protectNote && marks.goodEpisodeTimes?.[edit.episode]) {
+        rejected.push({ index, reason: '这集已有时间段，确认后才能取消点亮' })
+        continue
+      }
       if (edit.kind === 'set-mark' && edit.protectNote && marks.goodEpisodeNotes[edit.episode]) {
         rejected.push({ index, reason: '这集已有备注，确认后才能取消点亮' })
         continue
       }
       const next = applyGoodEpisodeEdit(marks, edit)
-      if (next === marks) continue
-      const candidate = JSON.stringify({ ...extra, ...next })
+      if (next === marks) {
+        if (edit.kind === 'time') rejected.push({ index, reason: '时间段已变更或重复，请核对后再保存' })
+        continue
+      }
+      const candidate = JSON.stringify({ ...extra, ...next, goodEpisodeTimes: next.goodEpisodeTimes })
       if (candidate.length > MAX_EXTRA_BYTES) {
         rejected.push({ index, reason: '鉴赏神回数据过大' })
         continue
