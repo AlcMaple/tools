@@ -175,3 +175,7 @@ export function issueHistory(kind: Kind) {
   })
   return { items: rows, truncated, unavailable }
 }
+
+export function pendingMetadata() {
+  return store('metadata').items.filter(row => !row.followup)
+}

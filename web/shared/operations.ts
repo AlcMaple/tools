@@ -81,3 +81,6 @@ export type BackupRun = {
   result: 'success' | 'failed' | 'running' | 'unknown'
   stage: 'collect' | 'verify' | 'publish' | 'cleanup' | 'mark' | 'done'
 }
+
+export type MetadataGap = { key:string; bgmId:number; title:string; fields:DetailField[]; traced:boolean }
+export type MetadataRepair = { fields?:DetailField[]; errorCode?:BackfillCode; stale?:boolean }

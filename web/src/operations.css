@@ -53,3 +53,6 @@
   .ops-find { min-height:40px }
   .ops-find::placeholder { font-size:13px }
 }
+.ops-gaps { border-top:1px dashed var(--line); margin-top:10px }
+.ops-gaps li .ops-heading { margin:0 }
+.ops-gaps .btn { flex:none }

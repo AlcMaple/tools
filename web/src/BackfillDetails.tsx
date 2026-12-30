@@ -46,7 +46,7 @@ function followupText(row: ReportItem, at: number, disabled: boolean, format: (n
     return format(at) + ' · 再次失败：' + stageText({ source: row.source, stage }) + ' · ' + failureText(code)
   }
   if (row.code === 'PROTECTED') return '该条目已暂停在线回填'
-  if (row.source === 'detail') return '本次运行不再重试，服务重启后按需补全'
+  if (row.source === 'detail') return '本次运行不再自动重试，服务重启后按需补全'
   if (row.source === 'import') return '本次导入不重试，后续补到标签时更新'
   const retained = row.kept ? '已保留原封面 · ' : ''
   if (disabled) return retained + '自动补全已停用'
@@ -89,7 +89,7 @@ function describe(row: ReportItem, at: number, disabled: boolean) {
   }
 }
 
-export function backfillView(report: BackfillReport | undefined, days: Daily[], at: number, disabled = false) {
+export function backfillView(report: BackfillReport | undefined, days: Daily[], at: number, disabled = false, metadata = false) {
   const items = (report?.items ?? []).map(row => describe(row, at, disabled))
     .sort((a, b) => Number(b.pending) - Number(a.pending))
   const pending = items.filter(row => row.pending).length
@@ -100,7 +100,9 @@ export function backfillView(report: BackfillReport | undefined, days: Daily[], 
   const notes = [
     report?.unavailable && '失败明细读写异常，部分记录可能缺失',
     report?.truncated && '仅保留最近更新的 ' + items.length + ' 组，早期明细已省略',
-    legacy && '旧记录有 ' + legacy + ' 次失败只留了日汇总，未记录逐条原因和后续结果',
+    legacy && legacy + ' 次失败只留了日汇总，缺少条目编号，无法确认番名和恢复结果，不计入待跟进',
+    metadata && !!legacy && '点「检查缺项」查看现在仍缺资料的追番，当前缺项不一定是当时失败的条目',
+    metadata && !!pending && '点「检查缺项」，找到对应编号后选「补全此条」；限流或上游异常时请稍后再处理',
   ].filter((v): v is string => typeof v === 'string')
   if (!items.length && !notes.length) return
   const counts = [

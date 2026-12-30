@@ -19,6 +19,7 @@ async function seed(fixture: Fixture) {
   index.close()
   fixture.db.exec(`UPDATE tracks SET extra='{"detailChecked":true}';
     INSERT INTO catalog_override(bgm_id,cover_url,updated_at) VALUES(307,'https://example.test/manual.jpg',1)`)
+  const gap = fixture.db.prepare("INSERT INTO tracks(user_id,bgm_id,title) VALUES(?,306,'PRIVATE_TITLE')").run(fixture.alice)
   const now = Date.now
   const warn = console.warn
   const day = 86400000
@@ -43,8 +44,9 @@ async function seed(fixture: Fixture) {
     }
     Date.now = () => base-130000
     recordFailure({source:'catalog',bgmId:307},'subject',new Error('HTTP 502'),Date.now()-1500,{eligibleAt:base+7*day})
+    tally('metadata',{failure:'timeout'},base-2*day)
     Date.now = () => base-120000
-    recordFailure({source:'detail',bgmId:306,trackId:123456},'subject',new DOMException('PRIVATE_DETAIL','TimeoutError'),Date.now()-10020)
+    recordFailure({source:'detail',bgmId:306,trackId:Number(gap.lastInsertRowid)},'subject',new DOMException('PRIVATE_DETAIL','TimeoutError'),Date.now()-10020)
     Date.now = () => base-60000
     recordFailure({source:'import',bgmId:78888,trackId:654321},'subject',new Error('HTTP 403 for https://private.example/PRIVATE'),Date.now()-156)
     Date.now = () => base-20000
@@ -79,11 +81,17 @@ export async function checkOperationsBrowser(fixture: Fixture, executablePath: s
     await page.waitForSelector('.admin-tabs')
     await page.locator('::-p-aria(后台任务)').click()
     await page.waitForSelector('.ops-tasks')
-    const covers = '.ops-item:nth-child(4)', metadata = '.ops-item:nth-child(5)'
+    const covers = '.ops-item[data-task="番库封面补全"]', metadata = '.ops-item[data-task="追番资料补全"]'
     for (const selector of [covers,metadata]) {
       await page.locator(selector+' > summary').click()
       await page.waitForSelector(selector+'[open] .ops-issues li')
     }
+    const times = await page.$$eval('.ops-item',items=>items.map(el=>Number(el.getAttribute('data-recent'))))
+    assert.deepEqual(times,[...times].sort((a,b)=>b-a))
+    await page.locator(metadata+' .ops-gaps button').click()
+    await page.waitForSelector(metadata+' .ops-gaps li')
+    assert.match(await page.$eval(metadata+' .ops-gaps',node=>node.textContent!),/夜航日记.*补全此条.*有失败明细.*标签/)
+    assert(times[0]>0 && times.at(-1)===0)
     assert.equal(await page.$$eval('.ops-tasks > details', items => items.length),6)
     assert.equal(await page.$$eval(covers+' .ops-issues li', items => items.length),4)
     assert.match(await page.$eval(covers+' .ops-counts', node=>node.textContent!),/1 组已跳过/)
@@ -136,7 +144,7 @@ export async function checkOperationsBrowser(fixture: Fixture, executablePath: s
     assert.match(all,/BGM #307 · 已跳过[^]*?使用管理员封面，跳过自动补全/)
     assert(!all.includes('example.test'))
     const detail = await copy(metadata)
-    for (const keyword of ['夜航日记','追番详情','导入后补标签','HTTP 403','BGM #78888','已写入标签','服务重启后按需补全']) assert(detail.includes(keyword),keyword)
+    for (const keyword of ['当前缺项不一定是当时失败的条目','请求超时','夜航日记','追番详情','导入后补标签','HTTP 403','BGM #78888','已写入标签','服务重启后按需补全']) assert(detail.includes(keyword),keyword)
     assert.doesNotMatch(all+detail,/PRIVATE|123456|654321|private\.example|ui_alice|trackId/)
     console.log('PASS: 筛选不截断复制，覆盖折叠、未显示的明细和后续结果；下方是隔离样例的复制原文\n'+all+'\n'+detail)
     await page.evaluate(()=>sessionStorage.setItem('denyCopy','1'))
@@ -147,8 +155,8 @@ export async function checkOperationsBrowser(fixture: Fixture, executablePath: s
     await page.waitForSelector(covers+' .ops-days[open] p')
     await Promise.all([page.waitForResponse(r => r.url().endsWith('/api/auth/admins/operations')),page.locator('section[aria-label="后台任务"] .spread button').click()])
     await page.waitForSelector(covers+'[open] .ops-issues li')
-    await page.locator('.ops-item:first-child > summary').click()
-    await page.waitForSelector('.ops-item:first-child[open] .ops-detail button')
+    await page.locator('.ops-item[data-task="当季周历"] > summary').click()
+    await page.waitForSelector('.ops-item[data-task="当季周历"][open] .ops-detail button')
     await page.locator('::-p-aria(操作日志)').click()
     await page.waitForSelector('.admin-audit')
     assert.deepEqual(errors,[])

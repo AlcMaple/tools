@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
 import sharp from 'sharp'
 import { createAgentUiFixture } from './agent-ui-fixture'
-import type { Operations } from '../shared/operations'
+import type { MetadataGap, Operations } from '../shared/operations'
 
 if (process.argv[2] === '--restart') {
   assert(process.env.DATA_DIR?.includes('maple-agent-ui-'))
@@ -310,6 +310,27 @@ try {
   }
   runChild('--restart')
   console.log('PASS: 仅公开索引名；响应与落盘无私人番名、请求文本或账号；读取零回源，进程重启可继续匹配原记录')
+
+  const repairPath = 'auth/admins/operations/metadata'
+  const scan = {expectedOwner:f.alice,action:'scan'}
+  const requestScan = (cookie:string) => originalFetch(origin+'/api/'+repairPath,{method:'POST',
+    headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(scan)})
+  assert.equal((await requestScan(bob)).status,403)
+  const added = db.prepare("INSERT INTO tracks(user_id,bgm_id,title) VALUES(?,498888,'PRIVATE_TITLE')").run(f.alice)
+  recordFailure({source:'detail',trackId:Number(added.lastInsertRowid),bgmId:498888},'subject',new Error('HTTP 503'),Date.now())
+  const start = calls.length
+  const gaps = await api(alice,repairPath,scan) as MetadataGap[]
+  assert.doesNotMatch(JSON.stringify(gaps),/PRIVATE|trackId|user_id/)
+  const gap = gaps.find(r=>r.bgmId===498888)!
+  assert(gap.traced && gap.fields.includes('bgm_tags'))
+  assert.equal(calls.length,start)
+  const repair = {...scan,action:'repair',key:gap.key,bgmId:gap.bgmId}
+  respond = () => Response.json({tags:[{name:'手动补全'}]})
+  assert.deepEqual(await api(alice,repairPath,repair),{fields:['bgm_tags']})
+  assert.equal(meta().find(r=>r.bgmId===498888)?.followup?.result,'detail')
+  assert.deepEqual(await api(alice,repairPath,repair),{stale:true})
+  assert.equal(calls.length,start+1)
+  console.log('PASS: 管理员本地检查零回源、逐条补全、过期操作不重复请求')
 
   const originalWarn = console.warn
   try {

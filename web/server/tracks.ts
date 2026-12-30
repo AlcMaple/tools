@@ -1,8 +1,8 @@
 import { coverChange } from './cover-journal'
 import { validCover } from './bgm/cover-validation'
 import { tally } from './operation-history'
-import { recordFailure, recordFollowup } from './backfill-diagnostics'
-import { detailFields, type BackfillStage, type DetailField } from '../shared/operations'
+import { pendingMetadata, recordFailure, recordFollowup } from './backfill-diagnostics'
+import { detailFields, type MetadataGap, type MetadataRepair, type BackfillStage, type DetailField } from '../shared/operations'
 import { trackCatalog, type TrackCatalog } from './bgm/catalog'
 import { withCoverFileLock } from './cover-file-lock'
 import { isProtectedAnime, protectedWork } from './bgm/anime-index'
@@ -15,7 +15,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { stream } from 'hono/streaming'
 import type { Context } from 'hono'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { isRecentAir } from '../shared/anime-age'
 import { COVER_IMAGE_MAX_BYTES, COVER_IMAGE_TYPES } from '../shared/cover-image'
@@ -508,23 +508,21 @@ function initialTotal(bgmId: number, airDate: string): number | null {
 }
 
 // 空数组和零分是归档结果，不等于没拿过资料；成功查过详情后即使没有海报也不再排队
-function needsDetail(row: TrackRow, local: TrackCatalog | null | undefined = localTrack(row.bgm_id)): boolean {
+function missingDetail(row: TrackRow, local: TrackCatalog | null | undefined): DetailField[] {
   const extra = parseExtra(row.extra)
-  if (extra.detailChecked || subjectTypeOf(extra) !== 'anime') return false
-  if (local) {
-    if (local.adult) return false
-    if (!local.eps && !row.total_episodes && extra.episodeTotalMode !== 'manual' && !isRecentAir(local.date || row.air_date)) return true
-    return (!row.cover && !local.cover && !local.coverChecked && extra.catalogCover !== false) ||
-      (!row.air_date && !local.date) || (local.tags == null && !local.override?.tags && !parseList(row.bgm_tags).length) ||
-      (local.aliases == null && !parseList(row.aliases).length) || (local.score == null && !row.score)
-  }
-  return (
-    !row.cover ||
-    parseList(row.bgm_tags).length === 0 ||
-    parseList(row.aliases).length === 0 ||
-    !row.air_date ||
-    !(row.score > 0)
-  )
+  if (extra.detailChecked || subjectTypeOf(extra) !== 'anime' || local?.adult) return []
+  const fields: DetailField[] = []
+  if (local && !local.eps && !row.total_episodes && extra.episodeTotalMode !== 'manual' && !isRecentAir(local.date || row.air_date)) fields.push('total_episodes')
+  if (!row.cover && (!local || (!local.cover && !local.coverChecked && extra.catalogCover !== false))) fields.push('cover')
+  if (!row.air_date && !local?.date) fields.push('air_date')
+  if (local?.tags == null && !local?.override?.tags && !parseList(row.bgm_tags).length) fields.push('bgm_tags')
+  if (local?.aliases == null && !parseList(row.aliases).length) fields.push('aliases')
+  if (local ? local.score == null && !row.score : !(row.score > 0)) fields.push('score')
+  return fields
+}
+
+function needsDetail(row: TrackRow, local: TrackCatalog | null | undefined = localTrack(row.bgm_id)) {
+  return missingDetail(row, local).length > 0
 }
 
 // 和番库共用元数据队列，同一进程中失败不再自动尝试；服务重启后符合条件才可能重新补
@@ -539,92 +537,147 @@ function fillDetailLater(existing: TrackRow, local: TrackCatalog | null, provisi
   const key = `${uid}:${bgmId}`
   if (detailScheduled.has(key)) return
   detailScheduled.add(key)
-  setTimeout(() => {
-    void (async () => {
-      const recheck = oneStmt.get(uid, bgmId) as TrackRow | undefined
-      if (recheck?.id !== existing.id || (!needsDetail(recheck) && !provisionalTitle)) return
-      const target = { source: 'detail' as const, bgmId, trackId: recheck.id }
-      const started = Date.now()
-      let stage: BackfillStage = 'subject'
-      try {
-        const d = await scheduleBgmMetadataRequest(() => fetchSubjectDetail(bgmId))
-        if (isProtectedAnime(bgmId)) return
-        stage = 'save'
-        const apply = db.transaction(() => {
-          // 网络返回后必须重新读。等待期间 app 同步可能已经写入了更完整的数据，后台补全只填
-          // 此刻仍为空的字段，绝不拿请求前的旧快照覆盖新值。
-          const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
-          if (current?.id !== recheck.id) return
+  setTimeout(() => { void runDetail(existing, provisionalTitle) }, 0)
+}
 
-          const sets: string[] = []
-          const args: unknown[] = []
-          if (provisionalTitle && parseExtra(current.extra).catalogTitle !== false && (d.name.trim() || d.nameCn.trim())
-            && current.title === provisionalTitle.title && current.title_cn === provisionalTitle.titleCn) {
-            sets.push('title = ?', 'title_cn = ?')
-            args.push(d.name.trim() || current.title, d.nameCn.trim())
-          }
-          if (d.tags.length && parseList(current.bgm_tags).length === 0) {
-            sets.push('bgm_tags = ?')
-            args.push(JSON.stringify(d.tags))
-          }
-          if (d.aliases.length && parseList(current.aliases).length === 0) {
-            sets.push('aliases = ?')
-            args.push(JSON.stringify(d.aliases))
-          }
-          if (!current.air_weekday && weekdayFromDate(d.date)) {
-            sets.push('air_weekday = ?')
-            args.push(weekdayFromDate(d.date))
-          }
-          if (d.date && !current.air_date) {
-            sets.push('air_date = ?')
-            args.push(d.date)
-          }
-          if (d.score > 0 && !(current.score > 0)) {
-            sets.push('score = ?')
-            args.push(d.score)
-          }
-          if (d.cover && !current.cover && parseExtra(current.extra).catalogCover !== false) {
-            sets.push('cover = ?')
-            args.push(d.cover)
-          }
-          // 老番集数兜底 —— 走到这儿说明 initialTotal 时离线索引没给出值（索引还没重建 / 档里没这条的
-          // 章节数据）。**用 d.date 而不是 current.air_date 判新老**：详情刚把日期补上，此刻库里
-          // 那列可能还是空的，空串会被当成新番、白白错过这次补集数的机会。
-          // 仍为空才写：用户在这 800~2000ms 里手填了的话，以用户为准。
-          const total = current.total_episodes
-          const indexedTotal = total == null ? epsOf(bgmId, d.eps) : 0
-          if (indexedTotal > 0 && total == null && parseExtra(current.extra).episodeTotalMode !== 'manual' && !isRecentAir(d.date || current.air_date)) {
-            sets.push('total_episodes = ?')
-            args.push(indexedTotal)
-          }
-          // 详情请求本来就会执行；顺手把权威别名补进已晋升的共享条目，不增加任何 BGM 请求。
-          // 该 UPDATE 只命中已有补充行，本地索引加番或普通详情回填不会凭空创建共享记录。
-          enrichSearchAddition(bgmId, d.aliases, d.date)
-          // 只记下“查过详情”不算补到了资料
-          const fields = (Object.keys(detailFields) as DetailField[]).filter(field => sets.includes(field + ' = ?'))
-          const checked = JSON.stringify({ ...parseExtra(current.extra), detailChecked: true })
-          if (checked.length <= MAX_EXTRA_BYTES) {
-            sets.push('extra = ?')
-            args.push(checked)
-          }
-          if (!sets.length) return fields
+const activeDetails = new Set<number>()
+async function runDetail(existing: TrackRow, provisionalTitle?: { title:string; titleCn:string }): Promise<MetadataRepair> {
+  if (activeDetails.has(existing.id)) return { stale:true }
+  activeDetails.add(existing.id)
+  try {
+    return await applyDetail(existing, provisionalTitle)
+  } finally {
+    activeDetails.delete(existing.id)
+  }
+}
 
-          // **不动 updated_at、也不 bump rev**:这是系统回填不是用户操作。动了 rev 的话,一次纯粹的
-          // 标签补全就会把桌面端顶出 409、让它误以为「网页那边有人改过」。
-          db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE user_id = ? AND bgm_id = ?`)
-            .run(...args, uid, bgmId)
-          bumpViewRevStmt.run(uid)
-          return fields
-        })
-        const fields = apply.immediate()
-        if (!fields) return
-        const followup = recordFollowup(target, fields.length ? 'detail' : 'unchanged', fields)
-        if (fields.length) tally('metadata', { added: true, aliases: fields.includes('aliases'), tags: fields.includes('bgm_tags'), followup })
-      } catch (error) {
-        if (recordFailure(target, stage, error, started) === 'HTTP 429') noteMetadataRateLimit()
+async function applyDetail(existing: TrackRow, provisionalTitle?: { title:string; titleCn:string }): Promise<MetadataRepair> {
+  const { user_id: uid, bgm_id: bgmId } = existing
+  const recheck = oneStmt.get(uid, bgmId) as TrackRow | undefined
+  if (recheck?.id !== existing.id || (!needsDetail(recheck) && !provisionalTitle)) return { stale:true }
+  const target = { source: 'detail' as const, bgmId, trackId: recheck.id }
+  const started = Date.now()
+  let stage: BackfillStage = 'subject'
+  try {
+    const d = await scheduleBgmMetadataRequest(() => fetchSubjectDetail(bgmId))
+    if (isProtectedAnime(bgmId)) return { stale:true }
+    stage = 'save'
+    const apply = db.transaction(() => {
+      // 网络返回后必须重新读。等待期间 app 同步可能已经写入了更完整的数据，后台补全只填
+      // 此刻仍为空的字段，绝不拿请求前的旧快照覆盖新值。
+      const current = oneStmt.get(uid, bgmId) as TrackRow | undefined
+      if (current?.id !== recheck.id) return
+
+      const sets: string[] = []
+      const args: unknown[] = []
+      if (provisionalTitle && parseExtra(current.extra).catalogTitle !== false && (d.name.trim() || d.nameCn.trim())
+        && current.title === provisionalTitle.title && current.title_cn === provisionalTitle.titleCn) {
+        sets.push('title = ?', 'title_cn = ?')
+        args.push(d.name.trim() || current.title, d.nameCn.trim())
       }
-    })()
-  }, 0)
+      if (d.tags.length && parseList(current.bgm_tags).length === 0) {
+        sets.push('bgm_tags = ?')
+        args.push(JSON.stringify(d.tags))
+      }
+      if (d.aliases.length && parseList(current.aliases).length === 0) {
+        sets.push('aliases = ?')
+        args.push(JSON.stringify(d.aliases))
+      }
+      if (!current.air_weekday && weekdayFromDate(d.date)) {
+        sets.push('air_weekday = ?')
+        args.push(weekdayFromDate(d.date))
+      }
+      if (d.date && !current.air_date) {
+        sets.push('air_date = ?')
+        args.push(d.date)
+      }
+      if (d.score > 0 && !(current.score > 0)) {
+        sets.push('score = ?')
+        args.push(d.score)
+      }
+      if (d.cover && !current.cover && parseExtra(current.extra).catalogCover !== false) {
+        sets.push('cover = ?')
+        args.push(d.cover)
+      }
+      // 老番集数兜底 —— 走到这儿说明 initialTotal 时离线索引没给出值（索引还没重建 / 档里没这条的
+      // 章节数据）。**用 d.date 而不是 current.air_date 判新老**：详情刚把日期补上，此刻库里
+      // 那列可能还是空的，空串会被当成新番、白白错过这次补集数的机会。
+      // 仍为空才写：用户在这 800~2000ms 里手填了的话，以用户为准。
+      const total = current.total_episodes
+      const indexedTotal = total == null ? epsOf(bgmId, d.eps) : 0
+      if (indexedTotal > 0 && total == null && parseExtra(current.extra).episodeTotalMode !== 'manual' && !isRecentAir(d.date || current.air_date)) {
+        sets.push('total_episodes = ?')
+        args.push(indexedTotal)
+      }
+      // 详情请求本来就会执行；顺手把权威别名补进已晋升的共享条目，不增加任何 BGM 请求。
+      // 该 UPDATE 只命中已有补充行，本地索引加番或普通详情回填不会凭空创建共享记录。
+      enrichSearchAddition(bgmId, d.aliases, d.date)
+      // 只记下“查过详情”不算补到了资料
+      const fields = (Object.keys(detailFields) as DetailField[]).filter(field => sets.includes(field + ' = ?'))
+      const checked = JSON.stringify({ ...parseExtra(current.extra), detailChecked: true })
+      if (checked.length <= MAX_EXTRA_BYTES) {
+        sets.push('extra = ?')
+        args.push(checked)
+      }
+      if (!sets.length) return fields
+
+      // **不动 updated_at、也不 bump rev**:这是系统回填不是用户操作。动了 rev 的话,一次纯粹的
+      // 标签补全就会把桌面端顶出 409、让它误以为「网页那边有人改过」。
+      db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE user_id = ? AND bgm_id = ?`)
+        .run(...args, uid, bgmId)
+      bumpViewRevStmt.run(uid)
+      return fields
+    })
+    const fields = apply.immediate()
+    if (!fields) return { stale:true }
+    const followup = recordFollowup(target, fields.length ? 'detail' : 'unchanged', fields)
+    if (!d.tags.length && pendingMetadata().some(row => row.source === 'import' && row.trackId === target.trackId && row.bgmId === bgmId)) {
+      recordFollowup({ ...target, source:'import' },'noTags')
+    }
+    if (fields.length) tally('metadata', { added: true, aliases: fields.includes('aliases'), tags: fields.includes('bgm_tags'), followup })
+    return { fields }
+  } catch (error) {
+    const errorCode = recordFailure(target, stage, error, started)
+    if (errorCode === 'HTTP 429') noteMetadataRateLimit()
+    return { errorCode }
+  }
+}
+
+// 只返回本进程可核验的标识，管理员看不到用户、私人标题和追番行号
+const gapSecret = randomBytes(32)
+function gapKey(row:TrackRow) {
+  return createHmac('sha256',gapSecret).update([row.id,row.bgm_id,row.user_id].join(':')).digest('hex')
+}
+
+export function metadataGaps(): MetadataGap[] {
+  const pending = pendingMetadata()
+  const gaps: MetadataGap[] = []
+  const page = db.prepare<[number],TrackRow>('SELECT * FROM tracks WHERE id > ? AND bgm_id > 0 ORDER BY id LIMIT 300')
+  let cursor = 0
+  for (;;) {
+    const rows = page.all(cursor)
+    if (!rows.length) break
+    cursor = rows[rows.length-1].id
+    const catalog = trackCatalog([...new Set(rows.map(row => row.bgm_id))])
+    for (const row of rows) {
+      const bgmId = row.bgm_id
+      const local = catalog.get(bgmId)
+      if (local?.adult || isProtectedAnime(bgmId)) continue
+      const fields = missingDetail(row,local)
+      if (!fields.length) continue
+      const traced = pending.some(item => item.trackId === row.id && item.bgmId === bgmId)
+      gaps.push({ key:gapKey(row), bgmId, title:local?.name_cn || local?.name || '', fields, traced })
+    }
+  }
+  return gaps.sort((a,b) => Number(b.traced)-Number(a.traced))
+}
+
+export async function repairMetadata(bgmId:number, key:string): Promise<MetadataRepair> {
+  if (isProtectedAnime(bgmId)) return { stale:true }
+  const row = db.prepare<[number],TrackRow>('SELECT * FROM tracks WHERE bgm_id = ?').all(bgmId).find(r => gapKey(r) === key)
+  if (!row || !needsDetail(row)) return { stale:true }
+  detailScheduled.add(row.user_id + ':' + bgmId)
+  return runDetail(row)
 }
 
 // ── 从 Bangumi 导入 ────────────────────────────────────────────────────────────

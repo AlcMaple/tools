@@ -1208,6 +1208,20 @@ auth.get('/admins/operations', async c => {
   return c.json(operations())
 })
 
+auth.post('/admins/operations/metadata', async c => {
+  c.header('Cache-Control','no-store')
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error:'需要管理员权限' },403)
+  const body = await readJson(c)
+  if (!body || body.expectedOwner !== session.uid) return c.json({ error:'账号已变化，请重新打开后台任务' },409)
+  const { metadataGaps, repairMetadata } = await import('./tracks')
+  if (body.action === 'scan') return c.json(metadataGaps())
+  const { bgmId, key } = body
+  if (body.action !== 'repair' || typeof bgmId !== 'number' || !Number.isSafeInteger(bgmId) || bgmId <= 0 ||
+      typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) return c.json({ error:'请选择待补全的条目' },400)
+  return c.json(await repairMetadata(bgmId,key))
+})
+
 auth.get('/admins/logs', async (c) => {
   const session = await getSession(c)
   if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
