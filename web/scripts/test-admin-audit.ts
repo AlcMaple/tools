@@ -21,7 +21,7 @@ const read = async <T>(path: string, cookie = owner, method = 'GET', body?: unkn
   const form = Buffer.isBuffer(body)
   const res = await fixture.originalFetch(fixture.origin + path, { method, redirect: 'manual',
     headers: { cookie, ...(form ? { 'Content-Type': 'multipart/form-data; boundary=audit-fixture', Connection: 'close' } : body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-    body: form ? body : body !== undefined ? JSON.stringify(body) : undefined,
+    body: form ? new Uint8Array(body) : body !== undefined ? JSON.stringify(body) : undefined,
   })
   const reply = await res.text()
   assert.equal(res.status, status, method + ' ' + path + ': ' + reply.slice(0, 500))
@@ -35,7 +35,8 @@ const cover = (key = 'file', data?: unknown): Buffer => Buffer.concat([
   png, Buffer.from('\r\n--audit-fixture--\r\n'),
 ])
 const grant = (changes: unknown[], status = 200) => read('/api/auth/admins', owner, 'POST', { expectedOwner: alice, changes }, status)
-const minute = Date.UTC(2026, 11, 12, 6, 30)
+const local = new Date(Date.now() + 8 * 3600000)
+const minute = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 12, 6, 30)
 
 try {
   const index = new Database(join(directory, 'bgm_index.db'))

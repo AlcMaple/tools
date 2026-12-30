@@ -1,21 +1,21 @@
-import { constants } from 'node:fs'
-import { open, readdir, lstat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { bytesFor, fingerprint, type CoverKey as Key } from './cover-files'
 import { setTimeout as pause } from 'node:timers/promises'
 import sharp from 'sharp'
 import { db } from './db'
 import { coversDir } from './data-dir'
 import { localCoverPreview } from './bgm/cover-proxy'
-import { cachedSubjectCoverPath, catalogCoversDir, getCatalogItem } from './bgm/catalog'
+import { cachedDefaultCoverPath, cachedSubjectCoverPath, catalogCoversDir, getCatalogItem } from './bgm/catalog'
 import { digest } from './cover-journal'
 import { hasActiveCoverWrite } from './cover-file-lock'
 import { bgmDisplayPath, sniffCoverMime } from '../shared/cover-image'
-import type { CoverRow, CoverCounts, CoverStatus, CoverPage, CoverDetail } from '../shared/cover-check'
+import { coverIssue, type CoverRow, type CoverCounts, type CoverStatus, type CoverPage, type CoverDetail } from '../shared/cover-check'
 import { trackInternals, type TrackRow } from './tracks'
 import { liveCounts, generation } from './cover-live'
 import { recordAdminAction } from './admin-audit'
+import { recordedMime, reviewCover } from './cover-actions'
+import { findSharedAnime } from './shared-anime'
 
-type Key = { uid: number; bid: number }
 const key = (r: Key) => r.uid + ':' + r.bid
 const identity = (uid: number, bid: number) => ({ uid, bid })
 const saved = db.prepare('SELECT report FROM cover_check WHERE id=1').pluck()
@@ -30,31 +30,6 @@ const lastFailure = db.prepare('SELECT report FROM cover_check WHERE id=2').pluc
 const saveFailure = db.prepare('INSERT OR REPLACE INTO cover_check VALUES(2,?)')
 let failure = String(lastFailure.get() || '')
 export const status = (): CoverStatus => ({ live: liveCounts(), report: report(), progress, error: failure })
-
-const blob = db.prepare<[number], { bytes: Buffer }>('SELECT bytes FROM shared_anime_covers WHERE bgm_id=?')
-const diskPath = (r: Key) => (r.uid ? join(coversDir, r.uid + '_' + r.bid) : join(catalogCoversDir, String(r.bid)))
-async function fingerprint(r: CoverRow) {
-  if (r.blob) return 'database'
-  try {
-    const st = await lstat(diskPath(r), { bigint: true })
-    return st.isFile() ? [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':') : ''
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[cover-check] stat', key(r), error)
-    return ''
-  }
-}
-async function bytesFor(r: Key, shared: boolean) {
-  if (shared) return blob.get(r.bid)?.bytes
-  const path = diskPath(r)
-  const f = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const stat = await f.stat()
-    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw Error('invalid file')
-    return await f.readFile()
-  } finally {
-    await f.close()
-  }
-}
 
 async function inspect(r: CoverRow) {
   let bytes: Buffer | undefined
@@ -78,9 +53,12 @@ async function inspect(r: CoverRow) {
     return
   }
   r.sha = digest(bytes)
-  if (r.trusted && r.trusted !== r.sha) r.issues.push('内容变化没有对应操作')
+  if (r.trusted && r.trusted !== r.sha) r.issues.push(coverIssue.content)
   const mime = sniffCoverMime(bytes)
-  if (r.mime && mime !== r.mime) r.issues.push('格式与记录不符')
+  if (r.mime && mime !== r.mime) {
+    r.recordedMime = r.mime
+    r.issues.push(coverIssue.format)
+  }
   r.mime = mime
   try {
     if (!mime) throw Error('unsupported format')
@@ -107,7 +85,7 @@ const records = db.prepare<[], RecordInfo>(`
  FROM shared_anime_covers c LEFT JOIN shared_anime a USING(bgm_id)`)
 const lastEvents = db.prepare<[], Key & { title: string; sha: string | null; size: number; at: number; uploaded: number }>(`
  SELECT e.*, t.uploaded FROM cover_events e JOIN
- (SELECT max(seq) seq,min(CASE WHEN action IN ('上传个人封面','上传全站封面','发布公开条目') THEN at END) uploaded
+ (SELECT max(seq) seq,min(CASE WHEN action IN ('上传个人封面','上传全站封面','上传公开封面','发布公开条目') THEN at END) uploaded
   FROM cover_events GROUP BY uid,bid) t USING(seq)`)
 const inventory = db.prepare<[], { payload: string }>('SELECT payload FROM cover_inventory')
 const put = db.prepare('INSERT OR REPLACE INTO cover_inventory VALUES(?,?,?,?,?,?,?,?,?)')
@@ -205,13 +183,13 @@ async function scan(full: boolean) {
     r.source = r.expected ? (r.uid ? '个人封面' : r.blob ? '公开条目' : '全站封面') : ref ? '历史外链' : '已移除'
     if (ref && !r.expected) legacy++
     r.absent = !r.expected && !!(r.trusted || (!event && (old?.expected || old?.absent)))
-    if (r.expected && event?.sha === null) r.issues.push('移除后重新出现，没有对应操作')
-    if (r.absent) r.issues.push('记录消失，没有对应操作')
-    if (files.has(id) && !r.expected) r.issues.push('孤立文件，已无本地引用')
+    if (r.expected && event?.sha === null) r.issues.push(coverIssue.returned)
+    if (r.absent) r.issues.push(coverIssue.absent)
+    if (files.has(id) && !r.expected) r.issues.push(coverIssue.orphan)
     if (r.blob && files.has(id)) r.issues.push('目录和公开条目重复')
     if (r.uid && !owners.has(r.uid) && (r.expected || files.has(id))) r.issues.push('所属用户不存在')
-    if (r.uid && ref && (ref.ref !== trackInternals.coverSentinel(r.bid) || !ref.mime)) r.issues.push('个人封面关联不符')
-    if (r.blob && !r.mime) r.issues.push('缺少图片格式')
+    if (r.uid && ref && (ref.ref !== trackInternals.coverSentinel(r.bid) || !ref.mime)) r.issues.push(coverIssue.link)
+    if (r.blob && !r.mime) r.issues.push(coverIssue.noMime)
     if (r.blob && !ref?.title) r.issues.push('公开条目关联异常')
     if (r.expected || files.has(id)) {
       r.stamp = await fingerprint(r)
@@ -246,7 +224,7 @@ async function scan(full: boolean) {
       }
     } else if (r.absent) r.missing = true
     if (!r.expected && !event && !ref && !r.issues.length) continue
-    if (!r.expected && event?.sha === null && files.has(id)) r.issues.push('移除后文件仍在')
+    if (!r.expected && event?.sha === null && files.has(id)) r.issues.push(coverIssue.residual)
     if (r.issues.length) {
       stats.bad++
       r.found = old?.found || Date.now()
@@ -344,8 +322,7 @@ function current(k: Key) {
     >('SELECT cover_mime,cover_url FROM catalog_override WHERE bgm_id=?')
     .get(k.bid)
   const global = isBlob(k.bid) ? '公开条目' : cat?.cover_mime ? '全站封面' : cat?.cover_url ? '历史外链' : '默认封面'
-  const displayed = row && trackInternals.toJson(row)
-  const ref = String(displayed?.cover || displayed?.publicCover || '')
+  const ref = row ? trackInternals.displayedCover(row) : ''
   const source = !k.uid
     ? global
     : !row
@@ -359,7 +336,7 @@ function current(k: Key) {
             : ref
               ? '默认封面'
               : '无封面'
-  const globalPath = cachedSubjectCoverPath(k.bid) || ''
+  const globalPath = (k.uid ? cachedSubjectCoverPath(k.bid) : cachedDefaultCoverPath(k.bid)) || ''
   const proxyPath = globalPath.startsWith('/api/cover/') ? globalPath.slice(10) : ''
   const localPath = /^https?:\/\/lain\.bgm\.tv\//.test(ref) ? bgmDisplayPath(new URL(ref).pathname) : ''
   return { source, global, tracked: !!row, localPath, proxyPath, globalFile: !!cat?.cover_mime || isBlob(k.bid) }
@@ -371,7 +348,7 @@ export function list(q: Record<string, string>): CoverPage {
     search = (q.search || '').trim().slice(0, 200)
   const byId = /^#?\d+$/.test(who)
   const userWhere = byId ? 'uid=?' : "(?='' OR instr(lower(name),lower(?))>0)"
-  const args = byId ? [who.replace('#', '')] : [who, who]
+  const args = byId ? [Number(who.replace('#', ''))] : [who, who]
   if (q.kind === 'users') {
     const users = db
       .prepare<unknown[], CoverPage['users'][number]>(
@@ -397,11 +374,10 @@ export function list(q: Record<string, string>): CoverPage {
               : q.state === 'all'
                 ? '1'
                 : 'expected=1 OR bad=1'
+  // 已移除和历史外链不在实时计数里，按来源筛选时也要能找到它们
   const scope =
     q.kind === 'catalog' || q.kind === 'shared'
-      ? "uid=0 AND bid IN (SELECT bid FROM cover_live WHERE uid=0 AND kind='" +
-        (q.kind === 'shared' ? 'shared' : 'catalog') +
-        "')"
+      ? q.kind === 'shared' ? 'uid=0 AND bid<0' : 'uid=0 AND bid>0'
       : q.kind === 'site'
         ? 'uid=0'
         : q.kind === 'personal' || who
@@ -435,20 +411,38 @@ export function list(q: Record<string, string>): CoverPage {
       : ''
   const byBid = /^#?-?\d+$/.test(search)
   const titleWhere = byBid ? 'bid=?' : "(?='' OR instr(lower(title),lower(?))>0)"
-  const term = byBid ? [search.replace('#', '')] : [search, search]
+  // UNION 中的默认条目来自参数而不是表列，不能依赖 SQLite 为文本编号隐式转换类型
+  const bid = byBid ? Number(search.replace('#', '')) : 0
+  const term = byBid ? [bid] : [search, search]
+  // 从未上传过的目录条目不在人工清单里，按编号找默认图时无需展开整份离线索引
+  let fallback = ''
+  const subject: (string | number)[] = []
+  if (q.state === 'all' && !who && q.kind !== 'personal' && bid && Number.isSafeInteger(bid)) {
+    const item = bid > 0 ? getCatalogItem(bid) : undefined
+    const shared = findSharedAnime(bid)
+    if (item || shared) {
+      fallback = ` UNION ALL SELECT 0,?,?,'',0,0,0,0,NULL
+        WHERE NOT EXISTS(SELECT 1 FROM cover_inventory WHERE uid=0 AND bid=?)
+        AND NOT EXISTS(SELECT 1 FROM cover_pending WHERE uid=0 AND bid=?)
+        AND NOT EXISTS(SELECT 1 FROM cover_events WHERE uid=0 AND bid=?)`
+      subject.push(bid, item?.nameCn || item?.name || shared?.name_cn || shared?.name || '', bid, bid, bid)
+    }
+  }
   const matches = db
     .prepare<unknown[], Key & { name: string; title: string; expected: number; payload: string | null }>(
       `
-    SELECT * FROM (${base} ${extra} ${recent}) WHERE (${filter}) AND ${scope} AND ${userWhere}
+    SELECT * FROM (${base} ${extra} ${recent} ${fallback}) WHERE (${filter}) AND ${scope} AND ${userWhere}
     AND ${titleWhere}
     ORDER BY bad DESC,expected DESC,uid,bid LIMIT 21 OFFSET ?`,
     )
-    .all(...args, ...term, page * 20)
+    .all(...subject, ...args, ...term, page * 20)
   return {
     users: [],
     more: matches.length > 20,
     rows: matches.slice(0, 20).map((m) => {
       const r: CoverRow = m.payload ? JSON.parse(m.payload) : { ...empty(m), title: m.title, name: m.name }
+      // 旧检查只保留了原图格式。尚未复查的变动不能配上新记录，造成跨版本对比
+      if (!r.recordedMime && r.issues.includes(coverIssue.format)) r.recordedMime = recordedMime(r)
       if (!m.payload || (!r.expected && r.uid)) r.source = current(r).source
       if (!m.payload && m.expected) {
         r.expected = true
@@ -468,15 +462,16 @@ export async function detail(k: Key, actor: number): Promise<CoverDetail> {
       CoverDetail['events'][number]
     >('SELECT at,actor,action,sha,size,old_sha,old_size FROM cover_events WHERE uid=? AND bid=? ORDER BY seq DESC LIMIT 200')
     .all(k.uid, k.bid)
-  let file = false
+  let bytes: Buffer | undefined
   try {
-    file = !!(await bytesFor(k, !k.uid && isBlob(k.bid)))
+    bytes = await bytesFor(k, !k.uid && isBlob(k.bid))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[cover-check] 原图读取失败', key(k), error)
   }
+  const review = reviewCover(k, actor, bytes)
   const { localPath, proxyPath, ...info } = current(k)
   const preview = !!localPath && !!(await localCoverPreview(localPath))
-  const globalPreview = !!proxyPath && !!(await localCoverPreview(proxyPath))
+  const globalPreview = !!proxyPath && proxyPath !== localPath && !!(await localCoverPreview(proxyPath))
   if (!k.uid) {
     const legacy = db
       .prepare<[string, number], { at: number; actor: number; action: string }>(
@@ -488,10 +483,10 @@ export async function detail(k: Key, actor: number): Promise<CoverDetail> {
     for (const e of legacy)
       events.push({ ...e, action: '管理日志 · ' + e.action, sha: null, size: null, old_sha: null, old_size: null })
   }
-  return { ...info, events, file, preview, globalPreview }
+  return { ...info, events, file: !!bytes?.length, preview, globalPreview, review }
 }
 
-export async function picture(k: Key, actor: number, original: boolean, preview: boolean) {
+export async function picture(k: Key, actor: number, original: boolean, preview: boolean, extra = false) {
   if (k.uid) recordAdminAction(actor, 'cover.inspect', k.uid, '用户 #' + k.uid, (original ? '原图 #' : '缩略图 #') + k.bid)
   if (preview) {
     const info = current(k)
@@ -499,7 +494,8 @@ export async function picture(k: Key, actor: number, original: boolean, preview:
     const local = path && (await localCoverPreview(path))
     return local ? { bytes: local.body, mime: local.contentType } : undefined
   }
-  const bytes = await bytesFor(k, !k.uid && isBlob(k.bid))
+  if (extra && (k.uid || !isBlob(k.bid))) return
+  const bytes = await bytesFor(k, !extra && !k.uid && isBlob(k.bid))
   const mime = bytes && sniffCoverMime(bytes)
   if (!mime || !bytes) return
   if (original) return { bytes, mime }

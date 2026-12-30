@@ -13,7 +13,7 @@
     "test:external-watch:serve": "npm run build && tsx scripts/test-external-watch.ts --serve",
     "test:catalog-downloads": "npm run build && tsx scripts/test-catalog-downloads.ts",
     "test:track-specials": "npm run build && tsx scripts/test-track-specials.ts",
-    "test:cover-check": "npm run build && tsx scripts/test-cover-check.ts",
+    "test:cover-check": "npm run build && tsx scripts/test-cover-check.ts && tsx scripts/test-cover-actions.ts",
     "test:cover-local": "npm run build && tsx scripts/test-cover-disk.ts && tsx scripts/test-cover-local.ts && node scripts/test-catalog-cover.mjs",
     "test:tracks-add": "npm run build && tsx scripts/test-tracks-add.ts",
     "test:shared-anime": "npm run build && tsx scripts/test-shared-anime.ts",

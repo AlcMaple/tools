@@ -27,9 +27,18 @@ export async function checkAuditBrowser(origin: string, minute: number): Promise
     await page.locator('.admin-audit .dd-trigger').click()
     await page.locator('button.dd-item::-p-text(更新封面)').click()
     await page.locator('.admin-audit input[type="search"]').fill('Ui_BoB')
-    const date = '2026-12-12 14:30'
-    const from = '::-p-aria(开始时间（本地）)', to = '::-p-aria(结束时间（本地）)'
-    await page.locator(from).fill(date); await page.locator(to).fill(date)
+    const day = new Date(minute + 8 * 3600000).toISOString().slice(0, 10)
+    const selectTime = async (label: '开始时间' | '结束时间', value: string) => {
+      await page.locator(`.admin-audit button[aria-label^="${label}"]`).click()
+      await page.locator(`.audit-days button[aria-label="${day}"]`).click()
+      await page.locator('.audit-time button[aria-label^="选择小时"]').click()
+      await page.locator('.audit-time-grid button[aria-label="14小时"]').click()
+      await page.locator(`.audit-time-grid button[aria-label="${value}分钟"]`).click()
+      await page.locator('.audit-calendar button::-p-text(确定)').click()
+      await page.waitForSelector('.audit-calendar', { hidden: true })
+    }
+    await selectTime('开始时间', '30')
+    await selectTime('结束时间', '30')
     const requested = page.waitForRequest(r => new URL(r.url()).pathname === '/api/auth/admins/logs' && new URL(r.url()).searchParams.has('from'))
     await page.locator('.admin-audit button[type="submit"]').click()
     const query = new URL((await requested).url()).searchParams
@@ -46,8 +55,8 @@ export async function checkAuditBrowser(origin: string, minute: number): Promise
     await page.waitForSelector('.admin-audit-list li')
     const fits = await page.$eval('.admin-audit', e => Array.from(e.querySelectorAll('input,button,li')).every(n => n.getBoundingClientRect().right <= document.documentElement.clientWidth))
     assert(fits, 'narrow screen overflows')
-    await page.locator(from).fill(date)
-    await page.locator(to).fill('2026-12-12 14:29')
+    await selectTime('开始时间', '30')
+    await selectTime('结束时间', '29')
     await page.locator('.admin-audit button[type="submit"]').click()
     await page.waitForFunction(() => document.querySelector('.admin-audit-validation')?.textContent?.includes('开始时间晚于结束时间'))
     await page.locator('::-p-aria(重置筛选)').click()

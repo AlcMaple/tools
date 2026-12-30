@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="454" viewBox="0 0 720 454" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<rect x="1" y="1" width="718" height="452" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<text x="24" y="34" font-size="19" font-weight="700" fill="#282529">封面管理｜从检查结果直接处理</text>
+<text x="24" y="58" font-size="12.5" fill="#756f73">同一部番可以有多份封面，先看清改的是哪一份，再确认谁会受到影响</text>
+<g transform="translate(24 78)" fill="#36566d">
+<rect width="672" height="39" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">展开检查结果</text>
+<text x="195" y="24" font-size="11">对照原图与记录的格式，换图时先预览候选图片</text></g>
+<g transform="translate(24 125)" fill="#4a4450">
+<rect width="672" height="39" rx="9" fill="#f4f2f5" stroke="#c3bcc6"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">个人封面</text>
+<text x="195" y="24" font-size="11">只改指定账号的这条追番，恢复默认保留进度和标签</text></g>
+<g transform="translate(24 172)" fill="#4a4450">
+<rect width="672" height="39" rx="9" fill="#f4f2f5" stroke="#c3bcc6"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">全站封面</text>
+<text x="195" y="24" font-size="11">恢复默认后跟随目录，没有默认图时显示占位图</text></g>
+<g transform="translate(24 219)" fill="#4a4450">
+<rect width="672" height="39" rx="9" fill="#f4f2f5" stroke="#c3bcc6"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">公开条目封面</text>
+<text x="195" y="24" font-size="11">移除后不影响个人上传的图片</text></g>
+<g transform="translate(24 266)" fill="#7a6234">
+<rect width="672" height="39" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">确认操作</text>
+<text x="195" y="24" font-size="11">弹窗列出作品、编号和影响范围，取消就保留原状</text></g>
+<g transform="translate(24 313)" fill="#96434f">
+<rect width="672" height="39" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">确认期间有人换图</text>
+<text x="195" y="24" font-size="11">保存前再次核对权限和图片，旧确认失效，重新检查后再处理</text></g>
+<g transform="translate(24 360)" fill="#316247">
+<rect width="672" height="39" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">处理成功</text>
+<text x="195" y="24" font-size="11">记入管理员操作记录，筛选结果清空时可点「查看刚处理的」找回条目</text></g>
+<text x="25" y="430" font-size="11" fill="#4a4450">为什么还要复查？选图或等待外链下载时，另一位管理员可能已经换了图，旧确认不应覆盖新图</text>
+</svg>

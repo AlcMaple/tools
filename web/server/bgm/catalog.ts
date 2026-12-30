@@ -584,6 +584,19 @@ function checkCoverQuota(adminId: number, id: number): number {
   return day
 }
 
+// 换图、转存、恢复默认共用原来的按作品计额规则，纠正同一份原图的格式不算换图
+export function writeCatalogCoverRecord(adminId: number, id: number, mime: string, metadataOnly = false) {
+  const current = overrideRow.get(id)
+  if (!metadataOnly) {
+    const day = checkCoverQuota(adminId, id)
+    pruneCoverUpdates.run(day)
+    recordCoverUpdate.run(day, adminId, id)
+  }
+  upsertCoverOverride.run(id, mime, Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
+  if (!mime) dropEmpty.run(id)
+  pendingCount = undefined
+}
+
 async function storeCover(adminId: number, id: number, image: { bytes: Uint8Array; mime: string } | null, expectedIndex = openOfflineIndex(), link = false): Promise<void> {
   const file = coverFile(id)
   const tmp = `${file}.${randomUUID()}.tmp`
@@ -594,17 +607,12 @@ async function storeCover(adminId: number, id: number, image: { bytes: Uint8Arra
       const current = overrideRow.get(id)
       const hadCover = !!(current?.cover_mime || current?.cover_url)
       if (!image && !hadCover) return false
-      const day = checkCoverQuota(adminId, id)
-      pruneCoverUpdates.run(day)
-      recordCoverUpdate.run(day, adminId, id)
-      upsertCoverOverride.run(id, image?.mime ?? '', Math.max(Date.now(), (current?.updated_at ?? 0) + 1))
-      if (!image) dropEmpty.run(id)
+      writeCatalogCoverRecord(adminId, id, image?.mime ?? '')
       coverChange(0,id,adminId,!image ? '恢复默认' : link ? '链接导入' : hadCover ? '更换全站封面' : '上传全站封面',catalogTitle(id),image?.bytes)
       recordAdminAction(adminId, !image ? 'cover.remove' : hadCover ? 'cover.update' : 'cover.upload', id, catalogTitle(id),
         image ? '目录封面' : '恢复默认封面')
       return true
     })
-    pendingCount = undefined
   } finally {
     if (image) {
       try { rmSync(tmp, { force: true }) } catch (error) { console.warn('[catalog] 封面临时文件清理失败', error) }
@@ -684,7 +692,7 @@ async function downloadCover(start: string): Promise<{ bytes: Uint8Array; mime: 
 
 // 网图在保存时就下载到服务器，之后和本地上传走同一条路。直接把外链交给浏览器会裂：
 // 百科图床按 Referer 防盗链，维基图床国内直连不通
-export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: number): Promise<void> {
+export async function fetchCatalogCoverUrl(id: number, raw: unknown, adminId: number) {
   if (!existsInIndex(id)) throw new CatalogEditError('索引里没有这部番', 404)
   if (typeof raw !== 'string' || !raw.trim()) throw new CatalogEditError('请填写图片地址')
   if (isTruncatedUrl(raw)) throw new CatalogEditError('这个地址中间被「…」省略了一段，请复制完整的图片地址')
@@ -694,16 +702,19 @@ export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: num
   const value = url.toString()
   if (value.length > COVER_URL_MAX) throw new CatalogEditError('图片地址太长')
   checkCoverQuota(adminId, id)
-  const expectedIndex = openOfflineIndex()
-  let image: { bytes: Uint8Array; mime: string }
   try {
-    image = await downloadCover(value)
+    return await downloadCover(value)
   } catch (error) {
     console.warn(`[catalog] 网图封面下载失败 bgm_id=${id} host=${url.hostname}:`, error)
     if (error instanceof CatalogEditError) throw error
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     throw new CatalogEditError(timedOut ? '服务器 20 秒内没下载完这张图，可以先存到本地再上传' : '服务器连不上图片所在网站，可以先存到本地再上传')
   }
+}
+
+export async function saveCatalogCoverUrl(id: number, raw: unknown, adminId: number): Promise<void> {
+  const expectedIndex = openOfflineIndex()
+  const image = await fetchCatalogCoverUrl(id, raw, adminId)
   await storeCover(adminId, id, image, expectedIndex, true)
 }
 
@@ -756,6 +767,10 @@ export async function readCatalogCover(id: number): Promise<(LegacyImage & { upd
 export function cachedSubjectCoverPath(id: number): string | null {
   const ov = overrideRow.get(id)
   if (ov && hasCatalogCoverOverride(ov)) return `/api/catalog/${id}/cover-file?v=${ov.updated_at}`
+  return cachedDefaultCoverPath(id)
+}
+
+export function cachedDefaultCoverPath(id: number): string | null {
   const row = coverRow.get(id) as { path: string } | undefined
   if (!row?.path) return null
   try {

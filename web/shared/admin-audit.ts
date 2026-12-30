@@ -1,5 +1,6 @@
 export const ADMIN_ACTIONS = {
   'cover.inspect': '查看个人封面',
+  'cover.resolve': '处理封面',
   'cover.upload': '上传封面',
   'cover.update': '更新封面',
   'cover.remove': '移除封面',

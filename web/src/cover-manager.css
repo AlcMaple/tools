@@ -61,6 +61,136 @@
 }
 .cm-card {
   flex-wrap: nowrap;
+  width: 100%;
+}
+.cm-card img,
+.cm-toggle {
+  flex: none;
+}
+.cm-meta {
+  flex: 1;
+  min-width: 0;
+}
+.cm-size {
+  white-space: nowrap;
+}
+.cm-toggle {
+  color: var(--teal);
+}
+.cm-card[aria-expanded='true'] .cm-toggle {
+  transform: rotate(180deg);
+}
+.cm-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.cm-compare b {
+  color: var(--teal);
+}
+.cm-compare span + span b {
+  color: #795518;
+}
+.cm-current {
+  min-height: 40px;
+  justify-content: space-between;
+}
+.cm-current .cm-link {
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+}
+.cm-actions {
+  color: var(--ink);
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+.cm .cm-actions p {
+  margin: 0 0 10px;
+  text-wrap: pretty;
+}
+.cm-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+}
+.cm-buttons button {
+  cursor: pointer;
+  font: 600 13px var(--font-body);
+  color: var(--teal);
+  border: 1px solid var(--teal-line);
+  background: var(--card);
+  border-radius: var(--wob-1);
+  padding: 6px 12px;
+  min-height: 40px;
+  max-width: 100%;
+}
+.cm-buttons .cm-main {
+  color: var(--card);
+  background: var(--teal);
+  border-color: var(--teal);
+}
+.cm-buttons .cm-remove {
+  color: var(--ink-sub);
+  border-color: var(--line);
+}
+.cm-buttons button:disabled {
+  opacity: .5;
+  cursor: wait;
+}
+.cm-buttons button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.cm button:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 3px;
+}
+.cm-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  background: var(--teal-wash);
+  border-radius: var(--r-card);
+}
+.cm-pick > div {
+  min-width: 0;
+}
+.cm-pick span {
+  display: block;
+  margin: 2px 0 6px;
+  color: var(--ink-sub);
+}
+.cm .cm-pick img {
+  flex: none;
+  width: clamp(52px, 18cqw, 90px);
+  height: auto;
+  max-height: 130px;
+}
+@container (max-width: 410px) {
+  .cm-buttons button {
+    min-height: 44px;
+    padding-inline: 9px;
+  }
+  .cm-card,
+  .cm-pick {
+    gap: 8px;
+  }
+}
+@container (max-width: 300px) {
+  .cm-compare {
+    font-size: 13px;
+    column-gap: 8px;
+  }
+  .cm-buttons {
+    column-gap: 6px;
+  }
+  .cm-buttons button {
+    padding-inline: 7px;
+  }
 }
 .cm img {
   width: 52px;
@@ -77,6 +207,20 @@
 }
 .cm .ops-detail summary::after {
   content: none;
+}
+.cm .ops-detail .cm-event {
+  display: flex;
+  align-items: baseline;
+  gap: 0 10px;
+  flex-wrap: wrap;
+  cursor: pointer;
+}
+.cm-event time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cm-event span {
+  color: var(--ink);
 }
 .cm-card .cm-alert,
 .cm-delta span {

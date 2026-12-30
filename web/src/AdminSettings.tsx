@@ -81,7 +81,7 @@ export function AdminSettings({ owner, onCount }: { owner: number; onCount: (n: 
         <button type="button" className={role === 'limits' ? 'on' : ''} aria-pressed={role === 'limits'} onClick={() => setRole('limits')}>登录限制</button>
       </div>
     </div>
-    {role === 'covers' ? <CoverManager key={owner} /> : role === 'operations' ? <OperationsCenter key={owner} /> : role === 'limits' ? <LoginLimits owner={owner} /> : role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
+    {role === 'covers' ? <CoverManager key={owner} owner={owner} /> : role === 'operations' ? <OperationsCenter key={owner} /> : role === 'limits' ? <LoginLimits owner={owner} /> : role === 'bgm' ? <BgmReviews owner={owner} onCount={onCount} /> : role === 'logs' ? <AdminAuditLog /> : loading ? <p className="small muted" role="status">正在读取用户列表…</p>
       : loadError ? <div className="row mt12">
         <span role="alert" className="small">{loadError}</span>
         <button className="btn btn-sm" type="button" onClick={() => setAttempt(attempt + 1)}>重新读取</button>

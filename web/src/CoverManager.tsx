@@ -1,6 +1,9 @@
 import { isArchiveId } from '../shared/archive-id'
-import { useEffect, useState } from 'react'
-import type { CoverDetail, CoverPage, CoverRow, CoverStatus } from '../shared/cover-check'
+import { useEffect, useRef, useState } from 'react'
+import { formatName, type CoverAction, type CoverDetail, type CoverPage, type CoverRow, type CoverStatus } from '../shared/cover-check'
+import { CoverActions, type CoverControls } from './CoverActions'
+import { fetchApi, RequestTransportError } from './request'
+import { toast } from './Toast'
 import { Select } from './Select'
 import { Ic } from './SketchIcon'
 import './cover-manager.css'
@@ -12,7 +15,7 @@ function size(n: number) {
   return Number((n / 1024 ** i).toFixed(2)) + ' ' + ['B', 'KB', 'MB', 'GB'][i]
 }
 async function read<T>(query: string, signal?: AbortSignal, method = 'GET'): Promise<T> {
-  const res = await fetch(api + query, { signal, method, cache: 'no-store' })
+  const res = await fetchApi(api + query, { signal, method, cache: 'no-store' })
   const data = await res.json()
   if (!res.ok) throw Error(data.error || '读取失败 ' + res.status)
   return data
@@ -29,25 +32,35 @@ const choices = [
   ['all', '含默认与历史'],
 ]
 const start = { kind: '', state: '', who: '', search: '', page: 0 }
-function Detail({ row: r }: { row: CoverRow }) {
+function Detail({ row: r, ...controls }: CoverControls & { row: CoverRow }) {
   const [data, set] = useState<CoverDetail>()
   const [error, fail] = useState('')
   useEffect(() => {
     const c = new AbortController()
     void read<CoverDetail>('?view=detail&uid=' + r.uid + '&bid=' + r.bid, c.signal)
-      .then(set)
+      .then(data => { if (!c.signal.aborted) set(data) })
       .catch((e) => {
         if (!c.signal.aborted) fail(e.message)
       })
     return () => c.abort()
   }, [r])
   if (!data) return <p>{error || '读取中…'}</p>
+  if (data.review && !data.review.recheck && data.review.verified !== r.verified) return (
+    <div className="ops-detail cm-line">
+      检查结果已更新，请重新核对封面
+      <button type="button" className="cm-link" disabled={controls.busy} onClick={controls.check}>重新检查</button>
+    </div>
+  )
   return (
     <div className="ops-detail">
-      <p>
-        {r.uid ? (data.tracked ? '仍在追番' : '追番记录不存在') + ' · ' : ''}当前：{data.source} ·{' '}
-        {data.file ? '图片仍在' : '无本地图片'}
-      </p>
+      <div className="cm-line cm-current">
+        <span>当前：{data.source}{r.uid && data.tracked ? ' · 仍在追番' : ''}</span>
+        {data.file && data.review?.actualMime && (
+          <a className="cm-link" target="_blank" rel="noreferrer" href={image(r.uid, r.bid, true)}>
+            查看原图 ↗
+          </a>
+        )}
+      </div>
       {!!r.uid && <p>全站：{data.global}</p>}
       <div className="cm-line">
         {data.preview && (
@@ -62,9 +75,9 @@ function Detail({ row: r }: { row: CoverRow }) {
             默认预览
           </a>
         )}
-        {data.file && (
-          <a className="btn btn-sm" target="_blank" rel="noreferrer" href={image(r.uid, r.bid, true)}>
-            查看原图
+        {data.review?.extraFile && data.globalFile && (
+          <a className="cm-link" target="_blank" rel="noreferrer" href={image(r.uid, r.bid, true) + '&extra=1'}>
+            查看未引用文件 ↗
           </a>
         )}
         {!!r.uid && data.globalFile && (
@@ -74,6 +87,14 @@ function Detail({ row: r }: { row: CoverRow }) {
           </a>
         )}
       </div>
+      {data.review && <CoverActions row={r} detail={data} {...controls} />}
+      {r.trusted && r.sha && r.trusted !== r.sha && (
+        <details>
+          <summary>对比上次确认的图片信息</summary>
+          <p>上次：{r.trustedSize ? size(r.trustedSize) + ' · ' : ''}SHA-256 {r.trusted}</p>
+          <p>本次：{size(r.size)} · SHA-256 {r.sha}</p>
+        </details>
+      )}
       {r.bid > 0 && !isArchiveId(r.bid) && (
         <p>
           <a className="cm-link" href={'https://bgm.tv/subject/' + r.bid} target="_blank" rel="noreferrer">
@@ -86,8 +107,8 @@ function Detail({ row: r }: { row: CoverRow }) {
       {!data.events.length && <p>暂无历史记录</p>}
       {data.events.map((e, i) => (
         <details key={i}>
-          <summary>
-            {date(e.at)} · {e.action}
+          <summary className="cm-event">
+            <time>{date(e.at)}</time> <span>{e.action}</span>
           </summary>
           <p>操作者 #{e.actor} · 已提交</p>
           <p>之前：{e.old_sha ? size(e.old_size!) + ' · SHA-256 ' + e.old_sha : '无已知摘要'}</p>
@@ -100,30 +121,89 @@ function Detail({ row: r }: { row: CoverRow }) {
   )
 }
 
-export function CoverManager() {
+export function CoverManager({ owner }: { owner: number }) {
   const [status, set] = useState<CoverStatus>({})
   const [error, fail] = useState('')
-  const [attempt, refresh] = useState(0)
+  const [attempt, refresh] = useState<{ full?: boolean; saved?: string }>({})
+  const [saving, setSaving] = useState(false)
+  const write = useRef<AbortController>()
   const [query, change] = useState<typeof start>()
+  const [last, setLast] = useState<{ uid: number; bid: number; query?: typeof start }>()
   const [page, show] = useState<CoverPage>()
   const [selected, select] = useState('')
   const { report, live } = status
+  const busy = saving || (!!status.progress && !error)
+  const check = () => refresh({ full: false })
+  useEffect(() => () => write.current?.abort(), [])
+
+  async function resolve(r: CoverRow, revision: string, action: CoverAction, file?: File) {
+    if (busy || write.current) return
+    const c = new AbortController()
+    write.current = c
+    setSaving(true)
+    const data = JSON.stringify({ expectedOwner: owner, uid: r.uid, bid: r.bid, revision, action })
+    const form = new FormData()
+    if (file) {
+      form.set('data', data)
+      form.set('file', file)
+    }
+    try {
+      const res = await fetchApi(api + '/resolve', {
+        method: 'POST', cache: 'no-store', signal: c.signal, body: file ? form : data,
+        headers: file ? undefined : { 'Content-Type': 'application/json' },
+      })
+      if (!res.headers.get('Content-Type')?.includes('application/json')) {
+        throw Error(res.status === 413 ? '图片太大，请选择 4 MB 以内的图片' : '未收到处理结果（HTTP ' + res.status + '），请重新检查')
+      }
+      const result = await res.json()
+      if (c.signal.aborted) return
+      if (!res.ok) {
+        if (res.status === 409 || res.status === 403) {
+          select('')
+          change(current => current && { ...current })
+          refresh({})
+        }
+        throw Error(result.error || '处理失败 ' + res.status)
+      }
+      select('')
+      show(undefined)
+      setLast({ uid: r.uid, bid: r.bid, query })
+      if (result.warning) toast(result.warning, { err: true })
+      else toast('已保存，正在复查')
+      refresh({ saved: result.warning ? undefined : '#' + r.bid + ' · ' + result.label })
+    } catch (e) {
+      if (c.signal.aborted) return
+      const reason = e instanceof RequestTransportError
+        ? (e.kind === 'offline' ? '网络已断开' : e.kind === 'timeout' ? '等待处理结果超时' : '连接已中断') + '，请先复查封面再操作'
+        : e instanceof Error ? e.message : '请重新检查封面状态'
+      toast(reason, { err: true })
+    } finally {
+      write.current = undefined
+      if (!c.signal.aborted) setSaving(false)
+    }
+  }
+
   useEffect(() => {
     const c = new AbortController()
     let timer: number | undefined
+    let saved = attempt.saved
     async function poll(post: boolean) {
       try {
-        const data = await read<CoverStatus>(post && attempt < 0 ? '?full=1' : '', c.signal, post ? 'POST' : 'GET')
+        const data = await read<CoverStatus>(post && attempt.full ? '?full=1' : '', c.signal, post ? 'POST' : 'GET')
         if (c.signal.aborted) return
         timer = undefined
         set(data)
         if (data.progress) timer = window.setTimeout(() => void poll(false), 2000)
+        else if (saved) {
+          toast(data.error ? '已保存，但复查未完成，请重新检查' : saved + '，复查完成', { err: !!data.error })
+          saved = undefined
+        }
       } catch (e) {
         if (!c.signal.aborted) fail(String(e))
       }
     }
     fail('')
-    void poll(attempt !== 0)
+    void poll(attempt.full !== undefined)
     const resume = () => {
       if (!document.hidden && !timer) void poll(false)
     }
@@ -134,15 +214,21 @@ export function CoverManager() {
       document.removeEventListener('visibilitychange', resume)
     }
   }, [attempt])
+  const reviewing = !!attempt.saved && !!status.progress
   useEffect(() => {
-    if (!query) return
+    if (!query || reviewing) return
     const c = new AbortController()
     show(undefined)
     select('')
     fail('')
     const timer = setTimeout(() => {
       void read<CoverPage>('?' + new URLSearchParams({ ...query, page: String(query.page), view: 'list' }), c.signal)
-        .then(show)
+        .then(result => {
+          if (c.signal.aborted) return
+          if (query.page > 0 && !result.rows.length && !result.users.length) {
+            change({ ...query, page: query.page - 1 })
+          } else show(result)
+        })
         .catch((e) => {
           if (!c.signal.aborted) fail(e.message)
         })
@@ -151,7 +237,7 @@ export function CoverManager() {
       clearTimeout(timer)
       c.abort()
     }
-  }, [query, report?.at, live?.version])
+  }, [query, report?.at, live?.version, reviewing])
   const bad = report ? report.global.bad + report.personal.bad : 0
   function filter(values: Partial<typeof start>) {
     change({ ...(query || start), page: 0, ...values })
@@ -200,7 +286,9 @@ export function CoverManager() {
           </div>
         )}
         <div className="cm-line cm-health">
-          {bad ? (
+          {status.progress && !error ? (
+            <span role="status">已核对 {status.progress.done} / {status.progress.total}</span>
+          ) : bad ? (
             <button type="button" className="cm-link cm-alert" onClick={() => change({ ...start, state: 'bad' })}>
               <Ic name="alert" />
               上次发现 {bad} 张异常 ›
@@ -216,20 +304,15 @@ export function CoverManager() {
           <button
             type="button"
             className="btn btn-sm cm-refresh"
-            disabled={!!status.progress && !error}
-            onClick={() => refresh((a) => Math.abs(a) + 1)}
+            disabled={busy}
+            onClick={check}
           >
             <Ic name="refresh" />
-            {status.progress ? '检查中' : report ? '增量检查' : '首次检查'}
+            {status.progress && !error ? '检查中' : report ? '增量检查' : '首次检查'}
           </button>
         </div>
-        {status.progress && (
-          <p role="status">
-            已核对 {status.progress.done} / {status.progress.total}
-          </p>
-        )}
         {(error || status.error) && <p role="alert">{error || status.error}</p>}
-        {!!live?.pending && <p className="muted">{live.pending} 条变动待检查</p>}
+        {!!live?.pending && !status.progress && <p className="muted">{live.pending} 条变动待检查</p>}
         {report && (
           <details className="cm-notes">
             <summary>
@@ -270,8 +353,8 @@ export function CoverManager() {
               <button
                 className="btn btn-sm"
                 type="button"
-                disabled={!!status.progress}
-                onClick={() => refresh((a) => -Math.abs(a) - 1)}
+                disabled={busy}
+                onClick={() => refresh({ full: true })}
               >
                 完整检查
               </button>
@@ -354,15 +437,21 @@ export function CoverManager() {
                   aria-expanded={id === selected}
                   onClick={() => select(selected === id ? '' : id)}
                 >
-                  {(r.pending || (!!r.size && r.mime)) && <img loading="lazy" alt="" src={image(r.uid, r.bid)} />}
-                  <span>
+                  {(r.pending || (!!r.size && r.dimensions)) && <img loading="lazy" alt="" src={image(r.uid, r.bid)} />}
+                  <span className="cm-meta">
                     <strong>
                       {r.title || '未找到番名'} #{r.bid}
                     </strong>
                     <br />
                     {r.source} {r.uid ? '· ' + r.name + ' #' + r.uid : ''} {r.change}
                     <br />
-                    {r.mime.slice(6).toUpperCase()} {r.dimensions} {r.size ? size(r.size) : ''}
+                    {r.recordedMime ? (
+                      <span className="cm-compare">
+                        <span>原图 <b>{formatName(r.mime)}</b></span>
+                        <span>记录 <b>{formatName(r.recordedMime)}</b></span>
+                      </span>
+                    ) : r.mime ? (r.size ? '' : '记录 ') + formatName(r.mime) + ' ' : ''}
+                    {r.dimensions} {r.size ? <span className="cm-size">{size(r.size)}</span> : ''}
                     {r.uploaded && (
                       <>
                         <br />
@@ -385,12 +474,24 @@ export function CoverManager() {
                       ''
                     )}
                   </span>
+                  <Ic name="chev" cls="ic ic-sm cm-toggle" />
                 </button>
-                {id === selected && <Detail row={r} />}
+                {id === selected && <Detail row={r} busy={busy} check={check}
+                  resolve={(revision, action, file) => resolve(r, revision, action, file)} />}
               </article>
             )
           })}
-          {page && !page.users.length && !page.rows.length && <span>没有匹配记录</span>}
+          {page && !page.users.length && !page.rows.length && (
+            <div className="cm-line">
+              <span>没有匹配记录</span>
+              {last?.query === query && !busy && (
+                <button type="button" className="cm-link cm-last" onClick={() => change({
+                  ...start, kind: last.uid ? 'personal' : 'site', state: 'all',
+                  search: String(last.bid), who: last.uid ? String(last.uid) : '',
+                })}>查看刚处理的 #{last.bid} ›</button>
+              )}
+            </div>
+          )}
           {page && (page.more || query.page > 0) && (
             <div className="cm-line">
               <button

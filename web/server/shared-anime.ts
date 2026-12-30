@@ -97,6 +97,19 @@ export function sharedAnimeCoverUrl(id: number): string {
   return row ? `/api/catalog/${id}/cover-file?v=${row.revision}` : ''
 }
 
+// 封面单独处理也要让旧编辑表单过期，否则发布者可用旧版资料覆盖刚确认的封面
+export function writeSharedCoverRecord(id: number, mime: string, replacement?: Uint8Array) {
+  const revision = randomUUID()
+  if (!db.prepare('UPDATE shared_anime SET revision=? WHERE bgm_id=?').run(revision, id).changes)
+    throw new SharedAnimeError('公开条目已移除', 409)
+  if (!mime) removeCover.run(id)
+  else if (replacement) upsertCover.run(id, revision, mime, replacement)
+  else if (!db.prepare('UPDATE shared_anime_covers SET revision=?, mime=? WHERE bgm_id=?').run(revision, mime, id).changes)
+    throw new SharedAnimeError('公开封面已移除', 409)
+  bumpReaders.run(id)
+  version++
+}
+
 export function readSharedAnimeCover(id: number, adult: boolean, ifNoneMatch = '', preferWebp = false): StoredSharedAnimeCover | undefined {
   const tag = ifNoneMatch && preferWebp ? ifNoneMatch.replace(/^"([^"]+)-w"$/, '"$1"') : ifNoneMatch
   return getCover.get(tag, id, Number(adult)) as StoredSharedAnimeCover | undefined

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="454" viewBox="0 0 720 454" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<rect x="1" y="1" width="718" height="452" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<text x="24" y="34" font-size="19" font-weight="700" fill="#282529">封面详情｜该修记录，还是换图片？</text>
+<text x="24" y="58" font-size="12.5" fill="#756f73">展开条目后，按实际情况显示可用操作，检查发现异常不会自动删除文件</text>
+<g transform="translate(24 78)" fill="#316247">
+<rect width="672" height="39" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">修正记录</text>
+<text x="195" y="24" font-size="11">原图能打开，只是格式记错了：按实际格式更正，不改图片</text></g>
+<g transform="translate(24 125)" fill="#36566d">
+<rect width="672" height="39" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">采纳当前图片</text>
+<text x="195" y="24" font-size="11">核对后认可现有图片，今后以它为检查依据</text></g>
+<g transform="translate(24 172)" fill="#36566d">
+<rect width="672" height="39" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">补传图片 / 更换图片</text>
+<text x="195" y="24" font-size="11">原图缺失或损坏：选择新图，预览无误后再确认</text></g>
+<g transform="translate(24 219)" fill="#36566d">
+<rect width="672" height="39" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">转存外链</text>
+<text x="195" y="24" font-size="11">核对来源后把图片保存到本站，下载失败保留原链接</text></g>
+<g transform="translate(24 266)" fill="#7a6234">
+<rect width="672" height="39" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">恢复默认 / 移除公开封面</text>
+<text x="195" y="24" font-size="11">不再使用这份自定义图片，保留作品和追番记录</text></g>
+<g transform="translate(24 313)" fill="#96434f">
+<rect width="672" height="39" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">清理未引用文件</text>
+<text x="195" y="24" font-size="11">永久删除多余的文件，保留正在使用的封面</text></g>
+<g transform="translate(24 360)" fill="#4a4450">
+<rect width="672" height="39" rx="9" fill="#f4f2f5" stroke="#c3bcc6"/>
+<text x="14" y="24" font-size="12.5" font-weight="700">确认已移除</text>
+<text x="195" y="24" font-size="11">封面已经消失，只确认这次移除，不找回旧图，也不删追番</text></g>
+<text x="25" y="430" font-size="11" fill="#4a4450">如果原图与上次检查时不同，先做增量检查，再决定是否采纳或替换</text>
+</svg>

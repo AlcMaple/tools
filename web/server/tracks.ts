@@ -1996,6 +1996,10 @@ export const trackInternals = {
   withCoverFileLocks,
   bumpRev,
   toJson: (row: TrackRow) => toJson(row, null, false),
+  displayedCover: (row: TrackRow) => {
+    const visible = toJson(row)
+    return String(visible.cover || visible.publicCover || '')
+  },
   parseExtra,
   listByInsertStmt,
   insertStmt,

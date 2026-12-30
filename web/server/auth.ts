@@ -2,6 +2,9 @@ import { recoverSplit, splitReview } from './bgm/archive'
 // 账号体系 —— 开放注册 + 用户名/密码,另有邮箱验证码快捷注册 / 登录。
 // 密码用 Node 内置 scrypt 哈希(不引 bcrypt 依赖),会话用 JWT httpOnly 签名 cookie(无状态,不建 session 表)。
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { coverActions } from '../shared/cover-check'
+import { COVER_IMAGE_MAX_BYTES } from '../shared/cover-image'
 import type { Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { sign, verify } from 'hono/jwt'
@@ -1130,7 +1133,7 @@ auth.get('/admins/covers', async c => {
       if (!isAdminUid(session.uid)) return c.json({error:'需要管理员权限'},403)
       return c.json(detail)
     }
-    const image = await check.picture({uid,bid},session.uid,q.original==='1',q.preview==='1')
+    const image = await check.picture({uid,bid},session.uid,q.original==='1',q.preview==='1',q.extra==='1')
     if (!isAdminUid(session.uid)) return c.json({error:'需要管理员权限'},403)
     if (!image) return c.json({error:'图片格式不支持'},422)
     c.header('Content-Type',image.mime)
@@ -1148,6 +1151,53 @@ auth.post('/admins/covers', async c => {
   const check = await import('./cover-check')
   check.startCheck(c.req.query('full')==='1')
   return c.json(check.status())
+})
+
+auth.post('/admins/covers/resolve', bodyLimit({
+  maxSize: COVER_IMAGE_MAX_BYTES + 8192, onError: c => c.json({ error: '图片不能超过 4 MB' }, 413),
+}), async c => {
+  const session = await getSession(c)
+  if (!session || !isAdminUid(session.uid)) return c.json({ error: '需要管理员权限' }, 403)
+  let body: Record<string, unknown> | null
+  let file: File | undefined
+  if (c.req.header('Content-Type')?.startsWith('multipart/form-data')) {
+    const form = await c.req.formData().catch(error => {
+      console.warn('[cover-actions] 上传表单解析失败', error)
+      return null
+    })
+    const data = form?.get('data'), image = form?.get('file')
+    if (typeof data !== 'string' || data.length > 1024 || !(image instanceof File) || form?.getAll('file').length !== 1)
+      return c.json({ error: '请选择一张图片' }, 400)
+    try { body = JSON.parse(data) } catch { return c.json({ error: '处理参数格式错误' }, 400) }
+    file = image
+  } else body = await readJson(c)
+  if (!body || body.expectedOwner !== session.uid) return c.json({ error: '账号已变化，请重新打开封面管理' }, 409)
+  const { uid, bid, revision } = body
+  const action = coverActions.find(a => a === body.action)
+  if (typeof uid !== 'number' || !Number.isSafeInteger(uid) || uid < 0 ||
+      typeof bid !== 'number' || !Number.isSafeInteger(bid) || !bid || !action ||
+      typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision))
+    return c.json({ error: '请重新打开封面详情后再处理' }, 400)
+  const check = await import('./cover-check')
+  const { resolveCover } = await import('./cover-actions')
+  const { CatalogEditError } = await import('./bgm/catalog')
+  const { SharedAnimeError } = await import('./shared-anime')
+  let label: string
+  try {
+    label = await resolveCover({ uid, bid }, session, revision, action, file)
+  } catch (error) {
+    if (error instanceof CatalogEditError) return c.json({ error: error.message, code: error.code }, error.status)
+    if (error instanceof SharedAnimeError) return c.json({ error: error.message }, error.status)
+    console.error('[cover-actions] 处理失败', { uid, bid, action }, error)
+    return c.json({ error: '封面处理失败，请重新检查后核对结果' }, 500)
+  }
+  try {
+    check.startCheck()
+    return c.json({ label })
+  } catch (error) {
+    console.error('[cover-actions] 复查启动失败', { uid, bid }, error)
+    return c.json({ label, warning: '已保存，但复查未启动，请点增量检查' })
+  }
 })
 
 auth.get('/admins/operations', async c => {

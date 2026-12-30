@@ -59,6 +59,8 @@ db.transaction(() => {
 
 const version = db.prepare('SELECT version FROM cover_generation WHERE id=1').pluck()
 export const generation = () => Number(version.get())
+const pending = db.prepare('SELECT 1 FROM cover_pending WHERE uid=? AND bid=?')
+export const coverPending = (uid: number, bid: number) => !!pending.get(uid, bid)
 const totals = db.prepare<[], { catalog: number; shared: number; personal: number; users: number; pending: number }>(`
  SELECT coalesce(sum(n) FILTER(WHERE kind='catalog'),0) catalog,
  coalesce(sum(n) FILTER(WHERE kind='shared'),0) shared,
