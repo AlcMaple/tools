@@ -14,7 +14,7 @@ import bootLog from './boot-log'
 // 监控要最先加载：Sentry.init 是这个模块的导入副作用，必须早于它可能包裹的业务模块，
 // 否则将来任何一个自动 integration 被重新打开都会因为加载顺序而静默失效。
 import { captureCatalogPerformance, monitoringErrorHandler, monitoringMiddleware } from './monitoring'
-import { getCalendar, coverUrl as bgmCoverUrl, type CalendarWeekday } from './bgm/calendar'
+import { cachedCalendar, getCalendar, coverUrl as bgmCoverUrl, type CalendarWeekday } from './bgm/calendar'
 import { bgmHealth, noteBgmRequest } from './bgm/bgm-health'
 import { deriveSeason, getSeason, isBackfillable, isSeasonKey, listSeasons, seasonKeyOf } from './bgm/calendar-history'
 import { CatalogEditError, clearCatalogCover, getCatalogDetails, getCatalogItem, listGenresForAdmin, saveGenreVisibility, saveCatalogCoverUrl, isPublicIndexedAnime, listCatalog, relatedCatalog, readCatalogCover, saveCatalogCover, saveCatalogText, cachedSubjectCoverPath } from './bgm/catalog'
@@ -596,12 +596,21 @@ function calendarDownloads(days: CalendarWeekday[]) {
 }
 
 app.get('/api/calendar', async (c) => {
-  const force = c.req.query('force') === '1'
+  c.header('Cache-Control', 'no-store')
+  const since = Number(c.req.query('since'))
+  const knownAt = Number.isSafeInteger(since) && since > 0 ? since : undefined
   try {
-    const result = await getCalendar(force)
-    // 边缘缓存 1 天、过期后 7 天内后台再验 —— 周期表一季度才变，对缓存极友好，
-    // 也进一步减轻对 BGM 的请求压力。
-    c.header('Cache-Control', force ? 'no-store' : 'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800')
+    const snapshot = c.req.query('snapshot') === '1'
+    const manual = !snapshot && c.req.query('force') === '1'
+    const session = manual ? await getSession(c) : null
+    const result = snapshot ? cachedCalendar() : await getCalendar(
+      !manual ? undefined : session && isAdminUid(session.uid)
+        ? { admin: true }
+        : { admin: false, uid: session?.uid ?? null, ip: clientIp(c) },
+    )
+    if (!result || (knownAt !== undefined && result.updatedAt === knownAt && result.fromCache && !result.scheduleWarning)) {
+      return c.body(null, 204)
+    }
     return c.json({ ...result, data: calendarDownloads(result.data) })
   } catch (err) {
     const message = err instanceof Error ? err.message : '未知错误'

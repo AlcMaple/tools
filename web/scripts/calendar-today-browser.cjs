@@ -50,6 +50,14 @@ async function main() {
       }
       throw new Error('CALENDAR_TODAY_SCROLL_NOT_SETTLED')
     }
+    if (scene.width === 390) {
+      await read(`(() => {
+        const entry = JSON.parse(localStorage.getItem('mt_cache:calendar'))
+        entry.data.updatedAt -= 30 * 60_000
+        entry.data.data[0].items[0].name_cn = 'OLD_CALENDAR'
+        localStorage.setItem('mt_cache:calendar', JSON.stringify(entry))
+      })()`)
+    }
     await window.loadURL(origin + '/')
     await waitFor("document.querySelector('.day-head') && document.querySelector('.calendar-search input')")
     if (await read("!!document.querySelector('.sp, .announcement-backdrop')")) {
@@ -58,6 +66,30 @@ async function main() {
       await click(button('知道啦'))
     }
     assert(await read("document.querySelectorAll('.week-scope input')[1].disabled"))
+    if (scene.width === 390) {
+      await waitFor("!localStorage.getItem('mt_cache:calendar').includes('OLD_CALENDAR')")
+      const checks = "performance.getEntriesByType('resource').filter(e => e.name.includes('/api/calendar?snapshot=1')).length"
+      await waitFor(checks + ' >= 1')
+      await waitFor("!document.body.textContent.includes('OLD_CALENDAR')")
+      const before = await read(checks)
+      await read(`(() => {
+        const next = JSON.parse(localStorage.getItem('mt_cache:calendar')).data
+        next.updatedAt += 30 * 60_000
+        next.data[0].items[0].name_cn = 'JANUARY_UPDATE'
+        const original = window.fetch
+        window.fetch = async (url, options) => {
+          const response = await original(url, options)
+          if (!String(url).startsWith('/api/calendar?snapshot=1')) return response
+          window.fetch = original
+          return Response.json(next)
+        }
+      })()`)
+      await read("Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange'))")
+      await waitFor(checks + ' > ' + before)
+      await waitFor("document.body.textContent.includes('JANUARY_UPDATE')")
+      await read("delete document.visibilityState; localStorage.removeItem('mt_cache:calendar')")
+      console.log('PASS calendar: mobile stale cache replaced and foreground checked again')
+    }
     const toolbarBounds = () => read(`(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect()
       const nav = rect('.week-nav'), left = rect('.week-scope').left, right = rect('.week-dates').right

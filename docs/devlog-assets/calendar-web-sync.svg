@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="608" viewBox="0 0 960 608" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<title>番剧周历的跨设备同步与手动刷新额度</title>
+<rect x="1" y="1" width="958" height="606" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<text x="28" y="36" font-size="19" font-weight="700" fill="#282529">番剧周历   /   电脑刷到新番后，手机怎么跟上？</text>
+<text x="28" y="60" font-size="12.5" font-weight="400" fill="#756f73">打开周历或回到前台，手机自动同步服务器的新版。手动刷新超过额度，仍能拿到全站最新周历</text>
+<text x="28" y="96" font-size="14" font-weight="700" fill="#282529">01    换季示例  ·  手机不用再点一次「刷新周历」</text>
+<rect x="28" y="112" width="280" height="62" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="43" y="135" font-size="12.5" font-weight="700" fill="#36566d">10:00   电脑手动刷新</text>
+<text x="43" y="156" font-size="11" font-weight="400" fill="#36566d">电脑上出现 1 月新番</text>
+<rect x="28" y="192" width="280" height="76" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="43" y="215" font-size="12.5" font-weight="700" fill="#36566d">服务器保存新版</text>
+<text x="43" y="236" font-size="11" font-weight="400" fill="#36566d">本次符合条件，服务器从 BGM 取回周历</text>
+<text x="43" y="254" font-size="11" font-weight="400" fill="#36566d">全站共用这份周历和更新时间</text>
+<path d="M168 174v18" stroke="#91adc1" stroke-dasharray="3 3"/>
+<rect x="340" y="112" width="280" height="62" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+<text x="355" y="135" font-size="12.5" font-weight="700" fill="#4a4450">10:30   手机打开周历或回到前台</text>
+<text x="355" y="156" font-size="11" font-weight="400" fill="#4a4450">手机可能先显示原来的 10 月周历</text>
+<rect x="340" y="192" width="280" height="76" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="355" y="215" font-size="12.5" font-weight="700" fill="#36566d">手机向本站核对时间</text>
+<text x="355" y="236" font-size="11" font-weight="400" fill="#36566d">旧版即使还没过期，手机也会检查新版</text>
+<text x="355" y="254" font-size="11" font-weight="400" fill="#36566d">只读服务器已有周历，不请求 BGM</text>
+<path d="M480 174v18" stroke="#91adc1" stroke-dasharray="3 3"/>
+<rect x="652" y="112" width="280" height="62" rx="10" fill="#edf7f1" stroke="#7fad91"/>
+<text x="667" y="135" font-size="12.5" font-weight="700" fill="#316247">手机自动显示 1 月新番</text>
+<text x="667" y="156" font-size="11" font-weight="400" fill="#316247">不用清缓存，也不用手动刷新</text>
+<rect x="652" y="192" width="280" height="76" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="667" y="215" font-size="12.5" font-weight="700" fill="#36566d">服务器按需返回</text>
+<text x="667" y="236" font-size="11" font-weight="400" fill="#36566d">时间不同，直接返回整份新版</text>
+<text x="667" y="254" font-size="11" font-weight="400" fill="#36566d">时间相同，保留当前画面，不再传整份周历</text>
+<path d="M792 174v18" stroke="#91adc1" stroke-dasharray="3 3"/>
+<path d="M308 143h30m-6 -5 6 5-6 5" stroke="#756f73" stroke-width="1.5" fill="none"/>
+<path d="M620 143h30m-6 -5 6 5-6 5" stroke="#756f73" stroke-width="1.5" fill="none"/>
+<text x="28" y="296" font-size="14" font-weight="700" fill="#282529">02    手动刷新  ·  额度只决定是否去 BGM 取新数据</text>
+<rect x="28" y="312" width="438" height="94" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="43" y="335" font-size="12.5" font-weight="700" fill="#36566d">普通用户   /   全站至少间隔 30 分钟</text>
+<text x="43" y="356" font-size="11" font-weight="400" fill="#36566d">滚动 24 小时内，单账号最多 2 次，单 IP 最多 4 次，全站最多 12 次</text>
+<text x="43" y="374" font-size="11" font-weight="400" fill="#36566d">游客受 IP 和全站额度约束，登录后还要看账号额度</text>
+<text x="43" y="392" font-size="11" font-weight="400" fill="#36566d">这样既能发现同季度新增的番剧和封面，也能避免反复请求 BGM</text>
+<rect x="478" y="312" width="454" height="94" rx="10" fill="#f4f2f5" stroke="#c3bcc6"/>
+<text x="493" y="335" font-size="12.5" font-weight="700" fill="#4a4450">管理员   /   至少间隔 5 分钟</text>
+<text x="493" y="356" font-size="11" font-weight="400" fill="#4a4450">管理员不占普通用户额度，换季时可以主动更新</text>
+<text x="493" y="374" font-size="11" font-weight="400" fill="#4a4450">两种间隔都从最近一次上游尝试或成功更新中较晚的时间算起</text>
+<text x="493" y="392" font-size="11" font-weight="400" fill="#4a4450">请求前先记一次，服务器重启也不会清空额度记录</text>
+<rect x="28" y="422" width="292" height="80" rx="10" fill="#edf7f1" stroke="#7fad91"/>
+<text x="43" y="445" font-size="12.5" font-weight="700" fill="#316247">符合条件，更新成功</text>
+<text x="43" y="466" font-size="11" font-weight="400" fill="#316247">服务器保存新版，全站共享</text>
+<text x="43" y="484" font-size="11" font-weight="400" fill="#316247">多人同时刷新时，共用这次请求</text>
+<rect x="334" y="422" width="292" height="80" rx="10" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="349" y="445" font-size="12.5" font-weight="700" fill="#7a6234">冷却中或额度已用完</text>
+<text x="349" y="466" font-size="11" font-weight="400" fill="#7a6234">有缓存就正常同步，不弹限流提示</text>
+<text x="349" y="484" font-size="11" font-weight="400" fill="#7a6234">这次不请求 BGM，也不消耗额度</text>
+<rect x="640" y="422" width="292" height="80" rx="10" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="655" y="445" font-size="12.5" font-weight="700" fill="#96434f">BGM 返回错误</text>
+<text x="655" y="466" font-size="11" font-weight="400" fill="#96434f">保留旧周历，本次显示实际错误</text>
+<text x="655" y="484" font-size="11" font-weight="400" fill="#96434f">失败也计次，不自动重试</text>
+<rect x="28" y="518" width="904" height="72" rx="10" fill="#eef4f8" stroke="#91adc1"/>
+<text x="43" y="541" font-size="12.5" font-weight="700" fill="#36566d">日常使用   /   保留原来的 7 天更新周期</text>
+<text x="43" y="562" font-size="11" font-weight="400" fill="#36566d">服务器周历满 7 天后，下次常规读取可触发更新，仍受冷却保护。仅回到前台不会触发这次更新</text>
+<text x="43" y="580" font-size="11" font-weight="400" fill="#36566d">手机一直停在前台时不会定时轮询。服务器没有任何周历且无法更新时，页面会提示暂时没有可用数据</text>
+</svg>

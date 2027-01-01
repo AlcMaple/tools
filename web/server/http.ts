@@ -213,6 +213,7 @@ export function refreshProxyAfterFailure(): Promise<void> {
 }
 
 export interface FetchJsonOptions {
+  retryTransient?: boolean
   headers?: Record<string, string>
   timeoutMs?: number
   method?: 'GET' | 'POST'
@@ -251,7 +252,7 @@ export async function fetchJson<T = unknown>(url: string, opts: FetchJsonOptions
   try {
     return await run()
   } catch (err) {
-    if (isTransient(err)) {
+    if (opts.retryTransient !== false && isTransient(err)) {
       await refreshProxyAfterFailure()
       return run() // 单次瞬时重试；重新对齐不另加一轮
     }

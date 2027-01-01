@@ -1,6 +1,6 @@
 import { bgmDisplayPath } from '../shared/cover-image'
 import { fetchApi, readApi, RequestTransportError } from './request'
-import { cacheGet, cacheSet } from './dataCache'
+import { cachePeek, cacheSet } from './dataCache'
 import type { DownloadPanelData, DownloadResults, DownloadSource, ManualDownloads } from '../shared/catalog-downloads'
 import type { SharedAnime, SharedAnimeFields } from '../shared/shared-anime'
 import type { AnimeOrder } from '../shared/anime-order'
@@ -206,31 +206,47 @@ export async function fetchCatalog(params: { q: string; locate?: string; year: n
   }, 12_000)
 }
 
-let calendarInflight: Promise<CalendarResult> | null = null
+export const CALENDAR_TTL = 7 * 24 * 60 * 60_000
+type CalendarMode = 'open' | 'snapshot' | 'force'
+const pendingCalendars = new Map<string, Promise<CalendarResult>>()
 
-export async function fetchCalendar(force = false): Promise<CalendarResult> {
-  if (!force && calendarInflight) return calendarInflight
-  const run = fetch(`/api/calendar${force ? '?force=1' : ''}`, force ? { cache: 'no-store' } : undefined)
-    .then(async (res) => {
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string }
-        throw new Error(body.error || `HTTP ${res.status}`)
-      }
-      return res.json() as Promise<CalendarResult>
-    })
-  if (force) return run
-  calendarInflight = run.finally(() => {
-    if (calendarInflight === run) calendarInflight = null
-  })
-  return calendarInflight
+let prefetchedCalendar: Promise<CalendarResult> | undefined
+
+export function fetchCalendar(mode: CalendarMode, current?: CalendarResult): Promise<CalendarResult> {
+  if (mode === 'open' && prefetchedCalendar) {
+    const initial = prefetchedCalendar
+    prefetchedCalendar = undefined
+    if (!current) return initial
+  }
+  const params = new URLSearchParams()
+  if (mode === 'force') params.set('force', '1')
+  else if (mode === 'snapshot' || (current && Date.now() - current.updatedAt < CALENDAR_TTL)) params.set('snapshot', '1')
+  if (current) params.set('since', String(current.updatedAt))
+  const url = '/api/calendar' + (params.size ? '?' + params : '')
+  const pending = pendingCalendars.get(url)
+  if (pending) return pending
+  const run = fetch(url, { cache: 'no-store' }).then(async res => {
+    if (res.status === 204 && current) return current
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string }
+      throw new Error(body.error || `HTTP ${res.status}`)
+    }
+    const result = await res.json() as CalendarResult
+    const saved = cachePeek<CalendarResult>('calendar')
+    if (saved && saved.updatedAt > result.updatedAt) return saved
+    if (current && current.updatedAt > result.updatedAt) return current
+    cacheSet('calendar', result)
+    return result
+  }).finally(() => pendingCalendars.delete(url))
+  pendingCalendars.set(url, run)
+  return run
 }
 
-const CALENDAR_PREFETCH_TTL = 7 * 24 * 60 * 60_000
-
 export function prefetchCalendar(): void {
-  const cached = cacheGet<CalendarResult>('calendar', CALENDAR_PREFETCH_TTL)
-  if (cached && Date.now() - cached.updatedAt < CALENDAR_PREFETCH_TTL) return
-  void fetchCalendar(false).then((result) => cacheSet('calendar', result), () => undefined)
+  if (cachePeek<CalendarResult>('calendar')) return
+  prefetchedCalendar = fetchCalendar('open')
+  // 首屏挂载后接管同一次失败，避免预取失败又立即重发
+  void prefetchedCalendar.catch(() => undefined)
 }
 
 export interface SeasonSummary {

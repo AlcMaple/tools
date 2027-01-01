@@ -2,7 +2,7 @@ import { CoverImage } from './CoverImage'
 import { CatalogCover } from './CatalogCover'
 import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarItem, CalendarResult, SourceBinding, SourceId, Track, WatchMode } from './api'
-import { SOURCES, coverImageProps, fetchCalendar, sourceById } from './api'
+import { CALENDAR_TTL, SOURCES, coverImageProps, fetchCalendar, sourceById } from './api'
 import { useAuth } from './auth'
 const ExternalWatchEditButton = lazy(async () => ({ default: (await import('./CatalogExternalWatch')).ExternalWatchEditButton }))
 import { openFindAnime, requestAnimeWatch } from './findAnimeEvents'
@@ -11,7 +11,7 @@ import { watchEp } from './tracks/common'
 import { useSourceWatch } from './tracks/useSourceWatch'
 import { useTrackToggle } from './useTrackToggle'
 import { navigate } from './router'
-import { cacheGet, cacheSet } from './dataCache'
+import { cachePeek } from './dataCache'
 import { Ic, Spinner } from './SketchIcon'
 import { CatalogDownloadButton } from './CatalogDialog'
 import { calendarWeek, arrangeWeek, type Airing } from './calendarWeek'
@@ -20,9 +20,6 @@ import { SketchSheet } from './SketchSheet'
 import { LegacyCalendarRig, useSpriteStyle } from './sprites'
 
 // 与服务端使用相同有效期；本地命中还须检查原始更新时间，避免两层缓存叠加
-const CALENDAR_CACHE_KEY = 'calendar'
-const CALENDAR_TTL = 7 * 24 * 60 * 60_000
-
 type CalendarLayout = 'horizontal' | 'vertical'
 
 const CALENDAR_LAYOUT_KEY = 'calendar-layout'
@@ -298,7 +295,10 @@ function useSketchbook(todayId: number, ready: boolean) {
 }
 
 export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.Element {
-  const [result, setResult] = useState<CalendarResult | null>(null)
+  const [result, setResult] = useState(() => cachePeek<CalendarResult>('calendar'))
+  const current = useRef(result)
+  const manual = useRef(false)
+  const generation = useRef(0)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -357,30 +357,39 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
       // 存储不可用时不影响本次切换。
     }
   }, [desktopLayout])
-  const load = (force = false): void => {
-    if (force) setRefreshing(true)
-    else if (!result) setLoading(true)
+  const load = (mode: 'open' | 'snapshot' | 'force'): void => {
+    if (manual.current || (mode === 'snapshot' && !current.current)) return
+    const id = ++generation.current
+    manual.current = mode === 'force'
+    setRefreshing(manual.current)
     setError(null)
-    fetchCalendar(force)
-      .then((r) => {
-        setResult(r)
-        cacheSet(CALENDAR_CACHE_KEY, r)
+    fetchCalendar(mode, current.current)
+      .then(next => {
+        if (generation.current !== id) return
+        current.current = next
+        setResult(next)
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => {
+        if (generation.current === id) setError(e.message)
+      })
       .finally(() => {
+        if (generation.current !== id) return
+        manual.current = false
         setLoading(false)
         setRefreshing(false)
       })
   }
 
   useEffect(() => {
-    const cached = cacheGet<CalendarResult>(CALENDAR_CACHE_KEY, CALENDAR_TTL)
-    if (cached && Date.now() - cached.updatedAt < CALENDAR_TTL) {
-      setResult(cached)
-      setLoading(false)
-      return
+    load('open')
+    const resume = () => {
+      if (document.visibilityState === 'visible') load('snapshot')
     }
-    load()
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      generation.current++
+      document.removeEventListener('visibilitychange', resume)
+    }
   }, [])
 
   const [query, setQuery] = useState('')
@@ -525,7 +534,7 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
               </button>
             ))}
           </div>}
-          <button onClick={() => load(true)} disabled={refreshing} aria-label="刷新周历">
+          <button onClick={() => load('force')} disabled={refreshing} aria-label="刷新周历">
             <Ic name="refresh" cls={refreshing ? 'ic animate-spin' : 'ic'} />
           </button>
         </div>
@@ -621,7 +630,7 @@ export function CalendarPage({ onBackToTop }: { onBackToTop: () => void }): JSX.
         <div className="page-state">
           <Ic name="alert" cls="ic" />
           <p className="small">周历加载失败：{error}</p>
-          <button className="btn btn-sm" type="button" onClick={() => load(true)}>
+          <button className="btn btn-sm" type="button" onClick={() => load('force')}>
             重试
           </button>
         </div>

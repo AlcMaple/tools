@@ -51,7 +51,24 @@ try {
   data[2].items[0].id = 103
   data[2].items[0].name_cn = '周三长番名'.repeat(12)
   data[2].items[0].weekly = { start: Date.parse('2020-01-01T12:55:00Z') }
-  writeFileSync(join(process.cwd(), 'data/calendar-cache.json'), JSON.stringify({ at: Date.now(), data }))
+  const file = join(process.cwd(), 'data/calendar-cache.json')
+  const get = (query: string) => fixture.originalFetch(fixture.origin + '/api/calendar?' + query)
+  const at = Date.now()
+  const expired = at - 8 * 86400_000
+  writeFileSync(file, JSON.stringify({ at: expired, data }))
+  const check = await get('snapshot=1&since=' + expired)
+  assert.equal(check.status, 204)
+  assert.equal(check.headers.get('cache-control'), 'no-store')
+  const changed = structuredClone(data)
+  changed[0].items[0].cover = '/new-cover.jpg'
+  writeFileSync(file, JSON.stringify({ at: at - 600_000, data: changed }))
+  const updated = await get('snapshot=1&since=' + expired)
+  assert.equal((await updated.json()).data[0].items[0].cover, '/new-cover.jpg')
+  writeFileSync(file, JSON.stringify({ at, data }))
+  assert.equal((await get('force=1&since=' + expired)).status, 200)
+  assert.equal((await get('force=1&since=' + at)).status, 204)
+  assert.equal(fixture.metrics.externalRequests, 0)
+  console.log('PASS calendar: expired snapshot, changed cover, manual cooldown, zero external requests')
   // 登录用例只验证追番筛选，补全夹具字段避免触发追番页的在线资料回填
   fixture.db.prepare(`UPDATE tracks SET cover='/fixture.jpg', bgm_tags='["测试"]', aliases='["fixture"]',
     air_date='2020-01-01', score=8 WHERE user_id=?`).run(fixture.alice)
@@ -69,6 +86,67 @@ try {
   }).finally(() => clearTimeout(timer))
   assert.equal(code, 0, 'CALENDAR_TODAY_BROWSER_EXIT: ' + code)
   assert.match(output, /CALENDAR_TODAY_CASES_COMPLETE=4/, 'all four viewport/layout cases must complete')
+  const clock = Date.now
+  const blockedFetch = globalThis.fetch
+  const upstream: string[] = []
+  try {
+    globalThis.fetch = async input => {
+      upstream.push(String(input))
+      return Response.json([])
+    }
+    const login = await fixture.originalFetch(fixture.origin + '/__agent-test/login/alice', { redirect: 'manual' })
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]
+    const manual = async (minutes: number, ip: number, expected: number, signed = false) => {
+      Date.now = () => at + minutes * 60_000
+      const response = await fixture.originalFetch(fixture.origin + '/api/calendar?force=1&since=' + expired, {
+        headers: { 'x-real-ip': '192.0.2.' + ip, ...(signed ? { cookie } : {}) },
+      })
+      assert.equal(response.status, 200)
+      const result = await response.json()
+      assert.equal(result.updatedAt, at)
+      assert.equal(result.data[0].items[0].id, data[0].items[0].id)
+      assert.equal(upstream.length, expected, 'minute ' + minutes)
+    }
+    await manual(29, 1, 0)
+    await manual(30, 1, 1, true)
+    await manual(59, 2, 1)
+    await manual(60, 2, 2, true)
+    await manual(90, 3, 2, true)
+    for (let i = 0; i < 4; i++) await manual(90 + i * 30, 4, 3 + i)
+    await manual(210, 4, 6)
+    for (let i = 0; i < 6; i++) await manual(210 + i * 30, 5 + i, 7 + i)
+    await manual(390, 11, 12)
+    fixture.db.prepare('UPDATE users SET admin_granted=1 WHERE id=?').run(fixture.alice)
+    await manual(390, 1, 13, true)
+    await manual(394, 1, 13, true)
+    await manual(395, 1, 14, true)
+    await manual(1469, 11, 14)
+    await manual(1470, 11, 15)
+    Date.now = () => at + 7 * 86400_000
+    await get('snapshot=1&since=' + expired)
+    assert.equal(upstream.length, 15)
+    await get('')
+    await get('')
+    assert.equal(upstream.length, 16)
+    Date.now = () => at + 7 * 86400_000 + 30 * 60_000
+    globalThis.fetch = async input => {
+      upstream.push(String(input))
+      return Response.json({}, { status: 429 })
+    }
+    const failed = await get('force=1&since=' + expired)
+    assert.equal(failed.status, 502)
+    assert.match((await failed.json()).error, /429/)
+    const synced = await get('force=1&since=' + expired)
+    assert.equal(synced.status, 200)
+    assert.equal((await synced.json()).updatedAt, at)
+    assert.equal((await get('force=1&since=' + at)).status, 204)
+    assert.equal(upstream.length, 17)
+    assert(upstream.every(url => url === 'https://api.bgm.tv/calendar'))
+    console.log('PASS calendar: rolling account/IP/global quotas, admin cooldown, seven-day expiry, fallback')
+  } finally {
+    Date.now = clock
+    globalThis.fetch = blockedFetch
+  }
   assert.equal(fixture.metrics.modelCalls, 0)
   assert.equal(fixture.metrics.externalRequests, 0)
   console.log('PASS calendar today: 7 synthetic days, 0 model calls, 0 external fetches')

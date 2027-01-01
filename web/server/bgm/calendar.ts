@@ -5,6 +5,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from '../data-dir'
 import { fetchJson } from '../http'
+import { reserveCalendarRequest, type CalendarRequester } from './calendar-quota'
 import { applySchedule } from './schedule'
 import { recordSeason, seasonKeyOf } from './calendar-history'
 import { getBgmCover } from './cover-proxy'
@@ -102,9 +103,6 @@ let cache: CacheEntry | null = null
 
 // 缓存落盘 —— 内存缓存跟进程同生死，而重启是家常便饭（每次上线都得重启一次），
 // 于是「7 天 TTL」实际是「7 天或到下次重启为止」，等于没有。落盘后重启也还在。
-//
-// 写不进去就静默退回纯内存（serverless 只读盘 / 权限不对）—— 那边本来就有 HTTP
-// 边缘缓存兜底（见 index.ts 的 Cache-Control），不该为此让整个周历接口挂掉。
 const CACHE_FILE = join(dataDir, 'calendar-cache.json')
 
 function readDisk(): CacheEntry | null {
@@ -155,8 +153,13 @@ export function calendarOperations() {
   }
 }
 
-export async function getCalendar(force = false, source: CalendarRun['source'] = 'calendar'): Promise<CalendarResult> {
-  // 进程刚起来时内存是空的 —— 先看盘上有没有，有就不用打扰 BGM
+// 回到前台时即使周历已过期也只读本地快照
+export function cachedCalendar(): CalendarResult | null {
+  const entry = cache ?? readDisk()
+  return entry ? { data: entry.data, updatedAt: entry.at, scheduleWarning: entry.scheduleWarning, fromCache: true } : null
+}
+
+export async function getCalendar(requester?: CalendarRequester, source: CalendarRun['source'] = 'calendar'): Promise<CalendarResult> {
   if (!cache) {
     cache = readDisk()
     // 接入往期功能之前就已落盘的周历，也补进它所属季度的快照。放在这里而不是 readDisk：
@@ -164,11 +167,17 @@ export async function getCalendar(force = false, source: CalendarRun['source'] =
     if (cache) recordSeason(cache.data, cache.at)
   }
 
+  const force = !!requester
   if (!force && cache && Date.now() - cache.at < TTL_MS) {
     return { data: cache.data, updatedAt: cache.at, scheduleWarning: cache.scheduleWarning, fromCache: true }
   }
   if (!refresh) {
     const at = Date.now()
+    if (!reserveCalendarRequest(requester, cache?.at ?? 0, at)) {
+      const saved = cachedCalendar()
+      if (saved) return saved
+      throw new Error('周历暂时没有可用数据')
+    }
     const previous = cache && new Set(cache.data.flatMap(day=>day.items.map(item=>item.id)))
     const trigger = force ? 'force' : cache ? 'expired' : 'empty'
     function record(result: CalendarRun['result'], count: number | null, reason: CalendarRun['reason'] = null) {
@@ -220,7 +229,7 @@ async function warmCalendarCovers(days: CalendarWeekday[]): Promise<void> {
 }
 
 async function refreshCalendar(): Promise<CalendarResult> {
-  const raw = await fetchJson(CALENDAR_URL, { headers: BGM_HEADERS, timeoutMs: 10000 })
+  const raw = await fetchJson(CALENDAR_URL, { headers: BGM_HEADERS, timeoutMs: 10000, retryTransient: false })
   const data = parseCalendar(raw)
   if (data.length > 0) {
     const at = Date.now()
@@ -257,7 +266,7 @@ async function refreshCalendar(): Promise<CalendarResult> {
  * 若缓存过期，getCalendar 自己按既有规则刷新 / 回退。
  */
 export async function getCalendarMetadata(): Promise<Map<number, CalendarMetadata>> {
-  const result = await getCalendar(false, 'tracks')
+  const result = await getCalendar(undefined, 'tracks')
   const map = new Map<number, CalendarMetadata>()
   for (const day of result.data) {
     for (const item of day.items) {

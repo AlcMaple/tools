@@ -25,6 +25,13 @@ db.pragma('foreign_keys = ON')
 //   security_answer_hash  密保答案同样走 scrypt,**绝不存明文**:答案多是真实个人信息且会跨站复用
 //                         DB 一泄露就是直接接管账号
 db.exec(`
+  CREATE TABLE IF NOT EXISTS calendar_requests (
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    uid INTEGER,
+    ip TEXT
+  );
+
   CREATE TABLE IF NOT EXISTS users (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     username             TEXT NOT NULL UNIQUE COLLATE NOCASE,
