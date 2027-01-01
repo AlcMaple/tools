@@ -126,7 +126,17 @@ export function downloadKeywords(values: readonly string[]): string[] | string {
 }
 
 export function infoHash(value: string): string {
-  if (!/^magnet:\?/i.test(value) || value.length > 16384) return ''
+  return value.length > 16384 ? '' : magnetHash(value)
+}
+
+export function magnetForCopy(value: string): string {
+  // 发布源校验后还会追加 Tracker，复制时整串可能已经超过录入上限
+  const hash = magnetHash(value)
+  return hash.length === 40 ? `magnet:?xt=urn:btih:${hash}` : value
+}
+
+function magnetHash(value: string): string {
+  if (!/^magnet:\?/i.test(value)) return ''
   const topics = new URLSearchParams(value.slice(8)).getAll('xt')
   const xt = topics.find(v => /^urn:btih:(?:[a-f\d]{40}|[a-z2-7]{32})$/i.test(v))
   if (!xt) return topics.find(v => /^urn:btmh:1220[a-f\d]{64}$/i.test(v))?.slice(9).toLowerCase() ?? ''

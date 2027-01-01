@@ -63,7 +63,7 @@ const magnet = (hash: string): string => `magnet:?xt=urn:btih:${hash}`
 const row = (n: number, title: string, id?: number) => ({ provider: 'dmhy', providerId: String(n), title, subjectId: id, type: '动画', magnet: magnet(n.toString(16).padStart(40, '0')), href: `https://example.org/release/${n}` })
 const bundle = { ...row(1, '[字幕组] 银河之旅 [01-03 Fin]', 7101), magnet: magnet('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') }
 const releases = [
-  bundle, { ...bundle, magnet: magnet('0'.repeat(40)), provider: 'moe' }, row(2, '[字幕组] 银河之旅 [02][简日]', 7101),
+  { ...bundle, tracker: '&tr=https://example.org/announce'.repeat(700) }, { ...bundle, magnet: magnet('0'.repeat(40)), provider: 'moe' }, row(2, '[字幕组] 银河之旅 [02][简日]', 7101),
   row(3, '[字幕组] 银河之旅 [01-02 Fin]', 7101), row(4, '银河之旅 TV + 剧场版 + 漫画', 7101),
 ]
 const wrongMovie = row(47, '[发布组][名侦探柯南M16][第十一名前锋 特典][720P]')
@@ -256,7 +256,7 @@ if (process.argv.includes('--serve')) {
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '')
     await season.getByRole('button', { name: '复制磁力', exact: true }).click()
     await season.getByRole('button', { name: '已复制磁力', exact: true }).waitFor()
-    assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^magnet:\?xt=urn:btih:/)
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), magnet('0'.repeat(40)))
     console.log('PASS magnets are copied only on click and have no client-launch link')
     const file = dialog.getByRole('link', { name: '下载文件' })
     if (process.env.DOWNLOAD_SCREENSHOT_DIR) await dialog.screenshot({ path: join(process.env.DOWNLOAD_SCREENSHOT_DIR, 'downloads-desktop.png') })

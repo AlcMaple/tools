@@ -1,7 +1,7 @@
 import { ask } from './ConfirmAction'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { cloudDownload, cloudDownloadKey, completeEpisodeFiles, coverageLabel, DOWNLOAD_KINDS, downloadKeywords, episodeDownloadResolver, infoHash,
-  MAX_DOWNLOAD_EPISODES, type DownloadGroup, type DownloadLink, type DownloadPanelData, type DownloadResults, type DownloadSearch, type ManualDownloads, type Release } from '../shared/catalog-downloads'
+  magnetForCopy, MAX_DOWNLOAD_EPISODES, type DownloadGroup, type DownloadLink, type DownloadPanelData, type DownloadResults, type DownloadSearch, type ManualDownloads, type Release } from '../shared/catalog-downloads'
 import { DownloadConflict, fetchDownloadReleases, fetchManualDownloads, saveManualDownloads } from './api'
 import { EpisodeLinksEditor } from './CatalogEpisodeDownloads'
 import { useDownloadDraft, type DownloadExit } from './DownloadExit'
@@ -36,6 +36,7 @@ function DownloadRow({ release, onEdit, subjectTitle, scope, original, onOrigina
   const tag = release.group === 'mixed' ? '多季或含附加内容' : release.group === 'other' ? '' : coverageLabel(release)
   const metadata = [tag, ...release.sources.map(s => SOURCES[s] ?? s), release.quality, release.nameMatch ? '按片名匹配' : ''].filter(Boolean)
   const copyLabel = release.kind === 'magnet' ? '磁力' : '直链'
+  const copyValue = useMemo(() => release.kind === 'magnet' ? magnetForCopy(release.url) : release.url, [release.kind, release.url])
   const official = !!(subjectTitle && scope && release.kind === 'page' && release.first)
   const sourceId = official ? new URL(release.url).searchParams.get('v') : null
   const filename = official ? original : subjectTitle && release.kind === 'file' && release.group === 'episode' ? directName(release.url) : ''
@@ -58,13 +59,13 @@ function DownloadRow({ release, onEdit, subjectTitle, scope, original, onOrigina
       {subjectTitle && release.kind === 'file' && release.group === 'episode' && release.first && <NamedDownload key={release.url} files={[namedFile(subjectTitle, release.first, release.url, release.quality)]} />}
       {!official && release.kind !== 'magnet' && release.kind !== 'cloud' && <a className="btn btn-sm" href={release.url} target="_blank" rel="noopener noreferrer" download={release.kind === 'file' || release.kind === 'torrent' || undefined}>{ACTION[release.kind]}</a>}
       {release.kind !== 'page' && release.kind !== 'cloud' && <button className="btn btn-ghost btn-sm download-copy" type="button" onClick={() => {
-        void (async () => { try { await navigator.clipboard.writeText(release.url); setCopy('ok') } catch { setCopy('manual') } })()
+        void (async () => { try { await navigator.clipboard.writeText(copyValue); setCopy('ok') } catch { setCopy('manual') } })()
       }}>{copy === 'ok' ? '已复制' : '复制'}{copyLabel}</button>}
       {release.torrentUrl && <a className="download-text" href={release.torrentUrl} target="_blank" rel="noopener noreferrer" download>下载种子</a>}
       {release.pageUrl && (release.kind !== 'page' || release.pageUrl !== release.url) && <a className="download-text" href={release.pageUrl} target="_blank" rel="noopener noreferrer">发布页</a>}
       {onEdit && <button className="download-text" type="button" onClick={onEdit}>编辑链接</button>}
     </div>
-    {copy === 'manual' && <label className="field"><span className="field-label">手动复制{copyLabel}</span><span className="field-row"><input ref={field} value={release.url} readOnly /></span></label>}
+    {copy === 'manual' && <label className="field"><span className="field-label">手动复制{copyLabel}</span><span className="field-row"><input ref={field} value={copyValue} readOnly /></span></label>}
   </li>
 }
 
