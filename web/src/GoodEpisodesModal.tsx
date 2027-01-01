@@ -133,6 +133,7 @@ export function GoodEpisodesModal({
   const marked = useMemo(() => new Set(episodes), [episodes])
   const [draftNotes, setDraftNotes] = useState<Record<number, string>>(notes)
   const latest = useRef(t)
+  const editing = useRef<HTMLTextAreaElement | null>(null)
   const pendingNotes = useRef(new Map<number, { text: string; timer: number }>())
   useLayoutEffect(() => { latest.current = t }, [t])
 
@@ -154,6 +155,12 @@ export function GoodEpisodesModal({
       }
       if (next === notes) next = { ...notes }
       next[n] = draft.text
+    }
+    // 自动保存会去掉末尾换行，继续写下一段时要保留光标处的空行
+    const field = editing.current
+    if (field?.isConnected) {
+      const n = Number(field.dataset.episode)
+      if (marked.has(n) && field.value.trim() === (next[n] ?? '')) next = { ...next, [n]: field.value }
     }
     setDraftNotes(next)
   }, [episodes, marked, notes, takeNoteDraft])
@@ -257,6 +264,35 @@ export function GoodEpisodesModal({
 
   const title = t.titleCn || t.title
   const syncLabel = syncIssue?.uncertain ? '待确认' : '未保存'
+  const saveState = (<span className="ge-save-state" role="status">{saving ? '正在保存…' : syncIssue ? (
+                <button type="button" className="ge-save-issue" aria-label={`${syncLabel}，${syncIssue.reason}`}
+                  onClick={() => toast(syncIssue.reason, { err: !syncIssue.uncertain })}>
+                  {syncLabel}
+                </button>
+              ) : ''}</span>)
+  const [expanded, setExpanded] = useState<number | null>(null)
+  const writer = useRef<HTMLDialogElement>(null)
+  const active = expanded !== null && marked.has(expanded) ? expanded : null
+  useLayoutEffect(() => {
+    if (active === null) {
+      setExpanded(null)
+      return
+    }
+    const dialog = writer.current!
+    dialog.showModal()
+    dialog.querySelector('textarea')?.focus()
+    return () => dialog.close()
+  }, [active])
+  const noteField = (n: number, large = false) => (
+    <textarea rows={2} className={`${large ? 'ge-writing' : 'ge-row-note'} custom-scrollbar`} data-episode={n}
+      aria-label={`第 ${n} 集备注`} onFocus={e => { editing.current = e.currentTarget }} value={draftNotes[n] ?? ''}
+      placeholder="这集哪里戳中你了…" maxLength={GOOD_EPISODE_NOTE_MAX_LENGTH}
+      onChange={e => scheduleNote(n, e.target.value)} onBlur={() => { editing.current = null; flushNote(n) }} />
+  )
+  const finishWriting = () => {
+    if (active !== null) flushNote(active)
+    setExpanded(null)
+  }
   const removalLabel = removal?.kind === 'single'
     ? (specialAt(layout, removal.position) ? episodeLabel(layout, removal.position) : `第 ${removal.position} 集`)
     : ''
@@ -279,12 +315,7 @@ export function GoodEpisodesModal({
             <h3 className="dlg-title ge-title">
               <Ic name="star" cls="ic ic-sm ge-star" />
               鉴赏神回
-              <span className="ge-save-state" role="status">{saving ? '正在保存…' : syncIssue ? (
-                <button type="button" className="ge-save-issue" aria-label={`${syncLabel}，${syncIssue.reason}`}
-                  onClick={() => toast(syncIssue.reason, { err: !syncIssue.uncertain })}>
-                  {syncLabel}
-                </button>
-              ) : ''}</span>
+              {saveState}
             </h3>
             <p className="dlg-sub">
               『{title}』
@@ -330,12 +361,9 @@ export function GoodEpisodesModal({
                       <Ic name="star" cls="ic ic-sm" />
                       {specialAt(layout, n) ? episodeLabel(layout, n) : n}
                     </button>
-                    <input className="ge-row-note" value={draftNotes[n] ?? ''}
-                      placeholder="这集哪里戳中你了…" maxLength={GOOD_EPISODE_NOTE_MAX_LENGTH}
-                      onChange={e => scheduleNote(n, e.target.value)} onBlur={() => flushNote(n)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur()
-                      }} />
+                    {noteField(n)}
+                    <button type="button" className="ge-action ge-expand" aria-label={`展开第 ${n} 集备注`}
+                      onClick={() => setExpanded(n)}>展开</button>
                     </div>
                     <EpisodeTimes times={t.goodEpisodeTimes?.[n]} save={(from, to) => submit({ kind: 'time', episode: n, from, to })} />
                   </div>
@@ -385,6 +413,19 @@ export function GoodEpisodesModal({
             </button>
           </div>
         </div>
+        {active !== null && <dialog ref={writer} className="dlg ge-writer" aria-label="编辑神回备注"
+          onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); finishWriting() }}>
+          <span className="tape tl gold" />
+          <h3 className="dlg-title ge-title"><Ic name="star" cls="ic ic-sm ge-star" />
+            {specialAt(layout, active) ? episodeLabel(layout, active) : `第 ${active} 集`}备注{saveState}
+          </h3>
+          <p className="dlg-sub">『{title}』</p>
+          {noteField(active, true)}
+          <div className="ge-writing-actions">
+            <span>{draftNotes[active]?.length ?? 0} / {GOOD_EPISODE_NOTE_MAX_LENGTH}</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={finishWriting}>完成</button>
+          </div>
+        </dialog>}
         {removal && <ActionDialog
           title={removal.kind === 'all' ? '撕掉全部神回标记？' : `取消 ${removalLabel} 的点亮？`}
           message={removal.kind === 'all' ? `这部作品已标记的 ${episodes.length} 集及其备注和时间段会一起清空`

@@ -59,7 +59,7 @@ function EpisodeTip({ id, preview, chapter, status, note, marked, onMark, onEnte
     <div ref={tip} className="ge-tip" id={id} role="group" aria-label={`${chapter.label} 章节资料`} data-above={pos?.above}
       style={{ left: pos?.left, top: pos?.top, visibility: pos ? undefined : 'hidden', '--tip-x': `${pos?.nub ?? 15}px` } as CSSProperties}
       onPointerEnter={onEnter} onPointerLeave={onLeave}>
-      <div id={`${id}-description`}>
+      <div id={`${id}-description`} className="ge-tip-content custom-scrollbar">
         <EpisodeChapterContent chapter={chapter} status={status} note={note} />
       </div>
       <EpisodeMarkAction marked={marked} onClick={onMark} />
@@ -111,13 +111,17 @@ export function EpisodeGrid({ chapters, status, marked, notes, onToggle, onInspe
     }
     window.addEventListener('pointermove', remember, true)
     window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('scroll', close, true)
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Element && event.target.closest('.ge-tip')?.id === tipId) return
+      close()
+    }
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', close)
     return () => {
       dismissTip.current = null
       window.removeEventListener('pointermove', remember, true)
       window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', close)
     }
   }, [preview, dismissTip])

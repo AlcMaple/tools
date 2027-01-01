@@ -3250,8 +3250,12 @@ body[data-auth='out'] .track-btn { display: none; }
 .ge-tip dt, .ge-panel dt { color: var(--ink-sub); }
 .ge-tip dd, .ge-panel dd { margin: 0; font-variant-numeric: tabular-nums; }
 .ge-tip p, .ge-panel p { margin: 0; padding: 7px 11px; color: var(--ink-sub); }
-.ge-tip-note { border-top: 1px dashed var(--line); }
-.ge-tip-note b { margin-right: 8px; }
+.ge-tip-note { white-space: pre-wrap; overflow-wrap: anywhere; border-top: 1px dashed var(--line); }
+.ge-panel .ge-tip-note b { margin-right: 8px; }
+.ge-tip .ge-tip-note b { display: block; margin-bottom: 4px; }
+.ge-tip:has(.ge-tip-note) { max-width: none; width: min(380px, calc(100vw - 16px)); }
+.ge-tip-content { max-height: min(400px, calc(50vh - 82px)); overflow-y: auto; overscroll-behavior: contain; border-radius: 6px 6px 0 0; }
+.ge-tip .ge-tip-note { font-size: 13px; line-height: 1.75; }
 
 .ge-empty {
   flex: 1;
@@ -3269,7 +3273,7 @@ body[data-auth='out'] .track-btn { display: none; }
 
 /* 只看鉴赏神回：逐行列表，星号按钮取消标记，备注输入框常驻行内、失焦即存 —— 不用悬浮气泡。 */
 .ge-list { display: flex; flex-direction: column; gap: 8px; }
-.ge-row { display: flex; align-items: center; gap: 8px; }
+.ge-row { display: flex; align-items: flex-start; gap: 8px; }
 .ge-row-ep {
   display: inline-flex;
   align-items: center;
@@ -3294,14 +3298,59 @@ body[data-auth='out'] .track-btn { display: none; }
 .ge-row-note {
   flex: 1;
   min-width: 0;
-  height: 34px;
-  padding: 0 10px;
+  field-sizing: content;
+  min-height: 42px;
+  max-height: 110px;
+  resize: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 7px 10px;
   border: 1px solid var(--field-line);
   border-radius: 8px;
   background: var(--field-bg);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
+  line-height: 1.65;
   color: var(--ink);
+}
+@supports not (field-sizing: content) {
+  .ge-row-note:focus, .ge-row-note:not(:placeholder-shown) { height: 100px; }
+}
+.ge-expand { flex: none; min-height: 42px; }
+.ge-dlg:has(.ge-writer[open]) { visibility: hidden; }
+.ge-writer[open] {
+  visibility: visible;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(820px, calc(100% - 24px));
+  height: min(720px, 84dvh);
+  max-height: none;
+  padding: 28px 32px 20px;
+  color: var(--ink);
+}
+.ge-writer::backdrop { background: transparent; }
+.ge-writer .dlg-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ge-writing {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  margin: 16px 0;
+  padding: 0 6px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: repeating-linear-gradient(transparent 0 31px, var(--line) 31px 32px) local;
+  color: var(--ink);
+  font: 15px/32px var(--font-body);
+  overflow-wrap: anywhere;
+}
+.ge-writing-actions { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ink-sub); }
+@media (max-width: 600px), (max-height: 520px) {
+  .ge-writer[open] { height: calc(100dvh - 16px); width: calc(100% - 16px); padding: 18px 14px 12px; }
+  .ge-writing { margin: 8px 0; font-size: 16px; }
 }
 .ge-row-note::placeholder { color: var(--ink-faint); }
 .ge-row-note:focus-visible { outline: 2px dashed var(--gold); outline-offset: 1px; }

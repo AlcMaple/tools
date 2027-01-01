@@ -53,8 +53,8 @@ async function main() {
     !document.querySelector('.ge-save-state')?.textContent.includes('正在保存'), reads)
   const draftNote = (episode, text, unmark = false) => read((n, value, remove) => {
     const row = [...document.querySelectorAll('.ge-row')].find(el => Number(el.querySelector('button').textContent) === n)
-    const input = row.querySelector('input')
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
+    const input = row.querySelector('textarea')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
     if (remove) row.querySelector('button').click()
   }, episode, text, unmark)
@@ -211,18 +211,77 @@ async function main() {
   assert.deepEqual((await saved()).goodEpisodeTimes, { 2: [[1085, 1242]] })
   console.log('PASS 滚轮新增两段、修改起点、删除单段，服务端回读保留另一段')
   before = await counts()
-  await draftNote(2, '  本地备注  ')
+  const longNote = '怎么说呢，感动到我了，隐瞒自己无法使用能力害怕自己帮不上忙但是还是努力帮忙结果拿了mvp，还被人发现自己用不了能力了。还想再看一次！\n尤其是最后那一幕。\n\n最打动我的是那段犹豫。明明很担心自己会拖后腿，看到同伴需要帮助的时候，还是第一时间冲了上去。\n\n下次重看，想再留意一下大家发现真相时的表情。'
+  await draftNote(2, `  ${longNote}  `)
   await read(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
   await settle(before, 1)
-  assert.deepEqual((await saved()).goodEpisodeNotes, { 2: '本地备注', 4: '来自另一页' })
+  assert.deepEqual((await saved()).goodEpisodeNotes, { 2: longNote, 4: '来自另一页' })
   console.log('PASS 关闭弹窗仍保存当前集备注，保留另一集备注')
 
   await open()
   before = await counts()
   const markEdits = () => read(() => window.__highlightFixture.edits.filter(edit => edit.kind === 'set-mark').length)
   const beforeEdits = await markEdits()
+  await read(() => document.querySelector('.ge-ep[data-position="2"]').dispatchEvent(
+    new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
+  await wait(() => !!document.querySelector('.ge-tip-note'))
+  assert(await read(text => {
+    const note = document.querySelector('.ge-tip-note')
+    return note.innerText.endsWith(text) && getComputedStyle(note).whiteSpace === 'pre-wrap'
+  }, longNote))
+  if (process.env.GE_PREVIEW_DIR) {
+    await win.webContents.capturePage()
+    await delay(500)
+    await win.webContents.capturePage()
+    await delay(150)
+    const rect = await read(() => {
+      const r = document.querySelector('.ge-tip').getBoundingClientRect()
+      return { x: Math.floor(r.x)-14, y: Math.floor(r.y)-45, width: Math.ceil(r.width)+28, height: Math.ceil(r.height)+60 }
+    })
+    const image = await win.webContents.capturePage(rect)
+    require('node:fs').writeFileSync(process.env.GE_PREVIEW_DIR + '/tip.png', image.toPNG())
+  }
+  await read(() => {
+    const content = document.querySelector('.ge-tip-content')
+    content.style.maxHeight = '120px'
+    content.scrollTop = content.scrollHeight
+  })
+  await delay(100)
+  assert(await read(() => document.querySelector('.ge-tip-content')?.scrollTop > 0))
+  await read(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
+  await wait(() => !document.querySelector('.ge-tip'))
   await read(() => document.querySelectorAll('.ge-view-btn')[1].click())
   await wait(() => document.querySelector('.ge-time-chip:not(.add)')?.textContent === '18:05 – 20:42')
+  await read(() => document.querySelector('.ge-row-note[data-episode="2"] + .ge-expand').click())
+  await wait(() => document.activeElement?.matches('.ge-writing'))
+  for (const [width, height] of [[1280, 900], [390, 844]]) {
+    win.setContentSize(width, height)
+    await wait(w => innerWidth === w, width)
+    await delay(350)
+    if (process.env.GE_PREVIEW_DIR) {
+      await win.webContents.capturePage()
+      await delay(500)
+    }
+    const rect = await read(() => {
+      const box = document.querySelector('.ge-writer').getBoundingClientRect()
+      return { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) }
+    })
+    if (process.env.GE_PREVIEW_DIR) {
+      await win.webContents.capturePage()
+      await delay(150)
+      const image = await win.webContents.capturePage(rect)
+      require('node:fs').writeFileSync(process.env.GE_PREVIEW_DIR + '/note-' + width + '.png', image.toPNG())
+    }
+    assert(await read(text => {
+      const field = document.querySelector('.ge-writing')
+      return field.value === text && field.maxLength >= text.length && field.clientHeight > 450 &&
+        field.clientWidth > innerWidth * 0.5 && field.scrollWidth <= field.clientWidth
+    }, longNote))
+  }
+  win.setContentSize(1280, 900)
+  await wait(() => innerWidth === 1280)
+  await read(() => document.querySelector('.ge-writing-actions button').click())
+  await wait(() => !document.querySelector('.ge-writer'))
   await draftNote(2, '这条草稿不该回来', true)
   await wait(() => document.querySelector('.ge-removal-dialog')?.open)
   assert.match(await read(() => document.querySelector('.ge-removal-dialog').textContent), /第 2 集.*重新点亮也无法恢复/)
@@ -230,7 +289,7 @@ async function main() {
   await read(() => document.querySelector('.ge-removal-dialog .btn-ghost').click())
   await wait(() => !document.querySelector('.ge-removal-dialog'))
   assert.equal(await markEdits(), beforeEdits, '取消确认不会提交取消点亮')
-  assert.equal(await read(() => [...document.querySelectorAll('.ge-row')].find(row => Number(row.querySelector('button').textContent) === 2).querySelector('input').value), '这条草稿不该回来')
+  assert.equal(await read(() => [...document.querySelectorAll('.ge-row')].find(row => Number(row.querySelector('button').textContent) === 2).querySelector('textarea').value), '这条草稿不该回来')
   assert.equal(await read(() => Number(document.activeElement?.textContent)), 2)
   await read(() => [...document.querySelectorAll('.ge-row-ep')].find(button => Number(button.textContent) === 2).click())
   await wait(() => document.querySelector('.ge-removal-dialog')?.open)
