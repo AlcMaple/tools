@@ -90,7 +90,8 @@ done < "$INV"
 # 换机器要重做的系统配置；用通配符，新增的 mapletools 相关配置会自动带上
 for f in /etc/mapletools/web.env /etc/mapletools/release /etc/systemd/system/mapletools-web.service /etc/letsencrypt/renewal-hooks/deploy/mapletools /etc/nginx/nginx.conf /etc/nginx/sites-available/* /usr/local/bin/mtweb /usr/local/bin/mapletools-*.sh \
          /etc/systemd/system/mapletools-nginx-guard.{service,path} /usr/local/sbin/mapletools-nginx-guard \
-         /etc/logrotate.d/mapletools* /etc/cron.d/*mapletools* /etc/systemd/system/pm2-mapletools.service \
+         /etc/logrotate.d/{nginx,rsyslog,ufw,mapletools*} /etc/cron.d/*mapletools* /etc/systemd/system/pm2-mapletools.service \
+         /etc/systemd/{journald.conf.d,system/logrotate.timer.d}/90-mapletools.conf /etc/tmpfiles.d/mapletools-builds.conf \
          /etc/sysctl.d/90-bbr.conf /etc/modules-load.d/bbr.conf; do
   if [ -e "$f" ]; then cp -a --parents "$f" "$S/system/"; fi
 done
