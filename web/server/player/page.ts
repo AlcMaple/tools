@@ -7,8 +7,9 @@
 //   - Referrer-Policy: no-referrer；<video> 不加 crossorigin
 //   - iOS Chrome：innerHeight 比实际绘制区矮，手机布局按 100lvh；固定元素别用 env()
 //   - 首播交给用户手势，不自动 play；断网只记位置，online 后同线路恢复一次，不换线
-//   - 换集整页跳转（最省事、不残留上一集状态）
+//   - 控制栏换集复用播放器，先取消上一集的媒体请求
 import { statsStyle, statsMarkup, statsScript } from './stats'
+import { fragmentScript } from './hls-fragments'
 import { PLAYBACK_BEACON } from '../agent/playback-beacon'
 
 export const PLAY_PAGE = `<!doctype html>
@@ -185,8 +186,7 @@ ${PLAYBACK_BEACON}
       return r && r.t > 1 && Date.now() - r.at < 6 * 3600 * 1000 ? r : null
     } catch (e) { return null }
   }
-  // Girigiri 的 HLS 由手机直连源站：源站允许本站跨域取播放表和分片，2026-10-12 真机同一时刻同几片对比
-  // 直连 6.2Mbps、经本站 4.0Mbps，本站出口在高码率段（7~9Mbps）追不上。只走这一条，失败显示原因，不回退到经本站。
+  // Girigiri HLS 优先直连；本机已确认直连受限，或播放中直连跟不上时，才走签名中转
   function mediaUrl(pl){
     if (pl.localHash) return '/media-cache/' + pl.localHash + (pl.kind === 'hls' ? '/index.m3u8' : '')
     if (src === 'girigiri' && pl.kind === 'hls' && !pl.viaServer) return pl.url
@@ -221,6 +221,8 @@ ${PLAYBACK_BEACON}
   function writeStore(k, o){ try { localStorage.setItem(k, JSON.stringify(o)) } catch (e) {} }
   function blockedHost(host){
     var r = readStore(BLOCK_KEY)[host]
+    // 旧版把限流、源站故障、本机空间不足也记成了七天直连受限
+    if (r && /HTTP (429|5[0-9][0-9])|QUOTA|^fingerprint /.test(r.why)) return false
     return !!(r && Date.now() - r.at < WEEK)
   }
   function noteSpeed(host, bps){
@@ -287,9 +289,10 @@ ${PLAYBACK_BEACON}
     return { hash: hash, key: key, url: u.toString(), kind: pl.kind, conns: t.conns, par: t.par, src: src, id: id, ep: n, bgmId: bgmId || null, title: cacheTitle, moov: moov }
   }
   async function prepareLocal(pl, seed){
+    if (src === 'girigiri' && pl.kind === 'hls' && pl.s && blockedHost(hostOf(pl.url))) pl = serverOf(pl)
     if (!cacheEnabled() && !pl.viaServer) void probeSpeed(pl)
     if (!localEligible(pl)){
-      cacheSkip = !cacheEnabled() ? '开关未开启' : blockedHost(hostOf(pl.url)) ? '此源直连受限' :
+      cacheSkip = !cacheEnabled() ? '开关未开启' : blockedHost(hostOf(pl.url)) ? '本机此前直连失败' :
         !navigator.serviceWorker || !navigator.serviceWorker.controller ? '本页未接管缓存' :
         localOff ? '已退出本地播放' : pl.viaServer ? '仅支持中转' : '设备或格式不支持'
       slog('cache skipped: '+cacheSkip)
@@ -305,9 +308,12 @@ ${PLAYBACK_BEACON}
 
   // ——— 同一个文件：mp4 长度相同，HLS 分片数和每片时长都相同，才算画面完全一致 ———
   // 读不到（走服务端的源站、请求失败）就当不是同一个文件，宁可不切。apn.moedot.net 跳去的网盘对浏览器
-  // 一直不回（10-30 实测 20 秒以上才报错），每个请求最多等 4 秒；跨域被拒的源站顺手记为不能直连
+  // 一直不回（10-30 实测 20 秒以上才报错），每个请求最多等 4 秒；探测失败不足以判定直连长期不可用
   var prints = {}
-  function peek(u, method){ return fetch(u, { method: method, cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(4000) }) }
+  function peek(u, method){
+    return fetch(u, { method: method, cache: 'no-store', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.any([mediaOwner.signal, AbortSignal.timeout(4000)]) })
+  }
   async function fingerprint(pl){
     var k = pl.source + ':' + pl.url
     if (prints[k] !== undefined) return prints[k]
@@ -332,7 +338,6 @@ ${PLAYBACK_BEACON}
       }
     } catch (e) {
       slog('fingerprint failed line=' + pl.source + ' ' + (e && e.message))
-      if (e instanceof TypeError && navigator.onLine) noteBlocked(hostOf(pl.url), 'fingerprint ' + e.message)
     }
     prints[k] = fp
     return fp
@@ -350,13 +355,15 @@ ${PLAYBACK_BEACON}
       trackCache(m)
       if (m.type === 'log') slog(m.msg)
       else if (m.type === 'speed'){ noteSpeed(m.host, m.bps); if (cur && cur.localHash === m.hash) dlBps = m.bps }
-      else if (m.type === 'start' && cur && cur.localHash === m.hash) dl = { hash: m.hash, kind: m.kind, total: m.total, chunk: m.chunk, segs: m.segs, have: new Set(m.have) }
+      else if (m.type === 'start' && cur && cur.localHash === m.hash){
+        delete deadJobs[m.hash]
+        dl = { hash: m.hash, kind: m.kind, total: m.total, chunk: m.chunk, segs: m.segs, have: new Set(m.have) }
+      }
       else if (m.type === 'progress' && dl && dl.hash === m.hash) dl.have.add(m.chunk)
       else if (m.type === 'complete' && cur && cur.localHash === m.hash){ localComplete = true; queueNextEp() }
       else if (m.type === 'complete' && bg && bg.job && bg.job.hash === m.hash){ slog('bg cache ep' + bg.job.ep + ' done'); bg = { job: null, on: false, next: true }; queueNextEp() }
       else if (m.type === 'failed'){
-        deadJobs[m.hash] = true
-        if (m.early && m.http && navigator.onLine && cur && cur.localHash === m.hash) noteBlocked(hostOf(cur.url), m.reason)
+        deadJobs[m.hash] = m
         if (bg && bg.job && bg.job.hash === m.hash){ slog('bg cache ep' + bg.job.ep + ' stopped: ' + m.reason); bg = null }
       }
     }
@@ -481,11 +488,12 @@ ${PLAYBACK_BEACON}
     if (watchOwner) watchOwner.abort()
     qosFlush('switch')
     generation++
+    if (hls){ try { hls.destroy() } catch (e) { slog('hls destroy ' + (e.stack || e.message)) } hls = null }
     mediaOwner.abort(); mediaOwner = new AbortController()
+    fragmentFlow = null; hlsStopped = false; pendingCacheReads = 0
     if (tapeTimer !== null){ clearInterval(tapeTimer); tapeTimer = null }
     if (stallTimer !== null){ clearInterval(stallTimer); stallTimer = null }
     $('buf').classList.remove('show')
-    if (hls){ try { hls.destroy() } catch (e) {} hls = null }
   }
   function destroyPlayer(){
     stopSource()
@@ -622,6 +630,11 @@ ${PLAYBACK_BEACON}
       } else if (!stallReported && now - stallSince > 20000){
         stallReported = true; traceClock(v, 'stall 20s')
       }
+      if (hlsStopped){
+        setBuffering(v, false)
+        art.loading.show = false
+        return
+      }
       setBuffering(v, true, startup ? '等待起播' : '缓冲中')
       watchSlow(v, now)
     }, 500)
@@ -643,7 +656,7 @@ ${PLAYBACK_BEACON}
   function governBg(v){
     if (!bg || !bg.job) return
     var ahead = aheadOf(v), idle = v.paused || v.ended
-    var want = idle || (firstGen === generation && ahead >= (bg.on ? 20 : 60))
+    var want = offlineAt === null && navigator.onLine && !fragmentBusy() && (idle || (firstGen === generation && ahead >= (bg.on ? 20 : 60)))
     if (want === bg.on) return
     bg.on = want
     if (want) ensureWorker().postMessage({ type: 'job', priority: 'current', job: bg.job })
@@ -672,11 +685,14 @@ ${PLAYBACK_BEACON}
     // 切到后台 / 锁屏时浏览器把 <video> 和 SW 一起挂起，seek 落不了地不是源慢。时间不能算在等待里：
     // 真机 11-08 20:37 本机整集已在、续播跳 1065 秒，用户切走 16 秒回来，看门狗当成「seek 卡了 8 秒」把本机整个换掉
     if (document.hidden){ if (seekPending) seekAt = now; slow.hist = []; return }
-    if (v.paused || playedGen !== generation || slow.switching || !navigator.onLine) return
+    if (v.paused || playedGen !== generation || slow.switching || !navigator.onLine || offlineAt !== null || fragmentBusy()) return
     var ahead = downloadAhead(v)
-    slow.hist.push([now, ahead])
-    while (now - slow.hist[0][0] > 5000) slow.hist.shift()
-    var settled = now - slow.hist[0][0] >= 4000, before = slow.hist[0][1]
+    if (!seekPending && !stallSince && Number.isFinite(v.duration) && v.currentTime + ahead >= v.duration - .25) return
+    // HLS 一整片到齐后才跳涨，不能把正常的片间间隔当成持续掉速
+    var windowMs = fragmentFlow ? Math.max(5000, Math.min(20000, (fragmentFlow.duration || 0) * 2000)) : 5000
+    slow.hist.push([now, ahead, v.currentTime + ahead])
+    while (now - slow.hist[0][0] > windowMs) slow.hist.shift()
+    var settled = now - slow.hist[0][0] >= windowMs - 1000, before = slow.hist[0][1]
     // 跳转后新位置的「领先量」从 0 起算，不是下载变慢：等跳转落地（seeked）之前不看趋势，只看是不是真的等不到数据。
     // 本地缓存跳到还没下的位置，要等下载器把那一块（1MB）整块落盘才有首字节，按本机实测速度估这一块要多久，再留一倍余量
     var stalled = seekPending ? now - seekAt : (stallSince ? now - stallSince : 0)
@@ -685,7 +701,21 @@ ${PLAYBACK_BEACON}
     if ((!seekPending && settled && ahead < 30 && ahead < before - .5) || stuck) prepareFallback()
     // 已经卡住时不等同文件线路找完（要解析、要读文件信息），有同一条线路改走服务端就先切过去
     var fb = slow.fb || (stuck ? slow.server : null)
-    if (fb && (stuck || (!seekPending && settled && ahead < 10 && ahead <= before))) switchFallback(v, ahead, fb)
+    // 整个窗口没有新片时，先让分片加载器处理超时，已有缓冲用尽后仍可走同文件退路
+    var growing = !fragmentFlow || v.currentTime + ahead > slow.hist[0][2] + .5
+    if (fb && (stuck || (growing && !seekPending && settled && ahead < 10 && ahead <= before))) switchFallback(v, ahead, fb)
+  }
+  function fragmentBusy(){
+    if (hlsStopped) return true
+    if (cur && cur.localHash && deadJobs[cur.localHash] && deadJobs[cur.localHash].terminal) return true
+    // 本机分片还在等下载器，不能让缓冲看门狗提前换到中转再发一次
+    if (cur && cur.localHash && cur.kind === 'hls' && !localComplete && (!hls || !dl || pendingCacheReads)) return true
+    // 还没拿到响应时无法排除上游拒绝，慢速切线不能抢在分片超时前绕路重发
+    if (!fragmentFlow) return false
+    if (fragmentFlow.waiting || fragmentFlow.failed) return true
+    // 停传中的分片由加载器处理。仍持续收包但整体跟不上时保留原有的慢速切线
+    for (var last of fragmentFlow.partial.values()) if (performance.now() - last >= 3000) return true
+    return false
   }
   function seekWaitMs(){
     if (!cur || !cur.localHash || localComplete) return 8000
@@ -702,11 +732,13 @@ ${PLAYBACK_BEACON}
     var direct = pl.localHash || (src === 'girigiri' && pl.kind === 'hls')
     var sv = direct && !pl.viaServer ? serverOf(pl) : null
     if (sv) st.server = sv
+    var candidates = rankedLines(pl.source)
+    if (!candidates.length){ st.fb = sv; return }
     var mine = await fingerprint(pl)
-    if (gen !== generation) return
+    if (gen !== generation || fragmentBusy()) return
     if (mine){
       var base = lineSpeed(pl.source), tries = 0
-      for (var x of rankedLines(pl.source)){
+      for (var x of candidates){
         if (triedLines[x.source] || (x.bps && base && x.bps <= base)) continue
         var cand = resolved[x.source]
         if (!cand){
@@ -715,8 +747,10 @@ ${PLAYBACK_BEACON}
           tries++
           try { cand = await resolveSource(x.source, ep) } catch (e){ if (e.name === 'AbortError') return; slog('fallback resolve failed source=' + x.source + ' ' + (e && e.message)); continue }
         }
-        if (gen !== generation) return
-        if (await fingerprint(cand) === mine){ st.fb = cand; break }
+        if (gen !== generation || fragmentBusy()) return
+        var other = await fingerprint(cand)
+        if (gen !== generation || fragmentBusy()) return
+        if (other === mine){ st.fb = cand; break }
         slog('fallback line=' + x.source + ' not same file')
       }
     }
@@ -728,16 +762,32 @@ ${PLAYBACK_BEACON}
     var st = slow
     if (st.switching) return
     st.switching = true
-    // 续播位置还没跳过去就卡住了（拿不到时长），按原本要去的位置接
-    var from = cur, at = pendingResume || v.currentTime || 0, playing = !v.paused, gen = generation
+    var from = cur, gen = generation, seek = seekAt
+    try {
+      var health = await checkConnection()
+      if (!health.ok){ slog('slow switch connectivity HTTP ' + health.status); return }
+    } catch (e){
+      if (gen !== generation) return
+      slog('slow switch connectivity ' + (e.stack || e.message))
+      if (!navigator.onLine) holdForNetwork()
+      return
+    }
+    if (gen !== generation || st !== slow || offlineAt !== null || !navigator.onLine) return
+    if (fragmentBusy() || v.paused || seek !== seekAt || downloadAhead(v) > ahead + .5){
+      st.switching = false
+      return
+    }
+    var next = fb.viaServer ? fb : await prepareLocal(fb, from.localHash)
+    if (gen !== generation || st !== slow || !navigator.onLine || offlineAt !== null) return
+    if (fragmentBusy() || v.paused || seek !== seekAt){ st.switching = false; return }
+    // 等待连通性检查时仍可能在播，取切换这一刻的进度
+    var at = pendingResume || v.currentTime || 0
     triedLines[from.source] = true
     slog('slow switch line=' + from.source + (from.localHash ? ' local' : '') + ' -> line=' + fb.source + (fb.viaServer ? ' server' : '')
       + ' t=' + at.toFixed(1) + ' ahead=' + ahead.toFixed(1) + ' stalled=' + (stallSince ? Math.round(performance.now() - stallSince) : 0) + 'ms')
-    var next = fb.viaServer ? fb : await prepareLocal(fb, from.localHash)
-    if (gen !== generation || !navigator.onLine) return
     if (!next.localJob) keepCaching(from)
     switchAt = performance.now()
-    swapSource(next, at, playing && !v.paused)
+    swapSource(next, at, !v.paused)
   }
   function plainOf(pl){ var p = Object.assign({}, pl); delete p.localHash; delete p.localJob; return p }
   // 开播直接用了本机下完的那份时，线路里只有去掉签名的 host+路径（没有 s、没有协议），原样退回经本站会请求一个永远播不了的地址（真机 video code=4 连环报错）。
@@ -803,19 +853,23 @@ ${PLAYBACK_BEACON}
             var noRetry = { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }
             // 本地缓存的分片要等下载器整片落盘才回头，首字节天然比直连晚，放宽等待；不加重试。
             var policy = { default: { maxTimeToFirstByteMs: local ? 30000 : 10000, maxLoadTimeMs: local ? 45000 : 30000, timeoutRetry: noRetry, errorRetry: noRetry } }
-            hls = new Hls({ xhrSetup: local ? undefined : function(xhr, url){
+            var fragments = local ? policy : { default: Object.assign({}, policy.default, { maxTimeToFirstByteMs: 15000, maxLoadTimeMs: 45000 }) }
+            hls = new Hls({ xhrSetup: function(xhr, url){
               if (gen !== generation) return
+              if (local){ observeCacheRead(xhr, gen); return }
               if (transferId && url.indexOf(location.origin+'/api/player/seg?') === 0){
                 if (!xhr.readyState) xhr.open('GET',url,true)
                 xhr.setRequestHeader('X-Playback-Id',transferId)
               }
               observeReceive(xhr,gen)
-            }, fLoader: tsCheckLoader(), maxBufferLength: 90, maxMaxBufferLength: 120, backBufferLength: 60,
-              manifestLoadPolicy: policy, playlistLoadPolicy: policy, keyLoadPolicy: policy, fragLoadPolicy: policy })
+            }, fLoader: local ? undefined : fragmentLoader(gen), errorController: fragmentErrorController(),
+              maxBufferLength: 90, maxMaxBufferLength: 120, backBufferLength: 60,
+              manifestLoadPolicy: policy, playlistLoadPolicy: policy, keyLoadPolicy: policy, fragLoadPolicy: fragments })
             hlsObserved = !local
             hls.on(Hls.Events.FRAG_BUFFERED, function(e, d){
               if (gen !== generation || !d.frag) return
               tapeEvent('frag ' + d.frag.sn + ' ' + d.frag.type, video)
+              if (fragmentFlow && d.frag.type === 'main' && d.frag.duration > 0) fragmentFlow.duration = d.frag.duration
               recordFragment(d.frag)
             })
             hls.on(Hls.Events.BUFFER_CODECS, function(e, d){
@@ -823,7 +877,7 @@ ${PLAYBACK_BEACON}
             })
             hls.on(Hls.Events.ERROR, function(e, data){
               if (gen === generation && data && data.type === 'mediaError') slog('hls media ' + data.details + ' fatal=' + data.fatal + ' ' + (data.error && data.error.message || '') + (data.frag ? ' sn=' + data.frag.sn : ''))
-              if (gen === generation && data && data.fatal) onMediaError('hls ' + data.type + '/' + data.details)
+              if (gen === generation && data && data.fatal) onMediaError('hls ' + data.type + '/' + data.details, data)
             })
             hls.loadSource(url); hls.attachMedia(video)
           } else if (video.canPlayType('application/vnd.apple.mpegurl')){
@@ -890,33 +944,7 @@ ${PLAYBACK_BEACON}
     art.on('ready', function(){ if (!autoplay) art.loading.show = false; agentReport('player_ready', 'line ' + pl.source); renderNextBtn() })
   }
 
-  // TS 分片长度不是 188 的整数倍 = 被截断了。真机 11-15 飙马野郎 ep1：iPhone 那条 CDN 线路对第 4 片只给 1638400 字节（完整 2119136）
-  // 且正常结束，hls.js 照单全收，播到 39 秒解码出错黑屏。同一地址再取多半还是那份，换个参数重取一次；还不完整就照原样交出去，由出错处理接手
-  function tsCheckLoader(){
-    var Base = Hls.DefaultConfig.loader
-    return function(config){
-      var inner = new Base(config), self = this
-      self.context = null; self.stats = inner.stats
-      self.load = function(ctx, cfg, cbs){
-        self.context = ctx
-        inner.load(ctx, cfg, Object.assign({}, cbs, { onSuccess: function(res, stats, c, net){
-          var d = res && res.data
-          var bad = d && d.byteLength >= 188 && d.byteLength % 188 !== 0 && new Uint8Array(d, 0, 1)[0] === 0x47
-          if (!bad || ctx.mtBusted) return cbs.onSuccess(res, stats, c, net)
-          slog('ts truncated ' + d.byteLength + 'B host=' + hostOf(ctx.url))
-          ctx.mtBusted = true
-          var retry = Object.assign({}, ctx, { url: ctx.url + (ctx.url.indexOf('?') < 0 ? '?' : '&') + '_mt=' + Date.now() })
-          inner.destroy(); inner = new Base(config); self.stats = inner.stats
-          self.load(retry, cfg, cbs)
-        } }))
-        self.stats = inner.stats
-      }
-      self.abort = function(){ inner.abort() }
-      self.destroy = function(){ inner.destroy() }
-      self.getCacheAge = function(){ return inner.getCacheAge ? inner.getCacheAge() : null }
-      self.getResponseHeader = function(n){ return inner.getResponseHeader ? inner.getResponseHeader(n) : null }
-    }
-  }
+  ${fragmentScript}
 
   function freezeFrame(v){
     if (!v.videoWidth || v.readyState < 2) return
@@ -965,20 +993,57 @@ ${PLAYBACK_BEACON}
   var bootFirst = null, decodeFix = { gen: -1, n: 0, at: 0 }
   // 每个播放页（一集）只触发一次下一集预取；换线重挂播放器也不再发
   var nextAsked = false
-  function checkConnection(){
-    var signal = AbortSignal.any([mediaOwner.signal, AbortSignal.timeout(8000)])
+  function checkConnection(cancel){
+    var signals = [mediaOwner.signal, AbortSignal.timeout(8000)]
+    if (cancel) signals.push(cancel)
+    var signal = AbortSignal.any(signals)
     return fetch('/api/health?playback=1', { cache: 'no-store', signal: signal })
   }
   var checkingLocal = -1
-  async function onMediaError(why){
+  function fragmentMessage(status, detail){
+    if (status === 403) return '视频请求被拒绝（HTTP 403）'
+    if (status === 429) return '视频请求受限（HTTP 429），请稍后再试'
+    if (status === 503) return '视频服务暂时不可用（HTTP 503），请稍后再试'
+    return (status ? '视频请求失败（HTTP ' + status + '）' : detail) + '，可从当前进度重试'
+  }
+  async function onMediaError(why, data){
     if (!cur || !art) return
     var v = art.video
+    var network = data && data.type === 'networkError'
+    // 同一故障随后冒出的 video.error 不能触发解码恢复或绕过已经停下的分片请求
+    if (hlsStopped && !network) return
+    var http = network && data.response && data.response.code
+    var xhr = network && data.networkDetails
+    var relay = xhr && xhr.readyState === 4 && xhr.getResponseHeader && (cur.viaServer || src === 'xifan' || cur.localHash)
+    var upstream = (xhr && xhr.mtUpstream) || (relay && Number(xhr.getResponseHeader('X-Upstream-Status')))
+    if (upstream) http = upstream
+    if (http) why += ' HTTP ' + http
+    if (network){
+      var stats = data.stats || (data.frag && data.frag.stats)
+      var phase = xhr && xhr.mtStatus || data.response && data.response.code || 0
+      var route = cur.localHash ? 'local' : src === 'girigiri' && !cur.viaServer ? 'direct' : 'relay'
+      why += ' route=' + route + ' ep=' + ep + ' line=' + cur.source + ' sn=' + (data.frag ? data.frag.sn : '-')
+        + ' response=' + (phase || 'unknown') + ' upstream=' + (upstream || 'unknown') + ' bytes=' + (stats && stats.loaded || 0)
+        + ' expected=' + (xhr && xhr.mtExpected || 'unknown')
+        + ' elapsedMs=' + (stats && stats.loading ? Math.round(performance.now() - stats.loading.start) : '-')
+        + (transferId ? ' transfer=' + transferId.slice(0, 12) : '')
+    }
     slog('media error ' + why + ' ' + snapshot(v) + ' host=' + hostOf(cur.url), true)
     var at = pendingResume || v.currentTime || 0, pl = cur
-    if (!navigator.onLine && !(pl.localHash && localComplete)){ holdForNetwork(); return }
+    if (offlineAt !== null){
+      if (!(http >= 400 && (!pl.localHash || upstream))) return
+      offlineAt = null
+    }
+    if (!navigator.onLine && !http && !(pl.localHash && localComplete)){ holdForNetwork(); return }
+    if (network){
+      hlsStopped = true
+      if (fragmentFlow) fragmentFlow.failed = true
+      setBuffering(v, false)
+      art.loading.show = false
+    }
     // hls.js 的解码错按它官方做法原地恢复：先 recoverMediaError，再不行换音频编码再恢复，都在同一个 <video> 上，不黑屏不换源。
     // 数据本身坏了（如 11-15 飙马野郎 ep1 第 4 片被截断）原地恢复救不回来，4 秒没走过出错点就照原来的路退回
-    if (hls && (v.error && v.error.code === 3 || /mediaError/.test(why))){
+    if (!network && hls && (v.error && v.error.code === 3 || /mediaError/.test(why))){
       if (decodeFix.gen !== generation) decodeFix = { gen: generation, n: 0, at: 0 }
       var nowMs = performance.now()
       // 同一次解码错 <video> 和 hls.js 各报一遍，1 秒内的算同一次
@@ -1006,8 +1071,24 @@ ${PLAYBACK_BEACON}
         } catch (e){ slog('decode recover failed ' + (e && e.message)) }
       }
     }
-    if (!navigator.onLine){ fail('本机缓存读取失败，联网后请重试', 'LOCAL_UNREADABLE', boot); return }
+    if (!navigator.onLine && !http){ fail('本机缓存读取失败，联网后请重试', 'LOCAL_UNREADABLE', boot); return }
     if (pl.localHash){
+      var failure = deadJobs[pl.localHash]
+      var cacheError = relay && xhr.getResponseHeader('X-Media-Cache-Failure')
+      var timedOut = cacheError === 'timeout' || (failure && failure.timeout) || (network && /TimeOut$/.test(data.details))
+      if (pl.kind === 'hls' && ((failure && failure.terminal) || upstream >= 400 || timedOut || cacheError === 'terminal')){
+        var status = upstream || (failure && failure.status)
+        var failedGen = generation
+        if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
+        fail(fragmentMessage(status, timedOut ? '视频分片加载超时' : '视频分片传输中断'), 'LOCAL_HLS_FAILED', function(){
+          if (generation !== failedGen) return
+          if (!navigator.onLine){ holdForNetwork(); return }
+          var retry = serverOf(pl)
+          if (retry) swapSource(retry, pendingResume || v.currentTime || 0, !v.paused)
+          else boot()
+        })
+        return
+      }
       var checkGen = generation
       if (checkingLocal === checkGen) return
       checkingLocal = checkGen
@@ -1018,6 +1099,8 @@ ${PLAYBACK_BEACON}
           fail('本站连接检查返回 HTTP ' + health.status, 'HEALTH_HTTP', boot)
           return
         }
+        failure = deadJobs[pl.localHash]
+        if (failure && failure.early && failure.restricted && navigator.onLine) noteBlocked(hostOf(pl.url), failure.reason)
       } catch (e){
         if (checkGen !== generation) return
         slog('local fallback connectivity ' + e.name)
@@ -1042,34 +1125,63 @@ ${PLAYBACK_BEACON}
       keepCaching(pl)
       var plain = serverOf(pl)
       if (!plain){ fail('这一集没有下到本机，本机文件也读不出来', 'LOCAL_UNREADABLE', function(){ boot() }); return }
-      delete plain.viaServer
+      if (!blockedHost(hostOf(plain.url))) delete plain.viaServer
       resolved[pl.source] = plain
       swapSource(plain, at, !v.paused)
       return
     }
-    fail('这条线路播放出错（' + why + '）', 'MEDIA_ERROR', function(){ mount(pl, at, true) })
+    var g = generation
+    if (network && data.frag && (data.details === 'fragLoadTimeOut' || data.details === 'fragLoadError')){
+      var msg = data.details === 'fragLoadTimeOut' ? '视频分片加载超时' :
+        data.response && data.response.text === '视频分片不完整' ? data.response.text :
+        data.stats && data.stats.loaded ? '视频分片传输中断' : '未能获取视频分片'
+      fail(fragmentMessage(http, msg), data.details, function(){
+        if (g !== generation || !art || !cur) return
+        if (!navigator.onLine){ holdForNetwork(); return }
+        var t = pendingResume || v.currentTime || 0
+        if (!hls || !fragmentFlow || v.error || !v.readyState) return mount(pl, t, !v.paused)
+        clearFail()
+        fragmentFlow.rejected = fragmentFlow.failed = hlsStopped = false
+        slow = null
+        hls.startLoad(t, true)
+      })
+      return
+    }
+    fail(network ? fragmentMessage(http, '视频加载失败（' + data.details + '）') : '这条线路播放出错（' + why + '）', 'MEDIA_ERROR', function(){
+      if (g === generation) mount(pl, pendingResume || v.currentTime || 0, !v.paused)
+    })
   }
 
   // ——— 断网：记住位置，online 后同线路恢复一次 ———
   function holdForNetwork(){
-    if (!art || !cur || offlineAt !== null) return
+    if (!art || !cur || offlineAt !== null || hlsStopped) return
+    // 错误页正文也可能卡住，此时离线再联网不能把已经读到的拒绝变成自动重试
+    if (fragmentFlow && fragmentFlow.rejected) return
+    if (cur.localHash && deadJobs[cur.localHash] && deadJobs[cur.localHash].terminal) return
     // 整集已经在本机：断网不影响播放，不打断
     if (cur && cur.localHash && localComplete) return
     var v = art.video
     offlineAt = performance.now(); offlineTime = pendingResume || v.currentTime || 0; offlineWasPlaying = !v.paused
     slog('offline t=' + offlineTime.toFixed(1))
+    if (hls) hls.stopLoad()
+    if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
     try { v.pause() } catch (e) {}
     fail('网络已断开 · 恢复后接着播', 'OFFLINE', function(){ recover() })
   }
+  var recoveringGen = -1
   function recover(){
-    if (offlineAt === null || !cur) return
+    if (offlineAt === null || !cur || !navigator.onLine || recoveringGen === generation) return
     var t = offlineTime, playing = offlineWasPlaying, pl = cur, gen = generation, req = epRequest
-    offlineAt = null
+    recoveringGen = gen
     checkConnection().then(function(r){
-      if (gen !== generation || req !== epRequest) return
+      if (gen !== generation || req !== epRequest || offlineAt === null || !navigator.onLine) return
       if (!r.ok) throw new Error('health ' + r.status)
       clearFail(); mount(pl, t, playing)
-    }).catch(function(e){ if (gen !== generation || req !== epRequest) return; slog('recover failed ' + e.name); offlineAt = performance.now(); offlineTime = t; offlineWasPlaying = playing })
+    }).catch(function(e){
+      if (gen !== generation || req !== epRequest || offlineAt === null) return
+      slog('recover failed ' + (e.stack || e.message))
+      fail('网络恢复后仍连接不上本站，请重试', 'HEALTH_FAILED', recover)
+    }).finally(function(){ if (recoveringGen === gen) recoveringGen = -1 })
   }
   window.addEventListener('offline', holdForNetwork)
   window.addEventListener('online', function(){ setTimeout(recover, 600) })

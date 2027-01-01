@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="376">
+<rect x="1" y="1" width="778" height="374" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<g font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<text x="24" y="34" font-size="19" fill="#282529" font-weight="700">播放中断后，什么时候会自动继续？</text>
+<text x="24" y="57" font-size="12.5" fill="#756f73" font-weight="400">收到部分视频后停传，确认网络可用才补取一次，源站明确拒绝时停止请求</text>
+<text x="36" y="91" font-size="14" fill="#282529" font-weight="700">遇到的情况</text>
+<text x="228" y="91" font-size="14" fill="#282529" font-weight="700">你会看到什么</text>
+<text x="470" y="91" font-size="14" fill="#282529" font-weight="700">播放器如何判断</text>
+<rect x="24" y="104" width="732" height="49" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+<text x="36" y="133" font-size="12.5" fill="#316247" font-weight="700">已收到一部分视频</text>
+<text x="228" y="124" font-size="11" fill="#316247" font-weight="400">缓冲够用时可以继续看</text>
+<text x="228" y="141" font-size="11" fill="#316247" font-weight="400">缓冲用完后等待补取完成</text>
+<text x="470" y="124" font-size="11" fill="#316247" font-weight="400">整片返回 200，媒体字节少于已知长度</text>
+<text x="470" y="141" font-size="11" fill="#316247" font-weight="400">停传、超时或连接中断后先查本站连通性</text>
+<rect x="24" y="161" width="732" height="49" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="36" y="190" font-size="12.5" fill="#96434f" font-weight="700">源站限流或拒绝</text>
+<text x="228" y="181" font-size="11" fill="#96434f" font-weight="400">视频请求被拒绝（HTTP 403）</text>
+<text x="228" y="198" font-size="11" fill="#96434f" font-weight="400">可从当前进度手动重试</text>
+<text x="470" y="181" font-size="11" fill="#96434f" font-weight="400">收到 4xx 或 5xx 就停止自动请求</text>
+<text x="470" y="198" font-size="11" fill="#96434f" font-weight="400">避免缓存、播放器和备用线路各试一遍</text>
+<rect x="24" y="218" width="732" height="49" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="36" y="247" font-size="12.5" fill="#7a6234" font-weight="700">没有收到视频或长度未知</text>
+<text x="228" y="247" font-size="11" fill="#7a6234" font-weight="400">超时后保留进度，等待手动操作</text>
+<text x="470" y="238" font-size="11" fill="#7a6234" font-weight="400">无法确认传输中断，自动重发可能加重限流</text>
+<text x="470" y="255" font-size="11" fill="#7a6234" font-weight="400">正常的 206 范围响应也不当成残片</text>
+<rect x="24" y="275" width="732" height="49" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+<text x="36" y="304" font-size="12.5" fill="#36566d" font-weight="700">设备断网</text>
+<text x="228" y="304" font-size="11" fill="#36566d" font-weight="400">网络已断开 · 恢复后接着播</text>
+<text x="470" y="295" font-size="11" fill="#36566d" font-weight="400">保留集数、线路和进度，联网后检查本站</text>
+<text x="470" y="312" font-size="11" fill="#36566d" font-weight="400">同线路恢复一次，离线期间不反复探测</text>
+<text x="24" y="353" font-size="12.5" fill="#4a4450" font-weight="400">正常播放时无需操作，换集或换源会取消旧请求，避免旧分片占用新一集的带宽</text>
+</g></svg>

@@ -19,7 +19,7 @@ const CHUNK = 1024 * 1024
 const TAIL_CHUNKS = 4
 const DIR = 'media-cache'
 const RESUME_DELAYS = [2000, 6000, 15000]
-// 等响应头、或两次收到数据之间超过这么久就当连接卡死，按传输中断续传。10-30 实测 akua 分片会一直挂着不回。
+// 等响应头或两次收到数据之间的最长等待，单凭超时不能推断源站允许再发
 const IDLE_MS = 20000
 const channel = new BroadcastChannel('mt-media-cache')
 
@@ -31,7 +31,16 @@ let received = 0
 function post(msg) { self.postMessage(msg) }
 function log(msg) { post({ type: 'log', msg: '[media-cache] ' + msg }) }
 
-class HttpError extends Error {}
+class HttpError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.status = status
+  }
+}
+class TransferFailure extends Error {}
+class InterruptedSegment extends TransferFailure {}
+class IncompleteTs extends InterruptedSegment {}
+class TransferTimeout extends TransferFailure {}
 
 // 离正在拉的位置多远算「跳了」：mp4 12 块 = 12MB，顺着拉过去比重开连接快；HLS 一片就是一块，3 片
 const nearOf = (job) => (job.kind === 'hls' ? 3 : 12)
@@ -56,7 +65,7 @@ self.onmessage = (e) => {
   if (m.priority === 'current') {
     // 同一集重新挂上（出错重载、退路换回本机）时页面已把下载进度清空，不补发一次 start 它就只能拿播放器缓冲当领先量，
     // 刚重载时只有几秒，被当成下载跟不上切去经本站（真机 11-15 飙马野郎 ep1：本机已有 130 片仍被切走，之后看一会卡一会）
-    if (current && current.job.hash === m.job.hash) {
+    if (current && !current.stopped && current.job.hash === m.job.hash) {
       queue = []
       if (current.started) post({ ...current.started, have: Array.from(current.have) })
       return
@@ -89,8 +98,11 @@ async function pump() {
       if (!state.stopped) {
         const reason = err instanceof Error ? err.message : String(err)
         log('ep' + job.ep + ' 下载失败 ' + reason + (err instanceof HttpError ? '' : ' ' + (err && err.stack || '')))
-        channel.postMessage({ type: 'failed', hash: job.hash, reason })
-        post({ type: 'failed', hash: job.hash, reason, early: state.have.size === 0, http: err instanceof HttpError || err instanceof TypeError })
+        const status = err instanceof HttpError ? err.status || 0 : 0
+        const failure = { type: 'failed', hash: job.hash, reason, status, timeout: err instanceof TransferTimeout,
+          terminal: job.kind === 'hls' && (status >= 400 || err instanceof TransferFailure || err instanceof TypeError) }
+        channel.postMessage(failure)
+        post({ ...failure, early: state.have.size === 0, restricted: status === 403 || err instanceof TypeError })
       }
     }
     clearInterval(meter)
@@ -203,7 +215,7 @@ async function run(state) {
   }
 
   const { res: head } = await fetchBytes(job.url, { method: 'HEAD' }, null, (res) => {
-    if (!res.ok) throw new HttpError('HEAD HTTP ' + res.status)
+    if (!res.ok) throw new HttpError('HEAD HTTP ' + res.status, res.status)
   })
   if (state.stopped) return
   const total = Number(head.headers.get('content-length'))
@@ -319,7 +331,7 @@ async function run(state) {
         headers: { Range: 'bytes=' + start * CHUNK + '-' + (Math.min(total, (end + 1) * CHUNK) - 1) },
         referrerPolicy: 'no-referrer', cache: 'no-store', signal: ctrl.signal,
       })
-      if (res.status !== 206) throw new HttpError('Range HTTP ' + res.status)
+      if (res.status !== 206) throw new HttpError('Range HTTP ' + res.status, res.status)
       const reader = res.body.getReader()
       let i = start, buf = new Uint8Array(chunkLen(total, i)), filled = 0
       for (;;) {
@@ -386,17 +398,18 @@ async function run(state) {
 async function fetchBytes(url, init, signal, check) {
   const ctrl = new AbortController()
   const follow = () => ctrl.abort(signal.reason)
+  if (signal) signal.throwIfAborted()
   if (signal) signal.addEventListener('abort', follow)
-  let timer = 0
+  let timer = 0, size = 0, expected = 0
   const arm = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort('idle'), IDLE_MS) }
   arm()
   try {
     const res = await fetch(url, { ...init, referrerPolicy: 'no-referrer', cache: 'no-store', signal: ctrl.signal })
-    check(res)
+    // 只有请求完整媒体分片的调用方才会给出用于判断中断的预期长度
+    expected = check(res) || 0
     if (!res.body) return { res, bytes: new Uint8Array(0) }
     const reader = res.body.getReader()
     const parts = []
-    let size = 0
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
@@ -409,7 +422,13 @@ async function fetchBytes(url, init, signal, check) {
     for (const p of parts) { bytes.set(p, off); off += p.length }
     return { res, bytes }
   } catch (err) {
-    if (ctrl.signal.reason === 'idle') throw new Error(IDLE_MS / 1000 + ' 秒没收到数据')
+    if (!signal?.aborted && size > 0 && size < expected && Number.isSafeInteger(expected) &&
+        (ctrl.signal.reason === 'idle' || err instanceof TypeError)) {
+      throw new InterruptedSegment('已收到 ' + size + '/' + expected + ' 字节后中断 ' + (ctrl.signal.reason || err.message))
+    }
+    if (ctrl.signal.reason === 'idle') throw new TransferTimeout(IDLE_MS / 1000 + ' 秒没收到数据，已收到 ' + size + ' 字节')
+    if (size && !ctrl.signal.aborted && err instanceof TypeError) throw new TransferFailure('收到 ' + size + ' 字节后中断 ' + err.message)
+    if (!ctrl.signal.aborted) ctrl.abort()
     throw err
   } finally {
     clearTimeout(timer)
@@ -417,21 +436,21 @@ async function fetchBytes(url, init, signal, check) {
   }
 }
 
-async function fetchText(url) {
-  const { bytes } = await fetchBytes(url, {}, null, (res) => { if (!res.ok) throw new HttpError('播放表 HTTP ' + res.status) })
+async function fetchText(url, signal) {
+  const { bytes } = await fetchBytes(url, {}, signal, (res) => { if (!res.ok) throw new HttpError('播放表 HTTP ' + res.status, res.status) })
   return new TextDecoder().decode(bytes)
 }
 
 // 返回改写后的播放表和要下载的资源（分片、密钥、初始化片段，按出现顺序）。多码率表取第一路。
-async function loadPlaylist(url) {
-  let text = await fetchText(url)
+async function loadPlaylist(url, signal) {
+  let text = await fetchText(url, signal)
   if (/#EXT-X-STREAM-INF/.test(text)) {
     const lines = text.split(/\r?\n/)
     const at = lines.findIndex((l) => l.startsWith('#EXT-X-STREAM-INF'))
     const uri = lines.slice(at + 1).find((l) => l.trim() && !l.startsWith('#'))
     if (!uri) throw new HttpError('多码率播放表里没有子表')
     url = new URL(uri.trim(), url).href
-    text = await fetchText(url)
+    text = await fetchText(url, signal)
   }
   const res = [], segs = []
   let dur = 0
@@ -451,18 +470,28 @@ async function loadPlaylist(url) {
 
 async function fetchRange(url, from, to, signal) {
   const { bytes: buf } = await fetchBytes(url, { headers: { Range: 'bytes=' + from + '-' + to } }, signal, (res) => {
-    if (res.status !== 206) throw new HttpError('分片 Range HTTP ' + res.status)
+    if (res.status !== 206) throw new HttpError('分片 Range HTTP ' + res.status, res.status)
   })
-  if (buf.length !== to - from + 1) throw new Error('分片段长度不符 ' + buf.length + '/' + (to - from + 1))
+  if (buf.length !== to - from + 1) throw new TransferFailure('分片段长度不符 ' + buf.length + '/' + (to - from + 1))
   return buf
 }
 
-async function fetchWhole(url, conns, signal) {
+async function fetchWhole(url, conns, signal, segment) {
   if (conns <= 1) {
-    return (await fetchBytes(url, {}, signal, (res) => { if (!res.ok) throw new HttpError('分片 HTTP ' + res.status) })).bytes
+    let media = false
+    const { bytes } = await fetchBytes(url, {}, signal, (res) => {
+      if (!res.ok) throw new HttpError('分片 HTTP ' + res.status, res.status)
+      media = segment && res.status === 200 && /^(?:(?:audio|video)\/|(?:application|binary)\/(?:octet-stream|mp2t)(?:;|$))/i.test(res.headers.get('content-type'))
+      if (media) return Number(res.headers.get('content-length'))
+    })
+    if (segment && truncatedTs(bytes)) {
+      if (!media) throw new TransferFailure('分片响应类型或长度异常')
+      throw new IncompleteTs('分片不完整，只收到 ' + bytes.length + ' 字节')
+    }
+    return bytes
   }
   const { res: head } = await fetchBytes(url, { method: 'HEAD' }, signal, (res) => {
-    if (!res.ok) throw new HttpError('分片 HEAD HTTP ' + res.status)
+    if (!res.ok) throw new HttpError('分片 HEAD HTTP ' + res.status, res.status)
   })
   const size = Number(head.headers.get('content-length'))
   if (!Number.isFinite(size) || size <= 0) throw new HttpError('分片没给长度')
@@ -473,6 +502,7 @@ async function fetchWhole(url, conns, signal) {
   const whole = new Uint8Array(size)
   let off = 0
   for (const b of bufs) { whole.set(b, off); off += b.length }
+  if (segment && truncatedTs(whole)) throw new TransferFailure('分片合并后长度异常 ' + whole.length)
   return whole
 }
 
@@ -519,7 +549,10 @@ async function runHls(state) {
     return
   }
 
-  const { playlist, res, segs } = await loadPlaylist(job.url)
+  if (state.stopped) return
+  state.streamCtrl = new AbortController()
+  const { playlist, res, segs } = await loadPlaylist(job.url, state.streamCtrl.signal)
+  state.streamCtrl = null
   if (state.stopped) return
   if (meta && meta.count !== res.length) {
     log('ep' + job.ep + ' 播放表分片数 ' + res.length + ' ≠ 本地 ' + meta.count + '，重下')
@@ -550,8 +583,9 @@ async function runHls(state) {
   log('ep' + job.ep + ' 开始 HLS ' + n + ' 片，同时 ' + (job.par || 1) + ' 片 × 每片 ' + (job.conns || 1) + ' 段，已有 ' + state.have.size + ' 片')
 
   const startedAt = performance.now()
-  let fetchedBytes = 0, failures = 0, quotaChecked = false, fatal = null
-  const inflight = new Set(), busted = new Set()
+  let fetchedBytes = 0, quotaChecked = false, fatal = null
+  const inflight = new Set(), retried = new Map()
+  const segments = new Set(segs.map(([index]) => index))
   const ctrls = new Set()
   // 播放器要了哪片就从哪片往后接着拉（跳进度之后紧接着要的就是后面几片），到尾再回头补前面的缺口。
   let cursor = 0
@@ -566,19 +600,18 @@ async function runHls(state) {
     }
     return undefined
   }
-  // 几条「车道」各自取下一片：重试预算（failures）全集共用一份，任何一条遇到 HTTP 错误就让所有车道一起停。
+  // 传输中断和坏 TS 共用每片一次的预算，别片成功不能重置
   const lane = async () => {
     for (;;) {
       if (state.stopped || fatal) return
       const next = pickNext()
       if (next === undefined) return
       inflight.add(next)
-      const ctrl = new AbortController()
+      let ctrl = new AbortController()
       ctrls.add(ctrl)
       try {
-        const bytes = await fetchWhole(busted.has(next) ? bust(res[next]) : res[next], job.conns || 1, ctrl.signal)
+        const bytes = await fetchWhole(retried.get(next) ? bust(res[next]) : res[next], job.conns || 1, ctrl.signal, segments.has(next))
         if (state.stopped || fatal) return
-        if (truncatedTs(bytes)) { busted.add(next); throw new Error('分片不完整，只收到 ' + bytes.length + ' 字节') }
         if (!quotaChecked) {
           quotaChecked = true
           const est = await navigator.storage.estimate()
@@ -589,20 +622,33 @@ async function runHls(state) {
         state.have.add(next)
         fetchedBytes += bytes.length; haveBytes += bytes.length
         state.started.haveBytes = haveBytes
-        failures = 0
         channel.postMessage({ type: 'chunk', hash: job.hash, chunk: next })
         post({ type: 'progress', hash: job.hash, chunk: next, have: state.have.size, n, haveBytes })
       } catch (err) {
         if (state.stopped || fatal) return
-        if (err instanceof HttpError) { fatal = err; for (const c of ctrls) c.abort('fatal'); return }
-        if (failures >= RESUME_DELAYS.length) {
-          fatal = new Error('传输连续中断 ' + failures + ' 次：' + (err && err.message))
+        if (!(err instanceof InterruptedSegment) || retried.has(next) || !navigator.onLine) {
+          fatal = err
           for (const c of ctrls) c.abort('fatal')
           return
         }
-        const wait = RESUME_DELAYS[failures++] * (1 + Math.random() * 0.3)
+        retried.set(next, err instanceof IncompleteTs)
+        ctrl.abort('interrupted')
+        ctrls.delete(ctrl)
+        ctrl = new AbortController()
+        ctrls.add(ctrl)
+        const wait = RESUME_DELAYS[0] * (1 + Math.random() * 0.3)
         log('ep' + job.ep + ' 第 ' + next + ' 片传输中断（' + (err && err.message) + '），' + Math.round(wait / 1000) + ' 秒后续传')
-        await new Promise((r) => setTimeout(r, wait))
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, wait)
+          ctrl.signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+        })
+        if (!state.stopped && !fatal) {
+          if (navigator.onLine) state.needs.push(next)
+          else {
+            fatal = err
+            for (const c of ctrls) c.abort('offline')
+          }
+        }
       } finally {
         inflight.delete(next)
         ctrls.delete(ctrl)

@@ -1,4 +1,4 @@
-// 稀饭 / Girigiri 共用 ArtPlayer；MP4 和稀饭 HLS 经本站，Girigiri HLS 自 10-12 起直连源站。
+// 稀饭 / Girigiri 共用 ArtPlayer；Girigiri HLS 优先直连，直连受限时也能用本站的签名中转
 //
 // 历史重写取舍见 docs/design/播放页重写方案.md，后续直连调整见 docs/devlog/2026-在线观看.md；
 // 阶段 0 真机实测（同文档第三节）：VPS → 手机单连接 4.9Mbps，多连接零收益，所以纯 mp4 透传即可。
@@ -25,7 +25,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { measureSegment, transferRates } from './transfer'
 import { Readable } from 'node:stream'
-import { Agent, request } from 'undici'
+import { Agent, request, type Dispatcher } from 'undici'
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { getSession } from '../auth'
@@ -278,7 +278,17 @@ const UPSTREAM_HEADERS: Record<string, string> = {
   Accept: '*/*',
   'Accept-Language': 'zh-CN,zh;q=0.9',
 }
-const segAgent = new Agent({ connections: 16, connectTimeout: 10_000, headersTimeout: 15_000, bodyTimeout: 0 })
+const segAgent = new Agent({ connections: 16, connectTimeout: 10_000, headersTimeout: 15_000, bodyTimeout: 30_000 })
+
+function upstreamFailure(c: Context, kind: string, res: Dispatcher.ResponseData, trace = '') {
+  // 仍以网关错误返回，避免把源站 401 当成本网站登录过期
+  const status = res.statusCode
+  void res.body.dump({ limit: 0 }).catch(error => console.warn('[player] 结束上游错误响应失败', error))
+  console.warn(`[player] 上游${kind}状态 ${status}${trace}`)
+  c.header('X-Upstream-Status', String(status))
+  c.header('Cache-Control', 'no-store')
+  return c.json({ error: `上游${kind}状态 ${status}` }, 502)
+}
 
 function proxied(kind: 'hls' | 'seg', absolute: string): string {
   return `/api/player/${kind}?u=${encodeURIComponent(absolute)}&s=${sign(absolute)}`
@@ -307,7 +317,7 @@ player.get('/hls', async (c) => {
   if (media instanceof Response) return media
   try {
     const res = await request(media.url, { dispatcher: segAgent, method: 'GET', maxRedirections: 5, headers: UPSTREAM_HEADERS, signal: c.req.raw.signal })
-    if (res.statusCode !== 200) { await res.body.dump(); return c.json({ error: '上游 m3u8 状态 ' + res.statusCode }, 502) }
+    if (res.statusCode !== 200) return upstreamFailure(c, '播放表', res)
     const text = await res.body.text()
     if (!text.startsWith('#EXTM3U')) return c.json({ error: '上游返回的不是 m3u8' }, 502)
     return c.body(rewritePlaylist(text, media.url), 200, {
@@ -335,22 +345,32 @@ player.get('/seg', async (c) => {
   const headers: Record<string, string> = { ...UPSTREAM_HEADERS }
   const range = c.req.header('range')
   if (range) headers.Range = range
+  const id = c.req.header('X-Playback-Id')
+  const started = Date.now()
+  const transfer = id && /^[a-f0-9]{32}$/.test(id) ? id.slice(0, 12) : '-'
+  const trace = () => ` transfer=${transfer} host=${new URL(media.url).hostname} elapsedMs=${Date.now() - started}`
   try {
     // 播放器断开就中止上游：hls.js 拖进度条时会一口气发出又取消几十个分片，不中止的话上游响应没人读，
-    // 连接卡在 segAgent 里（bodyTimeout 0 永不超时），16 条占满后新分片和 m3u8 全排队到超时
+    // 连接卡在 segAgent 里，16 条占满后新分片和 m3u8 全排队到超时
     // （2026-10-12 真机：Girigiri 拖到 4:50 后报 fragLoadTimeOut，重载后 manifestLoadTimeOut，服务器上留着 4 条
     // 各积压几百 KB 的上游连接）。
     const res = await request(media.url, { dispatcher: segAgent, method: 'GET', maxRedirections: 5, headers, signal: c.req.raw.signal })
-    if (res.statusCode !== 200 && res.statusCode !== 206) { await res.body.dump(); return c.json({ error: '上游分片状态 ' + res.statusCode }, 502) }
-    const out: Record<string, string> = { 'Cache-Control': 'private, max-age=3600' }
+    if (res.statusCode !== 200 && res.statusCode !== 206) return upstreamFailure(c, '分片', res, trace())
+    const out: Record<string, string> = { 'Cache-Control': 'private, max-age=3600', 'X-Accel-Buffering': 'no' }
     for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
       const v = res.headers[h]
       if (typeof v === 'string') out[h] = v
     }
-    return new Response(measureSegment(res.body, media.uid, c.req.header('X-Playback-Id')), { status: res.statusCode, headers: out })
+    res.body.once('error', (error) => {
+      if (!c.req.raw.signal.aborted) console.warn(`[player] 分片响应中断 HTTP ${res.statusCode}${trace()}`, error)
+    })
+    return new Response(measureSegment(res.body, media.uid, id), { status: res.statusCode, headers: out })
   } catch (error) {
-    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
-    console.error('[player] seg 失败: ' + (error instanceof Error ? error.message : error))
+    if (c.req.raw.signal.aborted) {
+      if (Date.now() - started >= 10000) console.log('[player] 分片等待响应头时客户端取消' + trace())
+      return new Response(null, { status: 499 })
+    }
+    console.error('[player] 分片未收到响应头' + trace(), error)
     return c.json({ error: error instanceof Error ? error.message : '分片代理失败' }, 502)
   }
 })

@@ -151,7 +151,7 @@ const mediaFailed = new Map()
 mediaChannel.onmessage = (e) => {
   const m = e.data
   if (!m || !m.hash) return
-  if (m.type === 'failed') mediaFailed.set(m.hash, m.reason || 'failed')
+  if (m.type === 'failed') mediaFailed.set(m.hash, m)
   if (m.type === 'meta') mediaFailed.delete(m.hash)
   for (const w of [...mediaWaiters]) if (w.hash === m.hash) w.wake()
 }
@@ -197,7 +197,7 @@ function waitFor(hash, probe, onMiss) {
         again = false
         const value = await probe()
         if (value) { finish(value); return }
-        if (mediaFailed.has(hash)) { finish(null, new Error('下载失败：' + mediaFailed.get(hash))); return }
+        if (mediaFailed.has(hash)) { finish(null, new Error('下载失败：' + mediaFailed.get(hash).reason)); return }
       } while (again)
       checking = false
     }
@@ -224,7 +224,12 @@ async function serveHls(hash, name, index) {
     const type = index === null ? 'application/vnd.apple.mpegurl' : 'video/mp2t'
     return new Response(file, { status: 200, headers: { 'Content-Type': type, 'Content-Length': String(file.size), 'Cache-Control': 'no-store' } })
   } catch (err) {
-    return new Response(String(err && err.message), { status: 504 })
+    // 页面收到 worker 消息和分片响应的顺序不固定，响应本身也要带上不能自动重取的原因
+    const failure = mediaFailed.get(hash)
+    const headers = new Headers({ 'Cache-Control': 'no-store' })
+    if (failure?.terminal) headers.set('X-Media-Cache-Failure', failure.timeout ? 'timeout' : 'terminal')
+    if (failure?.status) headers.set('X-Upstream-Status', String(failure.status))
+    return new Response(String(err && err.message), { status: 504, headers })
   }
 }
 
