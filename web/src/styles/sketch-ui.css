@@ -3316,42 +3316,6 @@ body[data-auth='out'] .track-btn { display: none; }
 @supports not (field-sizing: content) {
   .ge-row-note:focus, .ge-row-note:not(:placeholder-shown) { height: 100px; }
 }
-.ge-expand { flex: none; min-height: 42px; }
-.ge-dlg:has(.ge-writer[open]) { visibility: hidden; }
-.ge-writer[open] {
-  visibility: visible;
-  position: fixed;
-  inset: 0;
-  margin: auto;
-  display: flex;
-  flex-direction: column;
-  width: min(820px, calc(100% - 24px));
-  height: min(720px, 84dvh);
-  max-height: none;
-  padding: 28px 32px 20px;
-  color: var(--ink);
-}
-.ge-writer::backdrop { background: transparent; }
-.ge-writer .dlg-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ge-writing {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  margin: 16px 0;
-  padding: 0 6px;
-  border: none;
-  outline: none;
-  resize: none;
-  background: repeating-linear-gradient(transparent 0 31px, var(--line) 31px 32px) local;
-  color: var(--ink);
-  font: 15px/32px var(--font-body);
-  overflow-wrap: anywhere;
-}
-.ge-writing-actions { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ink-sub); }
-@media (max-width: 600px), (max-height: 520px) {
-  .ge-writer[open] { height: calc(100dvh - 16px); width: calc(100% - 16px); padding: 18px 14px 12px; }
-  .ge-writing { margin: 8px 0; font-size: 16px; }
-}
 .ge-row-note::placeholder { color: var(--ink-faint); }
 .ge-row-note:focus-visible { outline: 2px dashed var(--gold); outline-offset: 1px; }
 

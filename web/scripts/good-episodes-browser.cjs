@@ -252,18 +252,17 @@ async function main() {
   await wait(() => !document.querySelector('.ge-tip'))
   await read(() => document.querySelectorAll('.ge-view-btn')[1].click())
   await wait(() => document.querySelector('.ge-time-chip:not(.add)')?.textContent === '18:05 – 20:42')
-  await read(() => document.querySelector('.ge-row-note[data-episode="2"] + .ge-expand').click())
-  await wait(() => document.activeElement?.matches('.ge-writing'))
   for (const [width, height] of [[1280, 900], [390, 844]]) {
     win.setContentSize(width, height)
     await wait(w => innerWidth === w, width)
+    await read(() => document.querySelector('.ge-row-note[data-episode="2"]').scrollIntoView({ block: 'center' }))
     await delay(350)
     if (process.env.GE_PREVIEW_DIR) {
       await win.webContents.capturePage()
       await delay(500)
     }
     const rect = await read(() => {
-      const box = document.querySelector('.ge-writer').getBoundingClientRect()
+      const box = document.querySelector('.ge-dlg').getBoundingClientRect()
       return { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) }
     })
     if (process.env.GE_PREVIEW_DIR) {
@@ -273,15 +272,16 @@ async function main() {
       require('node:fs').writeFileSync(process.env.GE_PREVIEW_DIR + '/note-' + width + '.png', image.toPNG())
     }
     assert(await read(text => {
-      const field = document.querySelector('.ge-writing')
-      return field.value === text && field.maxLength >= text.length && field.clientHeight > 450 &&
-        field.clientWidth > innerWidth * 0.5 && field.scrollWidth <= field.clientWidth
+      const field = document.querySelector('.ge-row-note[data-episode="2"]')
+      const row = field.closest('.ge-row')
+      field.scrollTop = field.scrollHeight
+      return field.value === text && field.maxLength === 4000 && field.scrollTop > 0 &&
+        field.scrollWidth <= field.clientWidth && !row.querySelector('.ge-expand') &&
+        Math.abs(row.getBoundingClientRect().right - field.getBoundingClientRect().right) < 2
     }, longNote))
   }
   win.setContentSize(1280, 900)
   await wait(() => innerWidth === 1280)
-  await read(() => document.querySelector('.ge-writing-actions button').click())
-  await wait(() => !document.querySelector('.ge-writer'))
   await draftNote(2, '这条草稿不该回来', true)
   await wait(() => document.querySelector('.ge-removal-dialog')?.open)
   assert.match(await read(() => document.querySelector('.ge-removal-dialog').textContent), /第 2 集.*重新点亮也无法恢复/)
