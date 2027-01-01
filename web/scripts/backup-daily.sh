@@ -44,6 +44,8 @@ report() (
 )
 
 exec >> "$LOG" 2>&1
+exec 9<"$DIR"
+flock -n 9 || { echo "已有机内备份运行，跳过本次执行"; exit 1; }
 echo "== $(date -Is) 开始"
 
 # 无论成败都执行：root 打开库时若 WAL/SHM 不存在会新建成 root 所有，应用（mapletools）就再也写不了自己的库，
@@ -59,6 +61,12 @@ finish() {
 }
 trap finish EXIT
 
+# 采集时临时副本与新压缩包同时占用空间，低水位时保留已有恢复点并报告失败
+available=$(df -Pk "$DIR" | awk 'END {print $4}')
+if (( available < 1048576 )); then
+  echo "剩余空间不足 1 GiB，停止采集，已有备份保持不变"
+  exit 1
+fi
 "$COLLECT" > "$OUT.part"
 STAGE=verify
 gzip -t "$OUT.part"
