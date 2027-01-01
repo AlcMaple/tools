@@ -2,12 +2,13 @@ export const statsStyle = `
 .art-video-player .art-controls .art-control-play-stats {display:none}
 .art-video-player:is(.art-fullscreen,.art-fullscreen-web,:fullscreen) .art-controls .art-control-play-stats {display:flex}
 #ps-mini,#ps-detail {font-variant-numeric:tabular-nums;line-height:1.5;font-family:var(--font-body);text-align:left}
-#ps-mini {position:absolute;z-index:35;top:10px;left:10px;color:#fff;background:rgba(15,22,30,.8);box-shadow:inset 0 0 0 1px #ffffff30;border-radius:10px;padding:6px 12px 10px;width:min(224px,80%);font-size:12px;pointer-events:none}
+#ps-mini {position:absolute;z-index:35;top:10px;left:10px;color:#fff;background:rgba(15,22,30,.8);box-shadow:inset 0 0 0 1px #ffffff30;border-radius:10px;padding:6px 12px 10px;width:min(254px,90%);font-size:12px;pointer-events:none}
 #ps-mini header,#ps-detail header,.ps-row {display:flex;align-items:center;justify-content:space-between;gap:8px}
 #ps-mini button {background:none;color:#95e7df;font:inherit;border:0;cursor:pointer;min-height:32px;min-width:32px;pointer-events:auto}
 #ps-mini button:focus-visible {outline:2px solid white}
 #ps-mini header strong {margin-right:auto}
-#ps-mini .ps-row span {color:#c5ccd5}
+#ps-mini .ps-row span {color:#c5ccd5;flex-shrink:0}
+#ps-mini .ps-row b,#ps-detail .ps-grid b {text-align:right;text-wrap:balance}
 #ps-detail {margin-top:16px;padding:16px 20px;border:1.5px solid var(--line-strong);border-radius:var(--r-card);background:var(--paper);box-shadow:var(--shadow-1);font-size:13px;color:var(--ink)}
 #ps-detail header {flex-wrap:wrap}
 #ps-detail h2 {margin:0 auto 0 0}
@@ -19,7 +20,11 @@ export const statsStyle = `
 #ps-detail .ps-grid:first-of-type {margin-top:0}
 .ps-stream {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px}
 .ps-stream .ps-row {background:var(--teal-wash);border-radius:var(--r-card);padding:10px 14px!important;display:grid;gap:4px;border:0!important}
-.ps-stream b {font:20px var(--font-hand);color:var(--teal)}
+.ps-stream b {font:20px var(--font-hand);color:var(--teal);display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px}
+.ps-stream small {font:600 14px var(--font-body);white-space:nowrap}
+.ps-rates {grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+.ps-rates .ps-row {flex-wrap:wrap}
+.ps-rates b {margin-left:auto}
 .ps-job {margin-top:14px}
 .ps-job .ps-row {flex-wrap:wrap}
 .ps-job progress {display:block;width:100%;height:6px;background:var(--paper-2);border:0;border-radius:8px;overflow:hidden}
@@ -28,7 +33,7 @@ export const statsStyle = `
 .ps-job progress::-webkit-progress-value {background:var(--teal-mid)}
 .ps-job progress::-moz-progress-bar {background:var(--teal-mid)}
 @media(max-width:600px){
-  #ps-mini {top:4px;left:4px;font-size:11px;padding:2px 8px 5px;width:174px}
+  #ps-mini {top:4px;left:4px;font-size:11px;padding:2px 8px 5px;width:min(228px,92%)}
   #ps-detail {padding:12px}
 }
 `
@@ -41,7 +46,7 @@ const job = (label: string, key: string) =>
 export const statsMarkup = `
 <aside id="ps-mini" hidden aria-label="简洁播放统计">
   <header><strong>播放统计</strong><button id="ps-more">详情</button><button id="ps-x" aria-label="关闭播放统计">×</button></header>
-  ${row('播放接收','receive')}${row('本集','current')}${row('下集','next')}
+  ${row('播放接收','receive')}${row('前方缓冲','ahead')}${row('本集','current')}${row('下集','next')}
 </aside>
 <section id="ps-detail" hidden aria-label="详细播放统计">
   <header><h2 class="title-sketch section-title">播放统计</h2><button id="ps-less" class="btn btn-sm">简洁</button><button id="ps-close" class="btn btn-sm btn-ghost">关闭</button></header>
@@ -49,6 +54,7 @@ export const statsMarkup = `
   <div class="ps-stream">
     ${row('服务器下载 · 近 5 秒','incoming')}${row('服务器转发 · 近 5 秒','outgoing')}${row('播放接收 · 近 5 秒','receive')}
   </div>
+  <div class="ps-grid ps-rates">${row('前方缓冲','ahead')}${row('近期分片 · 1 倍速用量','demand')}</div>
   ${job('本集缓存','current')}${job('下一集缓存','next')}
   <div class="ps-grid">
     ${row('分辨率','size')}${row('起播等待','startup')}${row('本段卡顿','stalls')}${row('最长卡顿','longest')}
@@ -57,9 +63,16 @@ export const statsMarkup = `
 
 export const statsScript = `
   var thisStat, nextStat, cacheSkip, transferId, serverRates, failedPoll, nextPoll, polling
-  var receivedParts = [], hlsObserved = false
+  var receivedParts = [], recentFragments = [], hlsObserved = false
+  // 按已入缓冲的主片字节和时长加权，排除初始化数据和重传流量
+  function recordFragment(frag){
+    if (frag.type !== 'main' || typeof frag.sn !== 'number' || !(frag.duration > 0) || !frag.stats || !(frag.stats.loaded > 0)) return
+    if (recentFragments.length && frag.sn !== recentFragments[recentFragments.length - 1].sn + 1) recentFragments = []
+    recentFragments.push({ sn: frag.sn, bytes: frag.stats.loaded, duration: frag.duration })
+    if (recentFragments.length > 5) recentFragments.shift()
+  }
   function beginTransfer(pl){
-    serverRates = null; failedPoll = false; nextPoll = 0; receivedParts = []; hlsObserved = false
+    serverRates = null; failedPoll = false; nextPoll = 0; receivedParts = []; recentFragments = []; hlsObserved = false
     transferId = pl.kind === 'hls' && !pl.localHash && (src !== 'girigiri' || pl.viaServer) && window.crypto && crypto.randomUUID ? crypto.randomUUID().replace(/-/g,'') : ''
     if (nextStat && nextStat.state !== '已完成' && !(bg && bg.job && bg.job.hash === nextStat.hash)) nextStat.state = '换线已停止'
     if (pl.localJob) thisStat = {hash:pl.localHash,state:'准备中'}
@@ -122,6 +135,12 @@ export const statsScript = `
       if (polling === ctrl) polling = null
     }
   }
+  // 采样值为字节/秒，两种十进制单位分别从原值换算，避免拿取整后的 KB/s 再算带宽
+  function speed(n){
+    var mbps = n * 8 / 1e6
+    return (n > 0 && n < 1000 ? '<1' : Math.round(n / 1000)) + ' KB/s · ' +
+      (mbps > 0 && mbps < .01 ? '<0.01' : mbps.toFixed(2)) + ' Mbps'
+  }
   function installStats(){
     var mini = $('ps-mini'), detail = $('ps-detail'), toggle = $('ps-toggle')
     var mode = 0, timer
@@ -130,12 +149,19 @@ export const statsScript = `
         var el = panel.querySelector('[data-ps="'+key+'"]')
         if (!el) return
         el.parentElement.style.display = value == null ? 'none' : ''
-        el.textContent = panel === mini && short ? short : value || '—'
+        var text = panel === mini && short ? short : value || '—'
+        if (el.textContent === text) return
+        if (panel === detail && (key === 'incoming' || key === 'outgoing' || key === 'receive') && text.endsWith(' Mbps')){
+          var divider = text.indexOf(' · ')
+          el.textContent = text.slice(0, divider)
+          var secondary = document.createElement('small')
+          secondary.textContent = text.slice(divider)
+          el.appendChild(secondary)
+        } else el.textContent = text
       })
     }
     function seconds(ms){ return ms < 0 ? '—' : (ms/1000).toFixed(1)+' 秒' }
     function mb(n){ return (n/1e6).toFixed(1)+' MB' }
-    function speed(n){ return n < 1e6 ? Math.round(n/1000)+' KB/s' : (n/1e6).toFixed(2)+' MB/s' }
     function displayJob(key,task,empty){
       var bar = $('ps-'+key)
       bar.hidden = !task || !task.n
@@ -174,11 +200,14 @@ export const statsScript = `
       var v = art.video, now = performance.now()
       var bytes = receivedParts.reduce(function(n,p){return n+(now-p.at < 5000 ? p.bytes : 0)},0)
       field('receive',cur.localHash ? '本机读取' : !hlsObserved ? '暂无采样' : bytes ? speed(bytes/5) : '暂无传输')
+      field('ahead',aheadOf(v).toFixed(1)+' 秒')
       var enabled = cacheEnabled()
       displayJob('current',thisStat,cacheSkip || (enabled ? '未启动' : '未开启'))
       displayJob('next',nextStat,eps.indexOf(ep+1)<0 ? '没有下一集' : !enabled ? '未开启' :
         thisStat && thisStat.state !== '失败' && thisStat.state !== '已完成' ? '等待本集完成' : '未启动')
       if (detail.hidden) return
+      var duration = recentFragments.reduce(function(n,p){return n+p.duration},0)
+      field('demand',duration ? speed(recentFragments.reduce(function(n,p){return n+p.bytes},0)/duration) : cur.kind === 'hls' ? '—' : null)
       void readRates(now)
       ;['incoming','outgoing'].forEach(function(k){
         field(k,!transferId ? null : !navigator.onLine ? '离线' : failedPoll ? '采集失败' : serverRates && now-serverRates.at < 7500 ? speed(serverRates[k]) : '暂无采样')

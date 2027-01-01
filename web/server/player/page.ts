@@ -814,7 +814,9 @@ ${PLAYBACK_BEACON}
               manifestLoadPolicy: policy, playlistLoadPolicy: policy, keyLoadPolicy: policy, fragLoadPolicy: policy })
             hlsObserved = !local
             hls.on(Hls.Events.FRAG_BUFFERED, function(e, d){
-              if (gen === generation && d.frag) tapeEvent('frag ' + d.frag.sn + ' ' + d.frag.type, video)
+              if (gen !== generation || !d.frag) return
+              tapeEvent('frag ' + d.frag.sn + ' ' + d.frag.type, video)
+              recordFragment(d.frag)
             })
             hls.on(Hls.Events.BUFFER_CODECS, function(e, d){
               slog('hls codecs ' + Object.keys(d).map(function(k){ return k + '=' + (d[k] && d[k].codec) }).join(' ') + ' mms=' + !!window.ManagedMediaSource)
