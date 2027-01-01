@@ -21,10 +21,11 @@ export const fragmentScript = `
   }
   function fragmentLoader(gen){
     var Base = Hls.DefaultConfig.loader, owner = mediaOwner.signal
-    var flow = fragmentFlow = { waiting: 0, failed: false, rejected: false, partial: new Map() }
+    var flow = fragmentFlow = { waiting: 0, failed: false, rejected: false, partial: new Map(), active: new Map() }
     return function(config){
       var self = this, inner, callbacks, timer, idle, onProgress, retried = false
-      var status, expected, media
+      var status, expected, media, upstream, received, started, last, first, contentRange
+      var incident = Date.now().toString(36) + Math.random().toString(36).slice(2,8)
       var ctrl = new AbortController(), waiting = false
       function waitForResponse(on){
         if (waiting === on) return
@@ -40,19 +41,28 @@ export const fragmentScript = `
           xhr.mtStatus = status
           if (cur.viaServer || src === 'xifan') xhr.mtUpstream = Number(xhr.getResponseHeader('X-Upstream-Status'))
           if (status >= 400 || xhr.mtUpstream >= 400) flow.rejected = flow.failed = true
+          upstream = xhr.mtUpstream
+          contentRange = xhr.getResponseHeader('Content-Range')
+          if (contentRange) contentRange = contentRange.replace(/^bytes /i, '')
           expected = Number(xhr.getResponseHeader('Content-Length'))
           xhr.mtExpected = expected
           media = /^(?:(?:audio|video)\\/|(?:application|binary)\\/(?:octet-stream|mp2t)(?:;|$))/i.test(xhr.getResponseHeader('Content-Type'))
         })
         xhr.addEventListener('progress', function(e){
           if (!current() || status < 200 || status >= 300 || !e.loaded) return
+          if (e.loaded > received){
+            received = e.loaded
+            last = performance.now()
+            if (first == null) first = last
+          }
           if (!retried) waitForResponse(false)
           onProgress(xhr, e.loaded)
         })
         return config.xhrSetup(xhr, url)
       }
       function create(){
-        status = expected = 0
+        received = status = expected = 0
+        first = last = upstream = contentRange = null
         media = false
         inner = new Base(Object.assign({}, config, { xhrSetup: setup }))
         self.stats = inner.stats
@@ -63,8 +73,23 @@ export const fragmentScript = `
         var whole = !ctx.part && !ctx.rangeEnd && ctx.frag.sn !== 'initSegment' && !ctx.frag.encrypted
         waitForResponse(true)
         owner.addEventListener('abort', self.destroy, { once: true })
-        function failFragment(res, net){
+        flow.active.set(self, record)
+        function record(reason, action){
+          var now = performance.now()
+          slog('hls-frag incident=' + incident + ' attempt=' + (retried ? 2 : 1) + ' reason=' + reason + ' action=' + action
+            + ' src=' + src + ' id=' + id + ' ep=' + ep + ' line=' + cur.source + ' sn=' + ctx.frag.sn
+            + ' route=' + (cur.localHash ? 'local' : src === 'girigiri' && !cur.viaServer ? 'direct' : 'relay')
+            + ' transfer=' + (transferId ? transferId.slice(0,12) : '-') + ' owner=hls'
+            + ' range=' + (ctx.rangeEnd ? (ctx.rangeStart || 0) + '-' + (ctx.rangeEnd-1) : 'none')
+            + ' contentRange=' + (contentRange || '-') + ' status=' + (status || '-') + ' upstream=' + (upstream || '-')
+            + ' media=' + Number(media) + ' whole=' + Number(whole) + ' online=' + Number(navigator.onLine) + ' rejected=' + Number(flow.rejected)
+            + ' progressBytes=' + received + ' loaderBytes=' + self.stats.loaded + ' expected=' + (expected || '-')
+            + ' firstMs=' + (first == null ? '-' : Math.round(first-started)) + ' idleMs=' + (last == null ? '-' : Math.round(now-last))
+            + ' elapsedMs=' + Math.round(now-started) + ' ' + bufferSnapshot(art.video) + ' at=' + Date.now())
+        }
+        function failFragment(res, net, reason){
           if (!current()) return
+          record(reason || ('error-' + res.code), 'stop')
           flow.failed = true
           cbs.onError(res, ctx, net, self.stats)
         }
@@ -88,21 +113,21 @@ export const fragmentScript = `
           clearTimeout(idle)
           flow.partial.delete(self)
           waitForResponse(true)
-          slog('hls incomplete sn=' + ctx.frag.sn + ' reason=' + reason + ' response=' + status +
-            ' bytes=' + self.stats.loaded + '/' + expected + ' retry=' + Number(retried) + (transferId ? ' transfer=' + transferId.slice(0, 12) : ''))
-          if (retried || flow.failed || status !== 200 || !navigator.onLine || offlineAt !== null) return failFragment(error, net)
+          if (retried || flow.failed || status !== 200 || !navigator.onLine || offlineAt !== null) return failFragment(error, net, reason)
+          record(reason, 'check')
           try {
             var health = await checkConnection(ctrl.signal)
             if (!current()) return
-            if (!health.ok){ slog('hls connectivity HTTP ' + health.status); return failFragment(error, net) }
+            if (!health.ok){ slog('hls connectivity HTTP ' + health.status); return failFragment(error, net, 'health-' + health.status) }
           } catch (e){
             if (!current()) return
             slog('hls connectivity ' + (e.stack || e.message))
-            return failFragment(error, net)
+            return failFragment(error, net, 'health-failed')
           }
           timer = setTimeout(function(){
             if (!current()) return
-            if (flow.failed || !navigator.onLine || offlineAt !== null) return failFragment(error, net)
+            if (flow.failed || !navigator.onLine || offlineAt !== null) return failFragment(error, net, 'retry-blocked')
+            record(reason, 'retry')
             retried = true
             inner.destroy()
             create()
@@ -113,11 +138,13 @@ export const fragmentScript = `
           }, 500 + Math.random() * 750)
         }
         function start(request){
+          started = performance.now()
           inner.load(request, Object.assign({}, cfg), {
             onTimeout: function(stats, c, net){
               if (!current()) return
               if (status >= 400) return failFragment({ code: status, text: 'HTTP ' + status }, net)
               if (interrupted(self.stats.loaded)) return repair(net, 'timeout')
+              record('timeout', 'stop')
               flow.failed = true
               cbs.onTimeout(stats, ctx, net)
             },
@@ -135,7 +162,7 @@ export const fragmentScript = `
                 if (status === 200 && media) return repair(net, 'ts')
                 return failFragment({ code: 0, text: '视频分片不完整' }, net)
               }
-              if (retried) slog('hls recovered sn=' + ctx.frag.sn + ' response=' + status + ' bytes=' + d.byteLength)
+              if (retried) record('complete', 'recovered')
               if (cbs.onProgress) cbs.onProgress(stats, ctx, d, net)
               if (current()) cbs.onSuccess(res, stats, ctx, net)
             }
@@ -147,6 +174,7 @@ export const fragmentScript = `
         if (ctrl.signal.aborted) return
         waitForResponse(false)
         flow.partial.delete(self)
+        flow.active.delete(self)
         callbacks = null
         clearTimeout(timer)
         clearTimeout(idle)

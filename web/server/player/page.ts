@@ -117,7 +117,16 @@ ${PLAYBACK_BEACON}
 
   // ——— 日志：面包屑 + 带胶片上报 + 回终端 ———
   var TAPE_MAX = 30, tape = [], tapeTimer = null, tapeAt = 0
+  var offlineFragments = []
+  window.addEventListener('online', function(){
+    offlineFragments.splice(0).forEach(function(line){ slog(line) })
+  })
   function slog(msg, withTape){
+    if (!navigator.onLine && String(msg).startsWith('hls-frag ')){
+      if (offlineFragments.length >= 8) offlineFragments.shift()
+      offlineFragments.push(msg)
+      return
+    }
     msg = String(msg).replace(/https?:[/][/][^\\s]+/gi, '[url]')
     var reported = false
     try {
@@ -131,14 +140,17 @@ ${PLAYBACK_BEACON}
       if (reported) payload.sdk = 1
       var body = JSON.stringify(payload)
       if (navigator.sendBeacon) navigator.sendBeacon('/api/player/client-log', new Blob([body], { type: 'application/json' }))
-      else fetch('/api/player/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true })
+      else fetch('/api/player/client-log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function(){ /* 日志失败不能递归上报 */ })
     } catch (e) {}
   }
-  function snapshot(v){
+  function bufferSnapshot(v){
     var ahead = 0
     for (var i = 0; i < v.buffered.length; i++)
       if (v.buffered.start(i) <= v.currentTime + .05 && v.buffered.end(i) >= v.currentTime) ahead = v.buffered.end(i) - v.currentTime
-    return 't=' + (v.currentTime || 0).toFixed(1) + ' ahead=' + ahead.toFixed(1) + ' rs=' + v.readyState + ' ns=' + v.networkState
+    return 't=' + (v.currentTime || 0).toFixed(1) + ' ahead=' + ahead.toFixed(1)
+  }
+  function snapshot(v){
+    return bufferSnapshot(v) + ' rs=' + v.readyState + ' ns=' + v.networkState
       + ' err=' + (v.error ? v.error.code : '-') + (v.paused ? ' paused' : '') + (fillRate >= 0 ? ' fill=' + fillRate.toFixed(2) + 'x' : '')
   }
   // 下载速度按「每过 1 秒缓冲区多出几秒画面」算：≥1 才跟得上播放。比 Mbps 直接——不用知道码率，
@@ -1163,6 +1175,7 @@ ${PLAYBACK_BEACON}
     var v = art.video
     offlineAt = performance.now(); offlineTime = pendingResume || v.currentTime || 0; offlineWasPlaying = !v.paused
     slog('offline t=' + offlineTime.toFixed(1))
+    if (fragmentFlow) fragmentFlow.active.forEach(function(record){ record('offline', 'pause') })
     if (hls) hls.stopLoad()
     if (cacheWorker) cacheWorker.postMessage({ type: 'stop' })
     try { v.pause() } catch (e) {}

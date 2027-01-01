@@ -31,6 +31,8 @@ import type { Context } from 'hono'
 import { getSession } from '../auth'
 import { AUTH_SECRET } from '../secrets'
 import { playerPageSecurity, renderNonce } from '../security'
+import { bodyLimit } from 'hono/body-limit'
+import { acceptPlayerLog } from './diagnostics'
 import { captureClientLog } from '../monitoring'
 import { sanitizeSentryUser } from '../../shared/sentry-user'
 import { parsePlayerBgmId, playerEpOffset, playerSourceOptions, serializePlayerSources, type WebPlayerSource } from '../player-sources'
@@ -404,7 +406,7 @@ player.get('/vendor/:file', (c) => {
 })
 
 // ——— 日志：页面里发生的事只有浏览器知道，打回终端（AGENTS.md：用户只看终端）———
-const CLIENT_LOG_MAX = 400
+const CLIENT_LOG_MAX = 768
 // 直连下载测速样本（line-speed.ts），每个用户 4 秒最多收一个
 player.get('/line-status', async (c) => {
   const session = await getSession(c)
@@ -422,7 +424,7 @@ player.post('/line-speed', async (c) => {
   return noteSample(session.uid, o.src, o.host, o.bps) ? c.body(null, 204) : c.json({ error: '未知源站或速度不合法', code: 'UNKNOWN_HOST' }, 400)
 })
 
-player.post('/client-log', async (c) => {
+player.post('/client-log', bodyLimit({ maxSize: 16384, onError: c => c.body(null, 413) }), async (c) => {
   let body: unknown
   try { body = await c.req.json() } catch { return c.body(null, 204) }
   const o = body && typeof body === 'object' ? body as { msg?: unknown; tape?: unknown; sdk?: unknown } : {}
@@ -431,6 +433,7 @@ player.post('/client-log', async (c) => {
   if (msg) {
     // 带时间和 IP：pm2 日志本身没时间戳，事后只能靠这两样去对 nginx 访问日志里同一时段的 rt=（真实到手速度）
     const ip = c.req.header('x-real-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? '-'
+    if (!acceptPlayerLog(msg)) return c.body(null, 204)
     console.log(`[player:client] ${new Date().toISOString()} ip=${ip} ` + msg)
     if (tape?.length) console.log('[player:client]   tape: ' + tape.join(' | '))
     // 只有带胶片的（=出错诊断）才进 Sentry；「mount line=2」这种面包屑只留终端，不然 Issues 里全是 Info 噪音。

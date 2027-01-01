@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="376">
+<rect x="1" y="1" width="778" height="374" rx="14" fill="#fbfafb" stroke="#e2dcdf"/>
+<g font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif">
+<text x="24" y="34" font-size="19" fill="#282529" font-weight="700">分片出错后，怎样查清浏览器收到了多少？</text>
+<text x="24" y="57" font-size="12.5" fill="#756f73" font-weight="400">服务器发出的字节数无法证明浏览器收齐了视频，排查要对照浏览器进度和补取结果</text>
+<text x="36" y="91" font-size="14" fill="#282529" font-weight="700">观看时的情况</text>
+<text x="228" y="91" font-size="14" fill="#282529" font-weight="700">保留下来的证据</text>
+<text x="470" y="91" font-size="14" fill="#282529" font-weight="700">能回答的问题与记录的局限</text>
+<rect x="24" y="104" width="732" height="49" rx="9" fill="#eef4f8" stroke="#91adc1"/>
+<text x="36" y="133" font-size="12.5" fill="#36566d" font-weight="700">画面停住</text>
+<text x="228" y="124" font-size="11" fill="#36566d" font-weight="400">播放位置、剩余缓冲、首次收包耗时</text>
+<text x="228" y="141" font-size="11" fill="#36566d" font-weight="400">最后一次收到新数据距今多久</text>
+<text x="470" y="124" font-size="11" fill="#36566d" font-weight="400">当时还有多少画面可播？</text>
+<text x="470" y="141" font-size="11" fill="#36566d" font-weight="400">一直没收到数据，还是传到一半停了？</text>
+<rect x="24" y="161" width="732" height="49" rx="9" fill="#edf7f1" stroke="#7fad91"/>
+<text x="36" y="190" font-size="12.5" fill="#316247" font-weight="700">恢复播放或停止补取</text>
+<text x="228" y="181" font-size="11" fill="#316247" font-weight="400">同一编号串联初次请求、检查和补取</text>
+<text x="228" y="198" font-size="11" fill="#316247" font-weight="400">记录状态码、范围、收到和预期字节</text>
+<text x="470" y="181" font-size="11" fill="#316247" font-weight="400">这次请求要整片还是只要一段？</text>
+<text x="470" y="198" font-size="11" fill="#316247" font-weight="400">是否补取过，补取后有没有收齐？</text>
+<rect x="24" y="218" width="732" height="49" rx="9" fill="#fff8e8" stroke="#d9bd85"/>
+<text x="36" y="247" font-size="12.5" fill="#7a6234" font-weight="700">断网后页面仍开着</text>
+<text x="228" y="247" font-size="11" fill="#7a6234" font-weight="400">临时保留最近的分片故障，联网后再报</text>
+<text x="470" y="238" font-size="11" fill="#7a6234" font-weight="400">关页前仍未联网，记录可能丢失</text>
+<text x="470" y="255" font-size="11" fill="#7a6234" font-weight="400">缺少上报不能证明播放正常</text>
+<rect x="24" y="275" width="732" height="49" rx="9" fill="#fdeef0" stroke="#d99aa5"/>
+<text x="36" y="304" font-size="12.5" fill="#96434f" font-weight="700">网站持续报错</text>
+<text x="228" y="295" font-size="11" fill="#96434f" font-weight="400">相同故障限频，每天最多保存 256 KiB</text>
+<text x="228" y="312" font-size="11" fill="#96434f" font-weight="400">启动和每小时清理，保留最近 180 天</text>
+<text x="470" y="295" font-size="11" fill="#96434f" font-weight="400">单日写满后停止存入当天的新样本</text>
+<text x="470" y="312" font-size="11" fill="#96434f" font-weight="400">避免一天的错误冲掉前几个月的现场</text>
+<text x="24" y="353" font-size="12.5" fill="#4a4450" font-weight="400">正常分片不逐片归档，记录只能说明浏览器观察到的现象，无法单凭它确定哪一段网络出了问题</text>
+</g></svg>

@@ -17,6 +17,7 @@ function page() {
   }
   const requests: MockLoader[] = [], events: string[] = [], checks: AbortSignal[] = []
   const timers = new Map<number, () => void>()
+  const logs: string[] = []
   const navigator = { onLine: true }
   const video = Object.assign(new EventTarget(), {
     currentTime: 644, paused: false, readyState: 4, networkState: 2,
@@ -79,7 +80,7 @@ function page() {
   }
   let timerId = 0, health = 200, now = 1000
   const api = runInNewContext(script.replace(/  boot\(\)\n\}\)\(\)/, `
-    slog = function(){}
+    slog = function(line){ logs.push(line) }
     cur = { source: 1, kind: 'hls', url: 'https://fixture.invalid/list', viaServer:true }
     art = { video: video, loading:{} }
     hls = { levels: [{ details: details }], startLoad: function(t){ events.push('start '+t) },
@@ -110,7 +111,7 @@ function page() {
     window: { addEventListener(){} }, performance: { now: () => now },
     localStorage: { getItem: (key: string) => key === 'mt-host-blocked' ? JSON.stringify({ 'restricted.invalid': { at: Date.now() } }) : null },
     __PAGE_ARGS__: { src: 'girigiri', ep: 11, id: 'GV27203' }, __PLAYER_SOURCES__: [],
-    Hls: { DefaultConfig: { loader: MockLoader } }, video, events, details,
+    Hls: { DefaultConfig: { loader: MockLoader } }, video, events, details, logs,
     setTimeout(fn: () => void, delay: number) {
       assert.ok(delay === 20000 || (delay >= 500 && delay <= 1250))
       timers.set(++timerId, fn)
@@ -123,7 +124,7 @@ function page() {
       return Response.json({}, { status: health })
     },
   })
-  return { api, video, get, requests, events, checks, navigator, details, timers,
+  return { api, logs, video, get, requests, events, checks, navigator, details, timers,
     advance(ms: number) { now += ms },
     setHealth(status: number) { health = status },
     async tick() {
@@ -156,6 +157,10 @@ for (const step of ['stalled', 'steady', 'cancel']) {
     assert.equal(p.requests.length, 2)
     p.requests[1].headers(200, 1880)
     p.requests[1].success(1880)
+    assert.match(p.logs[0], /reason=idle action=check.*progressBytes=376 loaderBytes=376 expected=1880/)
+    assert.match(p.logs[1], /action=retry/)
+    assert.match(p.logs[2], /attempt=2 reason=complete action=recovered.*loaderBytes=1880/)
+    assert.equal(new Set(p.logs.map(line => line.split(' ')[1])).size, 1)
   } else {
     if (step === 'cancel') p.api.stopSource()
     else first.success(1880)
@@ -211,6 +216,9 @@ for (const scenario of ['zero', 'complete', 'range', 'response206', 'html', 'err
   r.stats.loaded = scenario === 'zero' ? 0 : scenario === 'complete' ? 1880 : 1234
   if (scenario === 'error-after-headers') r.error(503)
   else r.timeout()
+  if (scenario === 'range') assert.match(p.logs[0], /action=stop.*range=0-187.*whole=0/)
+  if (scenario === 'upstream') assert.match(p.logs[0], /action=stop.*upstream=429/)
+  if (scenario === 'zero') assert.match(p.logs[0], /progressBytes=0 loaderBytes=0 expected=1880 firstMs=- idleMs=-/)
   await p.tick()
   assert.equal(p.requests.length, 1, scenario)
   assert.equal(p.checks.length, 0, scenario)
